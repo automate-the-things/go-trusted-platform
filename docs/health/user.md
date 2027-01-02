@@ -118,7 +118,7 @@ subsystem is wired.
 
 | Component | Goes degraded when | Goes unhealthy when |
 |---|---|---|
-| `ca` | Configured but not fully initialised; root certificate expires within 30 days or is not yet valid; the trusted root cannot be read | Not initialised at all; root or intermediate certificate has expired |
+| `ca` | Configured but not fully initialised; root certificate expires within 30 days or is not yet valid; the trusted root is missing or cannot be read; the intermediate cannot be read | Not initialised at all; root or intermediate certificate has expired |
 | `ntp` | The clock is not synchronised, a large correction was seen, or an advertised NTS server name cannot be used | The time service's status cannot be read |
 | `sdn` | The OVS client is not initialised | — |
 | `sdn-addressing` | A configured bridge address was refused because another host already answers for it, or was assigned without a duplicate-address probe | — |

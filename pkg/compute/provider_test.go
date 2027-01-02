@@ -16,11 +16,14 @@ package compute
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy"
+	"github.com/stretchr/testify/assert"
 )
 
 // fakeOrchestrator is a no-op Orchestrator used to prove factory resolution
@@ -199,4 +202,45 @@ func TestValidate_LocalQEMURequiresFirmware(t *testing.T) {
 	if err := cfg.Validate(); !errors.Is(err, ErrInvalidConfiguration) {
 		t.Fatalf("legacy VM config without QEMU binary should fail: %v", err)
 	}
+}
+
+func TestCov964_DepsLogger(t *testing.T) {
+	custom := logging.DefaultLogger()
+
+	assert.Same(t, custom, (&Deps{Logger: custom}).logger())
+	assert.NotNil(t, (*Deps)(nil).logger())
+	assert.NotNil(t, (&Deps{}).logger())
+	assert.NotSame(t, custom, (&Deps{}).logger())
+}
+
+func TestCov964_ProviderKindNames(t *testing.T) {
+	tests := []struct {
+		kind     ProviderKind
+		want     ProviderKind
+		wantVM   bool
+		buildTag string
+	}{
+		{"", ProviderLocalContainer, false, "local-container"},
+		{"container", ProviderLocalContainer, false, "local-container"},
+		{"vm", ProviderLocalQEMU, true, "local-qemu"},
+		{"qemu", ProviderLocalQEMU, true, "local-qemu"},
+		{ProviderLocalQEMU, ProviderLocalQEMU, true, "local-qemu"},
+		{ProviderAWS, ProviderAWS, false, "awscompute"},
+		{ProviderGCP, ProviderGCP, false, "gcpcompute"},
+		{ProviderAzure, ProviderAzure, false, "azurecompute"},
+	}
+	for _, tt := range tests {
+		t.Run(string(tt.kind), func(t *testing.T) {
+			assert.Equal(t, string(tt.want), tt.kind.String())
+			assert.Equal(t, tt.wantVM, tt.kind.IsVM())
+			assert.Equal(t, tt.buildTag, buildTagFor(tt.kind))
+		})
+	}
+}
+
+func TestCov964_RegisteredProvidersSorted(t *testing.T) {
+	kinds := RegisteredProviders()
+
+	assert.Contains(t, kinds, ProviderLocalQEMU)
+	assert.True(t, slices.IsSorted(kinds))
 }

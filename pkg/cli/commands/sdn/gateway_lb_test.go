@@ -144,6 +144,20 @@ func TestParseBackendSpecs(t *testing.T) {
 	if backends[1].Weight != 0 {
 		t.Errorf("backend[1] weight = %d, want 0 (defaulted server-side)", backends[1].Weight)
 	}
+
+	backends, err = parseBackendSpecs([]string{"[2001:db8::5]:8443:2", "[2001:db8::6]:8443"})
+	if err != nil {
+		t.Fatalf("parseBackendSpecs IPv6: %v", err)
+	}
+	if len(backends) != 2 {
+		t.Fatalf("IPv6 backends = %d, want 2", len(backends))
+	}
+	if backends[0].Address != "2001:db8::5" || backends[0].Port != 8443 || backends[0].Weight != 2 {
+		t.Errorf("IPv6 backend[0] = %+v", backends[0])
+	}
+	if backends[1].Address != "2001:db8::6" || backends[1].Port != 8443 || backends[1].Weight != 0 {
+		t.Errorf("IPv6 backend[1] = %+v", backends[1])
+	}
 }
 
 func TestParseBackendSpecsErrors(t *testing.T) {
@@ -156,6 +170,15 @@ func TestParseBackendSpecsErrors(t *testing.T) {
 		{"bad port", "203.0.113.5:notaport"},
 		{"bad weight", "203.0.113.5:8443:heavy"},
 		{"too many parts", "203.0.113.5:8443:2:extra"},
+		{"IPv6 without brackets", "2001:db8::5:8443"},
+		{"IPv6 without brackets, numbers only", "2001:18::5"},
+		{"IPv6 without a port", "[2001:db8::5]"},
+		{"IPv6 with an empty port", "[2001:db8::5]:"},
+		{"IPv6 with a zero port", "[2001:db8::5]:0"},
+		{"IPv6 with a bad weight", "[2001:db8::5]:8443:heavy"},
+		{"IPv6 with too many parts", "[2001:db8::5]:8443:2:extra"},
+		{"IPv6 without the closing bracket", "[2001:db8::5:8443"},
+		{"IPv4 in brackets", "[203.0.113.5]:8443"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

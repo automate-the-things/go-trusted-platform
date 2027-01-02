@@ -336,7 +336,7 @@ func (v DesiredVIP) validate(i int) error {
 			return &ErrDesiredConfigInvalid{Field: vipField(i, "backends") + "[" + itoa(j) + "].address", Reason: err.Error()}
 		}
 		if backend.Is4() != address.Is4() {
-			return &ErrDesiredConfigInvalid{Field: vipField(i, "backends") + "[" + itoa(j) + "].address", Reason: "must be of the same family as the VIP address"}
+			return &ErrDesiredConfigInvalid{Field: vipField(i, "backends") + "[" + itoa(j) + "].address", Reason: "must be of the VIP's IP version"}
 		}
 		if b.Port == 0 {
 			return &ErrDesiredConfigInvalid{Field: vipField(i, "backends") + "[" + itoa(j) + "].port", Reason: "must be non-zero"}

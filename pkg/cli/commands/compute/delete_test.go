@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
 func TestNewDeleteCommand(t *testing.T) {
@@ -124,4 +125,37 @@ func TestRunDelete_EmptyVMID(t *testing.T) {
 	if _, ok := err.(ErrInvalidVMConfig); !ok {
 		t.Errorf("expected ErrInvalidVMConfig, got %T: %v", err, err)
 	}
+}
+
+func TestRunDelete_Embedded(t *testing.T) {
+	statuses := map[string]*platformv1.Status{
+		"success": {Success: true},
+		"refused": {Success: false, Message: "in use"},
+		"none":    nil,
+	}
+	for name, st := range statuses {
+		for _, format := range allFormats {
+			t.Run(name+"/"+string(format), func(t *testing.T) {
+				srv := &fakeComputeServer{deleteStatus: st}
+				flags, _ := embeddedFlags(srv, format)
+				err := runDelete(flags, "vm-3", &deleteOptions{deleteDisks: true})
+				if name == "refused" {
+					assertOperationFailed(t, err, "delete")
+				} else if err != nil {
+					t.Fatalf("runDelete: %v", err)
+				}
+				if srv.deleteReq.GetId() != "vm-3" || !srv.deleteReq.GetDeleteDisks() {
+					t.Errorf("server got %+v, want id vm-3 with disks deleted", srv.deleteReq)
+				}
+			})
+		}
+	}
+}
+
+func TestRunDelete_Embedded_Errors(t *testing.T) {
+	flags, _ := embeddedFlags(&fakeComputeServer{fail: true}, cli.OutputFormatJSON)
+	assertOperationFailed(t, runDelete(flags, "vm-3", &deleteOptions{}), "delete")
+
+	flags, _ = embeddedFlags(&fakeComputeServer{deleteStatus: &platformv1.Status{Success: true}}, cli.OutputFormat("xml"))
+	assertInvalidOutputFormat(t, runDelete(flags, "vm-3", &deleteOptions{}))
 }

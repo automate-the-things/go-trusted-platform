@@ -18,6 +18,9 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestNewListCommand(t *testing.T) {
@@ -326,4 +329,76 @@ func TestBuildReference_BothEmpty(t *testing.T) {
 	if ref != "" {
 		t.Errorf("expected empty string, got %q", ref)
 	}
+}
+
+func TestRunList_ConvertsTheDaemonsArtifacts(t *testing.T) {
+	srv := &fakeRegistryServer{listResp: &platformv1.ListArtifactsResponse{
+		Artifacts: []*platformv1.Artifact{
+			{
+				Repository: "team/app", Tag: "v1", Digest: "sha256:one", Size: 2048,
+				Os: "linux", Architecture: "arm64",
+				Manifest: &platformv1.ArtifactManifest{Layers: []*platformv1.ArtifactLayer{{}, {}}},
+			},
+			{Repository: "team/db", Digest: "sha256:two", Size: 10},
+		},
+		Total:      2,
+		HasMore:    true,
+		NextCursor: "cursor-2",
+	}}
+	newFlags := startRegistryServer(t, srv)
+
+	var err error
+	out := captureRegistryStdout(t, func() {
+		err = runList(newFlags(cli.OutputFormatJSON), "team", "", 5, "c1", "name", true, false)
+	})
+	require.NoError(t, err)
+
+	req := srv.received().listReq
+	require.NotNil(t, req)
+	assert.Equal(t, "team", req.GetRepository())
+	assert.Equal(t, int32(5), req.GetLimit())
+	assert.Equal(t, "c1", req.GetCursor())
+	assert.Equal(t, "name", req.GetSortBy())
+	assert.False(t, req.GetAscending(), "--desc must ask for descending order")
+
+	doc := decodeRegistryJSON(t, out)
+	assert.Equal(t, float64(2), doc["total_count"])
+	assert.Equal(t, true, doc["has_more"])
+	assert.Equal(t, "cursor-2", doc["next_cursor"])
+	images, ok := doc["images"].([]any)
+	require.True(t, ok)
+	require.Len(t, images, 2)
+	first := images[0].(map[string]any)
+	assert.Equal(t, "team/app:v1", first["reference"])
+	assert.Equal(t, "linux/arm64", first["platform"])
+	assert.Equal(t, float64(2), first["layer_count"])
+	second := images[1].(map[string]any)
+	assert.Equal(t, "team/db", second["reference"])
+	assert.NotContains(t, second, "platform")
+}
+
+func TestRunList_TableOutput(t *testing.T) {
+	srv := &fakeRegistryServer{listResp: &platformv1.ListArtifactsResponse{
+		Artifacts:  []*platformv1.Artifact{{Repository: "team/app", Tag: "v1", Digest: "sha256:one", Size: 2048}},
+		Total:      1,
+		HasMore:    true,
+		NextCursor: "next-page",
+	}}
+	newFlags := startRegistryServer(t, srv)
+
+	var err error
+	out := captureRegistryStdout(t, func() {
+		err = runList(newFlags(cli.OutputFormatTable), "", "", 10, "", "", false, false)
+	})
+	require.NoError(t, err)
+	assert.Contains(t, out, "team/app:v1")
+	assert.Contains(t, out, "next-page")
+	assert.True(t, srv.received().listReq.GetAscending())
+
+	srv.listResp = &platformv1.ListArtifactsResponse{}
+	out = captureRegistryStdout(t, func() {
+		err = runList(newFlags(cli.OutputFormatTable), "", "", 10, "", "", false, false)
+	})
+	require.NoError(t, err)
+	assert.Contains(t, out, "No images found")
 }

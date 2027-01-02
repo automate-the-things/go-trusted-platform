@@ -128,7 +128,7 @@ func TestTunnel_NetNS_GREPinnedToUplink(t *testing.T) {
 		}))
 	})
 	t.Cleanup(func() {
-		inNS(t, hostNS, func() { _ = mgr.Close(); _ = uplinks.Close() })
+		inNS(t, hostNS, func() { _ = mgr.Close(context.Background()); _ = uplinks.Close(context.Background()) })
 	})
 
 	// The tunnel carries traffic.
@@ -197,7 +197,7 @@ func TestTunnel_NetNS_IPsecProtectsTheCarrier(t *testing.T) {
 		mgr = tunnel.NewManager(logger, tunnel.WithKeyProvider(keys))
 		require.NoError(t, mgr.EnsureTunnel(context.Background(), cfg))
 	})
-	t.Cleanup(func() { inNS(t, hostNS, func() { _ = mgr.Close() }) })
+	t.Cleanup(func() { inNS(t, hostNS, func() { _ = mgr.Close(context.Background()) }) })
 
 	states, err := hh.XfrmStateList(netlink.FAMILY_V4)
 	require.NoError(t, err)
@@ -290,7 +290,7 @@ func TestTunnel_NetNS_IPsecRelaunchKeepsLiveSAs(t *testing.T) {
 		relaunched = tunnel.NewManager(logger, tunnel.WithKeyProvider(keys), inventory)
 		require.NoError(t, relaunched.EnsureTunnel(context.Background(), cfg))
 	})
-	t.Cleanup(func() { inNS(t, hostNS, func() { _ = relaunched.Close() }) })
+	t.Cleanup(func() { inNS(t, hostNS, func() { _ = relaunched.Close(context.Background()) }) })
 
 	adopted, err := hh.LinkByName("hgre3")
 	require.NoError(t, err)
@@ -428,7 +428,7 @@ func TestTunnel_NetNS_IPsecSweepRemovesOnlyStalePlatformState(t *testing.T) {
 		relaunched = tunnel.NewManager(logger, tunnel.WithKeyProvider(keys), tunnel.WithIPsecInventory(inventory))
 		require.NoError(t, relaunched.EnsureTunnel(context.Background(), cfg))
 	})
-	t.Cleanup(func() { inNS(t, hostNS, func() { _ = relaunched.Close() }) })
+	t.Cleanup(func() { inNS(t, hostNS, func() { _ = relaunched.Close(context.Background()) }) })
 	require.NoError(t, dialWithin(hostNS, t, echo), "the configured tunnel carries traffic before the sweep")
 	before := hostOutSA(t, hh)
 
@@ -513,7 +513,7 @@ func TestTunnel_NetNS_IPsecLocalMoveRetiresTheOldPair(t *testing.T) {
 		require.NoError(t, relaunched.EnsureTunnel(context.Background(), cfg))
 		require.NoError(t, relaunched.SweepIPsec())
 	})
-	t.Cleanup(func() { inNS(t, hostNS, func() { _ = relaunched.Close() }) })
+	t.Cleanup(func() { inNS(t, hostNS, func() { _ = relaunched.Close(context.Background()) }) })
 
 	states, err := hh.XfrmStateList(netlink.FAMILY_V4)
 	require.NoError(t, err)
@@ -570,7 +570,7 @@ func TestTunnel_NetNS_WireGuardRelaunchAdopts(t *testing.T) {
 			mgr = tunnel.NewManager(logger, tunnel.WithKeyProvider(keys))
 			require.NoError(t, mgr.EnsureTunnel(context.Background(), cfg))
 		})
-		t.Cleanup(func() { inNS(t, hostNS, func() { _ = mgr.Close() }) })
+		t.Cleanup(func() { inNS(t, hostNS, func() { _ = mgr.Close(context.Background()) }) })
 		return mgr
 	}
 

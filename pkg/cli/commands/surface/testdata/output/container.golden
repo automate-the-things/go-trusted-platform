@@ -9,7 +9,9 @@ print sdk/go/services/compute.Container
 print sdk/go/services/compute.ContainerMetrics
 print sdk/go/services/compute.ContainerStatus
 print sdk/go/services/compute.ListContainersResult
+print sdk/go/services/compute.LogEntry
 print struct{Entries []*sdk/go/services/compute.LogEntry "json:\"entries\" yaml:\"entries\""; Count int "json:\"count\" yaml:\"count\""}
+print struct{Entries []sdk/go/services/compute.LogEntry "json:\"entries\" yaml:\"entries\""; Count int "json:\"count\" yaml:\"count\""; NextCursor string "json:\"next_cursor\" yaml:\"next_cursor\""; End bool "json:\"end\" yaml:\"end\""}
 
 result pkg/cli/commands/container.containerAttestationResult: pkg/cli/commands/container.containerAttestationResult
 result pkg/cli/commands/container.containerExecResult: pkg/cli/commands/container.containerExecResult
@@ -17,7 +19,9 @@ result sdk/go/services/compute.Container: sdk/go/services/compute.Container
 result sdk/go/services/compute.ContainerMetrics: sdk/go/services/compute.ContainerMetrics
 result sdk/go/services/compute.ContainerStatus: sdk/go/services/compute.ContainerStatus
 result sdk/go/services/compute.ListContainersResult: sdk/go/services/compute.ListContainersResult
+result sdk/go/services/compute.LogEntry: sdk/go/services/compute.LogEntry
 result struct{Entries []*sdk/go/services/compute.LogEntry "json:\"entries\" yaml:\"entries\""; Count int "json:\"count\" yaml:\"count\""}: {entries array of sdk/go/services/compute.LogEntry, count number}
+result struct{Entries []sdk/go/services/compute.LogEntry "json:\"entries\" yaml:\"entries\""; Count int "json:\"count\" yaml:\"count\""; NextCursor string "json:\"next_cursor\" yaml:\"next_cursor\""; End bool "json:\"end\" yaml:\"end\""}: {entries array of sdk/go/services/compute.LogEntry, count number, next_cursor string, end bool}
 
 type pkg/cli/commands/container.containerAttestationResult
   container_id string
@@ -103,7 +107,9 @@ type sdk/go/services/compute.ListContainersResult
 type sdk/go/services/compute.LogEntry
   timestamp string(time)
   stream string omitempty
+  level string omitempty
   message string
+  metadata object of string omitempty
 
 type sdk/go/services/compute.PortMapping
   host_port number

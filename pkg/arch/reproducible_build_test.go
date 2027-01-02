@@ -19,12 +19,15 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -75,6 +78,7 @@ func TestMakefileBuildDateIsTheCommitTimeInUTC(t *testing.T) {
 }
 
 func TestMakefileStampsNameNoBuilderOrBranch(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	ldflags := makeVar(t, root, "LDFLAGS")
 	for _, banned := range []string{".BuildUser=", ".GitBranch="} {
@@ -96,6 +100,7 @@ func TestMakefileStampsNameNoBuilderOrBranch(t *testing.T) {
 }
 
 func TestMakefileReleaseTargetsBuildReproducibly(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	for _, target := range reproReleaseTargets {
 		cmd := exec.Command("make", "-n", target)
@@ -116,18 +121,17 @@ func TestMakefileReleaseTargetsBuildReproducibly(t *testing.T) {
 }
 
 // reproBuild builds a tiny Go program with the given go build flags in a
-// module at dir and returns the binary.
-func reproBuild(t *testing.T, dir, name string, flags ...string) string {
-	t.Helper()
-	bin := filepath.Join(t.TempDir(), name)
+// module at mod into the file bin and returns its bytes.
+func reproBuild(mod, bin string, flags ...string) ([]byte, error) {
 	args := append([]string{"build"}, flags...)
 	cmd := exec.Command("go", append(args, "-o", bin, ".")...)
-	cmd.Dir = dir
+	cmd.Dir = mod
 	// off: `make test-fips` exports a module version, and a release binary has none.
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=", "GOFIPS140=off")
-	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, "go build: %s", out)
-	return bin
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("go build: %w: %s", err, out)
+	}
+	return os.ReadFile(bin)
 }
 
 // reproBinaries are three builds of one main package in a git checkout of
@@ -135,13 +139,28 @@ func reproBuild(t *testing.T, dir, name string, flags ...string) string {
 // vcs with a VCS stamp.
 type reproBinaries struct{ good, noTrim, vcs string }
 
-func buildReproBinaries(t *testing.T) reproBinaries {
-	t.Helper()
+// reproBinaryData builds each binary once for the whole package; the tests
+// only read them.
+var reproBinaryData = sync.OnceValues(func() (data map[string][]byte, err error) {
+	tmp, err := os.MkdirTemp("", "repro-binaries-")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(tmp)) }()
 	// A module in a git checkout of its own, so a build without
 	// -buildvcs=false stamps it.
-	mod := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(mod, "go.mod"), []byte("module example.com/repro\n\ngo 1.22\n"), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(mod, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o600))
+	mod := filepath.Join(tmp, "mod")
+	if err := os.Mkdir(mod, 0o700); err != nil {
+		return nil, err
+	}
+	for name, text := range map[string]string{
+		"go.mod":  "module example.com/repro\n\ngo 1.22\n",
+		"main.go": "package main\n\nfunc main() {}\n",
+	} {
+		if err := os.WriteFile(filepath.Join(mod, name), []byte(text), 0o600); err != nil {
+			return nil, err
+		}
+	}
 	for _, args := range [][]string{
 		{"init", "-q"},
 		{"add", "."},
@@ -149,14 +168,35 @@ func buildReproBinaries(t *testing.T) reproBinaries {
 	} {
 		git := exec.Command("git", args...)
 		git.Dir = mod
-		out, err := git.CombinedOutput()
-		require.NoError(t, err, "git %v: %s", args, out)
+		if out, err := git.CombinedOutput(); err != nil {
+			return nil, fmt.Errorf("git %v: %w: %s", args, err, out)
+		}
 	}
-	return reproBinaries{
-		good:   reproBuild(t, mod, "good", "-trimpath", "-buildvcs=false"),
-		noTrim: reproBuild(t, mod, "notrim", "-buildvcs=false"),
-		vcs:    reproBuild(t, mod, "vcs", "-trimpath", "-buildvcs=true"),
+	data = map[string][]byte{}
+	for name, flags := range map[string][]string{
+		"good":   {"-trimpath", "-buildvcs=false"},
+		"notrim": {"-buildvcs=false"},
+		"vcs":    {"-trimpath", "-buildvcs=true"},
+	} {
+		if data[name], err = reproBuild(mod, filepath.Join(tmp, name), flags...); err != nil {
+			return nil, err
+		}
 	}
+	return data, nil
+})
+
+// buildReproBinaries writes the caller's own copy of the binaries.
+func buildReproBinaries(t *testing.T) reproBinaries {
+	t.Helper()
+	data, err := reproBinaryData()
+	require.NoError(t, err)
+	dir := t.TempDir()
+	file := func(name string) string {
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(path, data[name], 0o600))
+		return path
+	}
+	return reproBinaries{good: file("good"), noTrim: file("notrim"), vcs: file("vcs")}
 }
 
 // reproServerAsset is the name of the server archive of release v.
@@ -262,7 +302,70 @@ func readFile(t *testing.T, path string) []byte {
 	return b
 }
 
+// TestReleaseAssetsBuildIgnoresTheUmask: the modes in the server archive and
+// the SDK package are the release's own, whatever umask it is built under.
+// Stubs stand for make, npm and node; the archives are the script's work.
+func TestReleaseAssetsBuildIgnoresTheUmask(t *testing.T) {
+	const v = "1.2.3-alpha"
+	repo := t.TempDir()
+	for name, text := range map[string]string{
+		"configs/platform/standalone/web-test.example.yaml": "tpm:\n  simulator: false\n  device: none\n",
+		"configs/softhsm.conf":                              "directories.tokendir = tokens\n",
+		"sdk/javascript/package.json":                       "{}\n",
+	} {
+		file := filepath.Join(repo, name)
+		require.NoError(t, os.MkdirAll(filepath.Dir(file), 0o755))
+		require.NoError(t, os.WriteFile(file, []byte(text), 0o600))
+	}
+	for _, args := range [][]string{
+		{"init", "-q"},
+		{"add", "."},
+		{"-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "m"},
+	} {
+		git := exec.Command("git", args...)
+		git.Dir = repo
+		out, err := git.CombinedOutput()
+		require.NoError(t, err, "git %v: %s", args, out)
+	}
+
+	stubs := t.TempDir()
+	for name, body := range map[string]string{
+		"make": `mkdir -p bin/aarch64
+for f in platformd platformctl gatewayd; do cp "$GOOD" "bin/$f"; cp "$GOOD" "bin/aarch64/$f"; done
+for a; do case $a in PLATFORMD=*) cp "$GOOD" "${a#*=}" ;; esac; done
+`,
+		"npm": `[ "$1" = pack ] || exit 0
+for dir; do :; done
+tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - . | gzip -n > "$dir/sdk.tgz"
+printf 'filename=sdk.tgz\nintegrity=sha512-%s\n' "$(openssl dgst -sha512 -binary "$dir/sdk.tgz" | base64 -w0)"
+`,
+		"node": `. "$4"
+case $3 in filename) echo "$filename" ;; integrity) echo "$integrity" ;; esac
+`,
+	} {
+		require.NoError(t, writeExecutable(filepath.Join(stubs, name), []byte("#!/bin/sh\nset -e\n"+body), 0o755))
+	}
+
+	script := filepath.Join(repoRoot(t), releaseAssetsScript)
+	build := func(umask string) string {
+		dir := filepath.Join(t.TempDir(), "assets")
+		cmd := exec.Command("sh", "-c", `umask "$1"; exec bash "$2" build "$3" "$4"`, "sh", umask, script, v, dir)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GOOD="+buildReproBinaries(t).good,
+			"PATH="+stubs+string(os.PathListSeparator)+os.Getenv("PATH"))
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, string(out))
+		return dir
+	}
+	open, closed := build("022"), build("077")
+	for _, name := range releaseAssetNames {
+		require.True(t, bytes.Equal(readFile(t, filepath.Join(open, name)), readFile(t, filepath.Join(closed, name))),
+			"%s differs between a build under umask 022 and one under 077", name)
+	}
+}
+
 func TestReleaseAssetsCheckRefusesAnUnreproducibleBinary(t *testing.T) {
+	t.Parallel()
 	const v = "1.2.3-alpha"
 	b := buildReproBinaries(t)
 	server := reproServerArchive(t, v, map[string][]byte{
@@ -290,7 +393,7 @@ func reproStubPath(t *testing.T, name, body string) string {
 	real, err := exec.LookPath(name)
 	require.NoError(t, err)
 	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, name),
+	require.NoError(t, writeExecutable(filepath.Join(dir, name),
 		[]byte("#!/bin/sh\nreal='"+real+"'\n"+body), 0o700)) // #nosec G306 -- the stub must be executable
 	return "PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH")
 }
@@ -298,6 +401,7 @@ func reproStubPath(t *testing.T, name, body string) string {
 // #3587: a listing of the archive's bin/ that fails refuses the release,
 // also when it had already printed members that pass.
 func TestReleaseAssetsCheckRefusesAFailedServerArchiveListing(t *testing.T) {
+	t.Parallel()
 	const v = "1.2.3-alpha"
 	b := buildReproBinaries(t)
 	good := readFile(t, b.good)
@@ -324,6 +428,7 @@ func TestReleaseAssetsCheckRefusesAFailedServerArchiveListing(t *testing.T) {
 // end of the file. The stub empties the list while its first member is
 // checked, so the reader never sees platformd, which must not pass.
 func TestReleaseAssetsCheckRefusesAServerArchiveListNotReadToItsEnd(t *testing.T) {
+	t.Parallel()
 	const v = "1.2.3-alpha"
 	b := buildReproBinaries(t)
 	dir := reproRelease(t, b.good, nil, reproServerArchive(t, v, map[string][]byte{
@@ -344,6 +449,7 @@ func TestReleaseAssetsCheckRefusesAServerArchiveListNotReadToItsEnd(t *testing.T
 // unprivileged user cannot remove files from a directory without write
 // permission.
 func TestReleaseAssetsCheckRemovesAReadOnlyServerArchive(t *testing.T) {
+	t.Parallel()
 	const v = "1.2.3-alpha"
 	b := buildReproBinaries(t)
 	top := "go-trusted-platform-server-" + v + "/"
@@ -383,6 +489,7 @@ func TestReleaseAssetsCheckRemovesAReadOnlyServerArchive(t *testing.T) {
 }
 
 func TestReleaseAssetsCheckReportsAFailedCleanup(t *testing.T) {
+	t.Parallel()
 	const v = "1.2.3-alpha"
 	b := buildReproBinaries(t)
 	good := readFile(t, b.good)
@@ -395,6 +502,7 @@ func TestReleaseAssetsCheckReportsAFailedCleanup(t *testing.T) {
 }
 
 func TestReleaseAssetsCheckReadsTheServerArchive(t *testing.T) {
+	t.Parallel()
 	const v = "1.2.3-alpha"
 	asset := reproServerAsset(v)
 	top := "go-trusted-platform-server-" + v + "/"
@@ -452,6 +560,7 @@ func TestReleaseAssetsCheckReadsTheServerArchive(t *testing.T) {
 		}, asset + " is not a gzip tar"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			tmp := t.TempDir()
 			out, err := reproCheck(t, v, reproRelease(t, b.good, nil, tc.archive(t)), tmp)
 			if tc.refused == "" {

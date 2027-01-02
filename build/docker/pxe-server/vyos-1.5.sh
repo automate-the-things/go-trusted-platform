@@ -3,7 +3,7 @@
 set -e 
 
 MIRROR="github.com"
-ISO_NAME="vyos-1.5-rolling-202412100007-generic-amd64"
+ISO_NAME="vyos-1.5-rolling-202412140007-generic-amd64"
 ISO_URL="https://github.com/vyos/vyos-nightly-build/releases/download/1.5-rolling-202412140007/vyos-1.5-rolling-202412140007-generic-amd64.iso"
 ISODIR="volume/iso/vyos-1.5"
 

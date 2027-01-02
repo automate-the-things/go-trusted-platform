@@ -15,6 +15,7 @@ package daemon
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/elliptic"
 	"crypto/sha256"
@@ -24,8 +25,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
+	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -33,6 +35,7 @@ import (
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	baasservice "github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/errclass/deviceclass"
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/healthprobe"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
@@ -46,6 +49,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmsrk"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/verdict"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/compute/container"
 	computecontainer "github.com/jeremyhahn/go-trusted-platform/pkg/compute/container"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	deviceentities "github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
@@ -255,6 +259,7 @@ func NewMCPServiceProvider(config *MCPServiceProviderConfig) *MCPServiceProvider
 
 // Compile-time interface compliance check
 var _ mcp.ServiceProvider = (*MCPServiceProvider)(nil)
+var _ mcp.ContainerLogTailer = (*MCPServiceProvider)(nil)
 
 // SetTPM2Service sets the TPM2 service after construction.
 // This allows dynamic injection of the TPM2 service.
@@ -439,8 +444,9 @@ func (p *MCPServiceProvider) VTPMGet(ctx context.Context, name string) (interfac
 }
 
 // VTPMValidate validates bundle integrity. It answers as gRPC ValidateBundle
-// does: any validation error, including an absent bundle, is valid=false with
-// the error listed.
+// does: a bundle that was read and found invalid is valid=false with the error
+// listed, and a validation that could not run, for example of an absent bundle,
+// is an error.
 func (p *MCPServiceProvider) VTPMValidate(ctx context.Context, name string) (interface{}, error) {
 	if p.vtpmService == nil {
 		return nil, ErrServiceNotAvailable{Service: "vtpm"}
@@ -448,7 +454,12 @@ func (p *MCPServiceProvider) VTPMValidate(ctx context.Context, name string) (int
 	if name == "" {
 		return nil, ErrVTPMIDRequired{Field: "bundle id"}
 	}
-	if err := p.vtpmService.ValidateBundle(ctx, name); err != nil {
+	err := p.vtpmService.ValidateBundle(ctx, name)
+	if fault := vtpm.ValidationFault(name, err); fault != nil {
+		p.logger.Error("Bundle validation could not run", "error", err, "id", name)
+		return nil, mapVTPMError(fault)
+	}
+	if err != nil {
 		return map[string]interface{}{
 			"id":     name,
 			"valid":  false,
@@ -814,7 +825,9 @@ func (p *MCPServiceProvider) DeviceFindBySerial(ctx context.Context, serial stri
 
 // registerMCPDevice stores the device described by a device_register request
 // and returns it with its server-assigned id. Both MCP service providers
-// register through it so the argument-to-field mapping lives in one place.
+// register through it so the argument-to-field mapping lives in one place. A
+// refusal of the device's own values is an invalid argument; any other failure
+// is returned as it came, with the status or the storage error it wraps.
 func registerMCPDevice(ctx context.Context, svc device.DeviceService, req *mcp.DeviceRegisterRequest) (*deviceentities.Device, error) {
 	if req == nil || req.Serial == "" {
 		return nil, ErrMissingRequiredField{Field: "serial"}
@@ -827,8 +840,13 @@ func registerMCPDevice(ctx context.Context, svc device.DeviceService, req *mcp.D
 		AttestCert: req.AttestCert,
 		SigningPub: req.SigningPub,
 		HashAlgoId: req.HashAlgoID,
+
+		NetworkPortID: req.NetworkPortID,
 	}
 	if err := svc.Create(ctx, dev); err != nil {
+		if deviceclass.Code(err) == codes.InvalidArgument {
+			return nil, deviceStatusError(err)
+		}
 		return nil, err
 	}
 	return dev, nil
@@ -919,16 +937,16 @@ func (p *MCPServiceProvider) DeviceUpdate(ctx context.Context, deviceID string, 
 	if err != nil {
 		return err
 	}
-	dev, err := p.deviceService.Get(ctx, id)
-	if err != nil {
+	// The read answers for an unknown device. Its values are not written back:
+	// Update gets the caller's fields only and merges them, under its lock, into
+	// the record as it is then.
+	if _, err := p.deviceService.Get(ctx, id); err != nil {
 		return deviceStatusError(err)
 	}
-	if model, ok := updates["model"].(string); ok {
-		dev.Model = model
-	}
-	if serial, ok := updates["serial"].(string); ok {
-		dev.Serial = serial
-	}
+	dev := &deviceentities.Device{ID: id}
+	dev.Model, _ = updates["model"].(string)
+	dev.Serial, _ = updates["serial"].(string)
+	dev.NetworkPortID, _ = updates["network_port_id"].(string)
 	return deviceStatusError(p.deviceService.Update(ctx, dev))
 }
 
@@ -1170,6 +1188,15 @@ func (p *MCPServiceProvider) SDNListBridges(ctx context.Context) ([]interface{},
 		result[i] = b
 	}
 	return result, nil
+}
+
+// SDNGetNetworkTopology implements mcp.SDNTopologyProvider. It is the one
+// read sdn_get_topology needs, so the provider hands out no SDN servicer.
+func (p *MCPServiceProvider) SDNGetNetworkTopology(ctx context.Context, req *platformv1.GetNetworkTopologyRequest) (*platformv1.GetNetworkTopologyResponse, error) {
+	if p.sdnService == nil {
+		return nil, mcp.ErrAppServiceNotConfigured{Service: "sdn"}
+	}
+	return p.sdnService.GetNetworkTopology(ctx, req)
 }
 
 // SDNCreateBridge creates an SDN bridge.
@@ -2100,29 +2127,48 @@ func (p *MCPServiceProvider) KMSGetKey(ctx context.Context, keyID string, versio
 	return resp.Key, nil
 }
 
-// KMSListKeys lists all keys in the KMS.
-func (p *MCPServiceProvider) KMSListKeys(ctx context.Context, limit int, offset int) (interface{}, error) {
+// KMSListKeys lists the keys of the KMS, sorted by ID, one page at a time. The
+// cursor is the next_cursor of the page before.
+//
+// The key service cuts its answer at a limit and gives no cursor to go on
+// from. So when one answer does not hold every key, the provider reads them all
+// and cuts the page itself, as the gRPC service does.
+func (p *MCPServiceProvider) KMSListKeys(ctx context.Context, limit int, cursor string) (interface{}, error) {
 	if p.kmsService == nil {
 		return nil, ErrServiceNotAvailable{Service: "kms"}
 	}
 
-	pageSize := limit
-	if pageSize == 0 {
+	pageSize := min(limit, math.MaxInt32)
+	if pageSize <= 0 {
 		pageSize = 50
 	}
 
-	resp, err := p.kmsService.ListKeys(ctx, &baasservice.ListKeysRequest{
-		Limit: pageSize,
-	})
+	req := &baasservice.ListKeysRequest{Limit: pageSize}
+	if cursor != "" {
+		req.Limit = math.MaxInt32
+	}
+	resp, err := p.kmsService.ListKeys(ctx, req)
+	if err == nil && resp.HasMore && req.Limit < math.MaxInt32 {
+		resp, err = p.kmsService.ListKeys(ctx, &baasservice.ListKeysRequest{Limit: math.MaxInt32})
+	}
 	if err != nil {
 		return nil, ErrKMSOperationFailed{Operation: "ListKeys", Cause: err}
 	}
 
+	keys := slices.Clone(resp.Keys)
+	slices.SortStableFunc(keys, func(a, b *baasservice.KeyHandle) int {
+		return cmp.Or(cmp.Compare(a.KeyID, b.KeyID), cmp.Compare(a.Version, b.Version))
+	})
+	start, end, nextCursor, hasMore, err := paginateKMSOffset(len(keys), int32(pageSize), cursor)
+	if err != nil {
+		return nil, err
+	}
+
 	return map[string]interface{}{
-		"keys":        resp.Keys,
+		"keys":        keys[start:end],
 		"total_count": resp.TotalCount,
-		"has_more":    resp.HasMore,
-		"next_cursor": resp.NextCursor,
+		"has_more":    hasMore,
+		"next_cursor": nextCursor,
 	}, nil
 }
 
@@ -2761,47 +2807,60 @@ func (m *MCPServiceProvider) ContainerList(ctx context.Context, all bool, filter
 	return result, nil
 }
 
-// ContainerLogs retrieves container logs. The MCP tool response model is a
-// single string, so logs are returned as a snapshot; the follow flag is
-// ignored (streaming is available on the gRPC and REST transports).
+// ContainerLogs returns the last lines of a container's log as text. The
+// follow flag is ignored: a log is followed over gRPC.
 func (m *MCPServiceProvider) ContainerLogs(ctx context.Context, id string, follow bool, stdout bool, stderr bool, tail string, timestamps bool) (string, error) {
+	logs, err := m.ContainerLogTail(ctx, id, stdout, stderr, tail, timestamps)
+	if err != nil {
+		return "", err
+	}
+	return logs.Text, nil
+}
+
+// ContainerLogTail returns the last lines of a container's log and the cursor
+// after them. It reads the log once, so a container that goes on writing does
+// not keep the call running. An empty tail and "all" give every line.
+func (m *MCPServiceProvider) ContainerLogTail(ctx context.Context, id string, stdout, stderr bool, tail string, timestamps bool) (*mcp.ContainerLogTail, error) {
 	if m.computeOrchestrator == nil {
-		return "", ErrContainerServiceNotAvailable{}
+		return nil, ErrContainerServiceNotAvailable{}
 	}
 
 	if id == "" {
-		return "", ErrContainerInvalidParameter{Parameter: "id", Reason: "container ID is required"}
+		return nil, ErrContainerInvalidParameter{Parameter: "id", Reason: "container ID is required"}
 	}
 
-	streamer, ok := m.computeOrchestrator.(containerLogStreamer)
+	reader, ok := m.computeOrchestrator.(containerLogReader)
 	if !ok {
-		return "", ErrContainerLogsNotSupported{}
+		return nil, ErrContainerLogsNotSupported{}
 	}
 
-	opts := computecontainer.LogOptions{
-		Stdout:     stdout,
-		Stderr:     stderr,
-		Tail:       tail,
-		Timestamps: timestamps,
-	}
-	if !opts.Stdout && !opts.Stderr {
-		opts.Stdout = true
-		opts.Stderr = true
+	lines := allLogEntries
+	if tail != "" && tail != "all" {
+		n, err := strconv.Atoi(tail)
+		if err != nil || n < 0 {
+			return nil, ErrContainerInvalidParameter{Parameter: "tail", Reason: "tail is a number of lines or all"}
+		}
+		lines = n
 	}
 
-	reader, err := streamer.Logs(ctx, id, opts)
+	req := container.LogPageRequest{All: true}
+	req.Stdout, req.Stderr = logOutputs(&platformv1.ReadContainerLogsRequest{Stdout: stdout, Stderr: stderr})
+	whole, err := reader.ReadLogs(ctx, id, req)
 	if err != nil {
-		m.logger.Error("failed to get container logs", "container_id", id, "error", err)
-		return "", classifyComputeErr(ErrContainerOperationFailed{Operation: "logs", Cause: err}, containerLogsErrToStatus)
+		err = containerLogsErrToStatus(err)
+		return nil, classifyComputeErr(ErrContainerOperationFailed{Operation: "logs", Cause: err}, func(error) error { return err })
 	}
-	defer reader.Close()
+	whole.Entries = lastOf(whole.Entries, lines)
+	page := logPageToProto(whole)
 
-	data, err := io.ReadAll(reader)
-	if err != nil {
-		return "", ErrContainerOperationFailed{Operation: "logs", Cause: err}
+	var text strings.Builder
+	for _, e := range page.GetEntries() {
+		if timestamps && e.GetTimestamp() != nil {
+			text.WriteString(e.GetTimestamp().AsTime().Format(time.RFC3339Nano) + " ")
+		}
+		text.WriteString(e.GetMessage() + "\n")
 	}
-
-	return string(data), nil
+	return &mcp.ContainerLogTail{Text: text.String(), Page: page}, nil
 }
 
 // ContainerAttest performs quote-based TPM attestation for a container. It

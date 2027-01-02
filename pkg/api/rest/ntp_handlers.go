@@ -17,7 +17,6 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
-	"time"
 
 	"github.com/gorilla/mux"
 	"google.golang.org/grpc/codes"
@@ -136,6 +135,7 @@ func (h *NTPHandlers) handleStep(w http.ResponseWriter, r *http.Request) {
 var protorestHTTPStatus = map[codes.Code]int{
 	codes.OK:                 http.StatusOK,
 	codes.InvalidArgument:    http.StatusBadRequest,
+	codes.OutOfRange:         http.StatusBadRequest,
 	codes.Unauthenticated:    http.StatusUnauthorized,
 	codes.PermissionDenied:   http.StatusForbidden,
 	codes.NotFound:           http.StatusNotFound,
@@ -176,11 +176,7 @@ func (h *NTPHandlers) writeProto(w http.ResponseWriter, statusCode int, msg prot
 func (h *NTPHandlers) writeError(w http.ResponseWriter, statusCode int, err error) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(statusCode)
-	body := ErrorResponse{
-		Error:     err.Error(),
-		Code:      statusCode,
-		Timestamp: time.Now().UTC(),
-	}
+	body := newErrorResponse(statusCode, err)
 	if encodeErr := json.NewEncoder(w).Encode(body); encodeErr != nil {
 		h.logger.Error("Failed to encode NTP error response", "error", encodeErr)
 	}

@@ -152,6 +152,9 @@ type pipelineState struct {
 	prevFailMode string
 	owner        string
 	terminal     PipelineTerminal
+	// removing is set once a removal has deleted the flows and stays set
+	// until the removal completes or the flows are installed again.
+	removing bool
 }
 
 // PipelineStatus is what the runtime holds on its bridge, for the telemetry
@@ -210,10 +213,12 @@ func (r *GatewayRuntime) EnsurePipeline(ctx context.Context, ownerID string, ter
 	defer r.pipelineMu.Unlock()
 
 	if r.pipeline != nil {
-		if r.pipeline.owner == ownerID {
+		if r.pipeline.owner != ownerID {
+			return &ErrPipelineOwned{Bridge: r.Bridge, Owner: r.pipeline.owner}
+		}
+		if !r.pipeline.removing {
 			return nil
 		}
-		return &ErrPipelineOwned{Bridge: r.Bridge, Owner: r.pipeline.owner}
 	}
 
 	current, err := r.OVS.GetBridgeExternalIDs(ctx, r.Bridge)
@@ -237,30 +242,25 @@ func (r *GatewayRuntime) EnsurePipeline(ctx context.Context, ownerID string, ter
 	// the install wiped the pipeline it had just written and left a secure
 	// bridge with no flows: every frame dropped, by every gateway, while
 	// the services reported healthy (#614, measured on Open vSwitch 3.5).
-	changedFailMode := bridge.FailMode != PipelineFailMode
-	if changedFailMode {
+	prevFailMode := r.previousFailMode(bridge.FailMode)
+	if bridge.FailMode != PipelineFailMode {
 		if err := r.OVS.SetBridgeFailMode(ctx, r.Bridge, PipelineFailMode); err != nil {
 			return &ErrPipelineInstallFailed{Bridge: r.Bridge, Step: "set fail_mode", Cause: err}
 		}
 	}
 	if err := r.Controller.InstallFlows(r.Bridge, rules); err != nil {
-		if changedFailMode {
-			r.restoreFailMode(ctx, bridge.FailMode)
-		}
-		return &ErrPipelineInstallFailed{Bridge: r.Bridge, Step: "install flows", Cause: err}
+		return r.rollbackFailMode(ctx, ownerID, prevFailMode, &ErrPipelineInstallFailed{Bridge: r.Bridge, Step: "install flows", Cause: err})
 	}
 	if err := r.OVS.SetBridgeExternalIDs(ctx, r.Bridge, map[string]string{
 		PipelineOwnerKey:    pipelineOwnerPrefix + ownerID,
 		PipelineTerminalKey: string(terminal),
 	}); err != nil {
 		r.rollbackPipelineFlows(ctx)
-		if changedFailMode {
-			r.restoreFailMode(ctx, bridge.FailMode)
-		}
-		return &ErrPipelineInstallFailed{Bridge: r.Bridge, Step: "record owner", Cause: err}
+		return r.rollbackFailMode(ctx, ownerID, prevFailMode, &ErrPipelineInstallFailed{Bridge: r.Bridge, Step: "record owner", Cause: err})
 	}
 
-	r.pipeline = &pipelineState{bridge: r.Bridge, prevFailMode: bridge.FailMode, owner: ownerID, terminal: terminal}
+	r.pipeline = &pipelineState{bridge: r.Bridge, prevFailMode: prevFailMode, owner: ownerID, terminal: terminal}
+	r.owedFailMode = nil
 	r.logf(slog.LevelInfo, "base pipeline installed",
 		slog.String("bridge", r.Bridge),
 		slog.String("owner", ownerID),
@@ -269,9 +269,11 @@ func (r *GatewayRuntime) EnsurePipeline(ctx context.Context, ownerID string, ter
 	return nil
 }
 
-// RemovePipeline deletes the base pipeline flows, clears the owner from the
-// bridge's external_ids and restores the fail_mode the bridge had before
-// EnsurePipeline. It is a no-op when no pipeline is installed.
+// RemovePipeline deletes the base pipeline flows, restores the fail_mode the
+// bridge had before EnsurePipeline and clears the owner from the bridge's
+// external_ids. A failed step is returned and the record kept, so the next
+// call tries again. With no pipeline installed it only restores a fail_mode
+// that a failed EnsurePipeline could not put back.
 func (r *GatewayRuntime) RemovePipeline(ctx context.Context) error {
 	if r == nil {
 		return nil
@@ -279,24 +281,28 @@ func (r *GatewayRuntime) RemovePipeline(ctx context.Context) error {
 	r.pipelineMu.Lock()
 	defer r.pipelineMu.Unlock()
 	if r.pipeline == nil {
-		return nil
+		return r.restoreOwedFailMode(ctx)
 	}
 	state := r.pipeline
 
 	if err := r.OVS.DeleteFlowsByCookie(ctx, state.bridge, CookiePipeline, CookiePipelineMask); err != nil {
 		return &ErrPipelineRemoveFailed{Bridge: state.bridge, Step: "delete flows", Cause: err}
 	}
+	state.removing = true
+	// Restoring a different fail_mode flushes the bridge (see
+	// EnsurePipeline); every gateway service has stopped by now, so the
+	// flush takes nothing that is still in use by this gateway. The owner is
+	// cleared after it, so no other gateway installs before the flush.
+	if state.prevFailMode != PipelineFailMode {
+		if err := r.restoreFailMode(ctx, state.prevFailMode); err != nil {
+			return err
+		}
+	}
 	if err := r.OVS.SetBridgeExternalIDs(ctx, state.bridge, map[string]string{
 		PipelineOwnerKey:    "",
 		PipelineTerminalKey: "",
 	}); err != nil {
 		return &ErrPipelineRemoveFailed{Bridge: state.bridge, Step: "clear owner", Cause: err}
-	}
-	// Restoring a different fail_mode flushes the bridge (see
-	// EnsurePipeline); every gateway service has stopped by now, so the
-	// flush takes nothing that is still in use by this gateway.
-	if state.prevFailMode != PipelineFailMode {
-		r.restoreFailMode(ctx, state.prevFailMode)
 	}
 	r.pipeline = nil
 	r.logf(slog.LevelInfo, "base pipeline removed",
@@ -326,10 +332,60 @@ func (r *GatewayRuntime) rollbackPipelineFlows(ctx context.Context) {
 
 // restoreFailMode puts the bridge's fail_mode back; the empty string is
 // OVS's default (standalone behaviour), which SetBridgeFailMode accepts.
-func (r *GatewayRuntime) restoreFailMode(ctx context.Context, failMode string) {
+func (r *GatewayRuntime) restoreFailMode(ctx context.Context, failMode string) error {
 	if err := r.OVS.SetBridgeFailMode(ctx, r.Bridge, failMode); err != nil {
-		r.logf(slog.LevelWarn, "base pipeline fail_mode restore failed", slog.String("bridge", r.Bridge), slog.String("error", err.Error()))
+		return &ErrPipelineRemoveFailed{Bridge: r.Bridge, Step: "restore fail_mode", Cause: err}
 	}
+	return nil
+}
+
+// previousFailMode is the fail_mode a removal puts back: the one recorded
+// before an unfinished removal or a refused restore, or else the bridge's
+// current one. Caller holds pipelineMu.
+func (r *GatewayRuntime) previousFailMode(current string) string {
+	switch {
+	case r.pipeline != nil:
+		return r.pipeline.prevFailMode
+	case r.owedFailMode != nil:
+		return r.owedFailMode.mode
+	default:
+		return current
+	}
+}
+
+// rollbackFailMode puts failMode back after a failed install and returns the
+// error to report. A bridge that refuses is owed the mode, which the next
+// RemovePipeline restores. Caller holds pipelineMu.
+func (r *GatewayRuntime) rollbackFailMode(ctx context.Context, ownerID, failMode string, installErr error) error {
+	if failMode == PipelineFailMode {
+		return installErr
+	}
+	if err := r.restoreFailMode(ctx, failMode); err != nil {
+		r.owedFailMode = &owedFailMode{mode: failMode, owner: pipelineOwnerPrefix + ownerID}
+		return &ErrRollbackIncomplete{Cause: installErr, Rollback: err}
+	}
+	r.owedFailMode = nil
+	return installErr
+}
+
+// restoreOwedFailMode puts back the fail_mode a failed install could not. A
+// bridge another gateway has taken since is left alone: the change would
+// flush its flows. Caller holds pipelineMu.
+func (r *GatewayRuntime) restoreOwedFailMode(ctx context.Context) error {
+	if r.owedFailMode == nil {
+		return nil
+	}
+	current, held, err := ReadPipelineOwner(ctx, r.OVS, r.Bridge)
+	if err != nil {
+		return &ErrPipelineRemoveFailed{Bridge: r.Bridge, Step: "read owner", Cause: err}
+	}
+	if !held || current.Owner == r.owedFailMode.owner {
+		if err := r.restoreFailMode(ctx, r.owedFailMode.mode); err != nil {
+			return err
+		}
+	}
+	r.owedFailMode = nil
+	return nil
 }
 
 func (r *GatewayRuntime) logf(level slog.Level, msg string, attrs ...slog.Attr) {
@@ -368,6 +424,16 @@ func ReadPipelineOwner(ctx context.Context, client ovs.ClientInterface, bridge s
 type pipelineGuard struct {
 	pipelineMu sync.Mutex
 	pipeline   *pipelineState
+	// owedFailMode is the fail_mode a failed install could not put back;
+	// nil when the bridge is owed none.
+	owedFailMode *owedFailMode
+}
+
+// owedFailMode is the fail_mode a bridge had before an install by owner
+// failed and the bridge refused to take it back.
+type owedFailMode struct {
+	mode  string
+	owner string
 }
 
 // ErrPipelineBridgeMissing is returned when the runtime names no bridge.

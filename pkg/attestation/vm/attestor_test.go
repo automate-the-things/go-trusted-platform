@@ -20,9 +20,11 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"errors"
 	"log/slog"
 	"math/big"
+	"slices"
 	"testing"
 	"time"
 )
@@ -898,6 +900,55 @@ func TestVMAttestor_GetAttestation_WorkloadPCR(t *testing.T) {
 				t.Errorf("WorkloadPCR = %x, want PCR %d value %x", attestation.WorkloadPCR, tt.wantIndex, workload[:])
 			}
 		})
+	}
+}
+
+func TestVMAttestor_GetAttestation_WorkloadPCRKeepsCallerIndices(t *testing.T) {
+	_, attestor := newInitializedAttestor(t, &AttestorConfig{
+		VMID:                 "vm-test-123",
+		VTPMDevicePath:       "/dev/tpm0",
+		DefaultHashAlgorithm: HashAlgorithmSHA256,
+		IncludeWorkloadPCR:   true,
+	})
+
+	// The request holds the first two of three indices, so its slice has
+	// spare capacity over memory the caller still uses.
+	callerIndices := []int{0, 7, 9}
+	attestation, err := attestor.GetAttestation(context.Background(), &QuoteRequest{
+		Nonce:         []byte{0x0a, 0x0b},
+		PCRIndices:    callerIndices[:2],
+		HashAlgorithm: HashAlgorithmSHA256,
+	})
+	if err != nil {
+		t.Fatalf("GetAttestation: %v", err)
+	}
+
+	if want := []int{0, 7, 9}; !slices.Equal(callerIndices, want) {
+		t.Errorf("caller's indices = %v after the quote, want %v", callerIndices, want)
+	}
+	quoted := make([]int, 0, len(attestation.Quote.PCRs))
+	for _, pcr := range attestation.Quote.PCRs {
+		quoted = append(quoted, pcr.Index)
+	}
+	if want := []int{0, 7, DefaultWorkloadPCRIndex}; !slices.Equal(quoted, want) {
+		t.Errorf("quoted PCRs = %v, want %v", quoted, want)
+	}
+}
+
+func TestGenerateAttestationID_IsHex(t *testing.T) {
+	timestamp := time.Date(2026, time.January, 2, 3, 4, 5, 6, time.UTC)
+
+	id := generateAttestationID("vm-test-123", timestamp)
+
+	raw, err := hex.DecodeString(id)
+	if err != nil {
+		t.Fatalf("attestation ID %q is not hex: %v", id, err)
+	}
+	if len(raw) != 16 {
+		t.Errorf("attestation ID holds %d bytes, want 16", len(raw))
+	}
+	if other := generateAttestationID("vm-test-456", timestamp); other == id {
+		t.Errorf("two VMs share the attestation ID %q", id)
 	}
 }
 

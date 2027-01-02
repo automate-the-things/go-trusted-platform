@@ -41,7 +41,6 @@ services:
       # Project workspace
       - ../../../:/workspace:cached
 
-      # Mount sibling projects for local go.mod replace directives
       # Sibling module checkouts, mounted under /sources for a local go.work.
       - ../../../../go-trusted-ca:/sources/go-trusted-ca:cached
       - ../../../../go-quicbaas:/sources/go-quicbaas:cached

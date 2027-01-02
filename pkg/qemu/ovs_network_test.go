@@ -15,10 +15,14 @@ package qemu
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netlink"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	vnl "github.com/vishvananda/netlink"
 )
 
 func TestNewOVSNetwork_NilConfig(t *testing.T) {
@@ -400,4 +404,110 @@ func TestVLANBoundaryValues(t *testing.T) {
 			}
 		})
 	}
+}
+
+// ovsNetwork964 builds an OVSNetwork against a socket path that exists but
+// is never dialed: NewOVSNetwork only checks the path before building the
+// client, so no OVSDB server is needed.
+func ovsNetwork964(t *testing.T) *OVSNetwork {
+	t.Helper()
+	socketPath := filepath.Join(t.TempDir(), "db.sock")
+	require.NoError(t, os.WriteFile(socketPath, nil, 0600))
+
+	n, err := NewOVSNetwork(&Config{OVS: &OVSConfig{Enable: true, SocketPath: socketPath, BridgeName: "br964"}}, nil)
+	require.NoError(t, err)
+	require.NotNil(t, n)
+	return n
+}
+
+func TestOVSNetwork964_NewBuildsClientAndCloses(t *testing.T) {
+	n := ovsNetwork964(t)
+	assert.NotNil(t, n.ovsClient)
+	assert.NotNil(t, n.nlManager)
+	assert.NotNil(t, n.logger)
+	assert.Empty(t, n.GetTAPName())
+	assert.NoError(t, n.Close())
+}
+
+func TestOVSNetwork964_CleanupReportsBothFailuresAndKeepsTAP(t *testing.T) {
+	// The netlink seam stands in for the kernel, so no host interface is
+	// looked up or deleted whatever name the TAP carries.
+	ops := &netlinkOps964{}
+	netlink.SetNetlinkOps(ops)
+	t.Cleanup(netlink.ResetNetlinkOps)
+
+	n := ovsNetwork964(t)
+	n.tapName = "tap964"
+
+	// The OVS client is not connected, so the port removal fails too.
+	// Cleanup reports it beside the TAP deletion, on every call.
+	for call := 1; call <= 2; call++ {
+		err := n.Cleanup(context.Background())
+		assert.ErrorContains(t, err, "failed to delete OVS port")
+		assert.ErrorContains(t, err, "failed to delete TAP device")
+		var wrapped *WrappedError
+		require.ErrorAs(t, err, &wrapped)
+		var nlErr *netlink.NetlinkError
+		require.ErrorAs(t, err, &nlErr)
+		assert.Equal(t, netlink.ErrorTypeDeleteFailed, nlErr.Type)
+		var delErr *linkDelError964
+		require.ErrorAs(t, err, &delErr, "Cleanup must report the seam's deletion error")
+		assert.Equal(t, "tap964", delErr.name)
+
+		assert.Equal(t, "tap964", n.GetTAPName(), "Cleanup keeps the name while the TAP is left")
+		assert.Len(t, ops.deleted, call, "each Cleanup tries to delete the TAP")
+	}
+}
+
+// linkDelError964 is the controlled deletion failure netlinkOps964 returns.
+type linkDelError964 struct{ name string }
+
+func (e *linkDelError964) Error() string { return "link delete refused: " + e.name }
+
+// unexpectedNetlinkCall964 reports a seam operation the test did not expect.
+type unexpectedNetlinkCall964 struct{ op string }
+
+func (e *unexpectedNetlinkCall964) Error() string { return "unexpected netlink call: " + e.op }
+
+// netlinkOps964 is a NetlinkOps fake: every link exists as a TAP, every
+// deletion is refused, and no call reaches the host kernel.
+type netlinkOps964 struct {
+	deleted []string
+}
+
+func (o *netlinkOps964) LinkByName(name string) (vnl.Link, error) {
+	return &vnl.Tuntap{LinkAttrs: vnl.LinkAttrs{Name: name}, Mode: vnl.TUNTAP_MODE_TAP}, nil
+}
+
+func (o *netlinkOps964) LinkDel(link vnl.Link) error {
+	name := link.Attrs().Name
+	o.deleted = append(o.deleted, name)
+	return &linkDelError964{name: name}
+}
+
+func (o *netlinkOps964) LinkAdd(vnl.Link) error {
+	return &unexpectedNetlinkCall964{op: "LinkAdd"}
+}
+
+func (o *netlinkOps964) LinkSetUp(vnl.Link) error {
+	return &unexpectedNetlinkCall964{op: "LinkSetUp"}
+}
+
+func (o *netlinkOps964) LinkSetDown(vnl.Link) error {
+	return &unexpectedNetlinkCall964{op: "LinkSetDown"}
+}
+
+func (o *netlinkOps964) LinkSetMTU(vnl.Link, int) error {
+	return &unexpectedNetlinkCall964{op: "LinkSetMTU"}
+}
+
+func (o *netlinkOps964) LinkList() ([]vnl.Link, error) {
+	return nil, &unexpectedNetlinkCall964{op: "LinkList"}
+}
+
+func TestOVSNetwork964_OwnershipIsCurrentUser(t *testing.T) {
+	n := ovsNetwork964(t)
+	uid, gid := n.getOwnership()
+	assert.Equal(t, uint32(os.Getuid()), uid)
+	assert.Equal(t, uint32(os.Getgid()), gid)
 }

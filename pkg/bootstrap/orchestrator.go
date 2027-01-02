@@ -920,7 +920,8 @@ func (o *Orchestrator) bmcBootNode(ctx context.Context, node *DiscoveredNode) er
 //  1. Fire the one-shot PXE install boot (bmcBootNode).
 //  2. Wait for the installer to report success via the pxeboot install-log
 //     (the node PXE-boots, installs to disk, then `poweroff`s at S5).
-//  3. Switch the node to persistent disk boot.
+//  3. Set the boot device the node keeps (lastingBootDevice): the disk, or
+//     the network for a node without one.
 //  4. Power the node on from its post-install poweroff (postInstallPowerOn).
 //  5. Wait for the installed platformd health endpoint.
 //
@@ -978,15 +979,16 @@ func (o *Orchestrator) managedPXEProvision(ctx context.Context, node *Discovered
 		slog.String("hostname", node.Hostname),
 		slog.Int("exit_code", logResult.ExitCode))
 
-	// Post-install: persistent disk boot, power on from S5, wait for health.
+	// Post-install: lasting boot device, power on from S5, wait for health.
 	postClient, postErr := o.bmcFactory.NewClient(bmcConfig)
 	if postErr != nil {
 		return ErrBMCReconnect{Hostname: node.Hostname, Operation: "pxe post-install", Cause: postErr}
 	}
 	defer postClient.Close()
 
-	if err := postClient.SetBootDevice(ctx, bmc.BootDeviceDisk, true); err != nil {
-		return ErrBootDeviceSetFailed{Hostname: node.Hostname, Device: string(bmc.BootDeviceDisk), Cause: err}
+	device := lastingBootDevice(&node.NodeConfig)
+	if err := postClient.SetBootDevice(ctx, device, true); err != nil {
+		return ErrBootDeviceSetFailed{Hostname: node.Hostname, Device: string(device), Cause: err}
 	}
 	if err := o.postInstallPowerOn(ctx, postClient, bmcConfig, node.Hostname); err != nil {
 		return err
@@ -999,6 +1001,16 @@ func (o *Orchestrator) managedPXEProvision(ctx context.Context, node *Discovered
 		return nil
 	}
 	return o.awaitPostInstallHealth(ctx, node, healthAddrs, installURL)
+}
+
+// lastingBootDevice is the boot device a node keeps once it is provisioned:
+// the network for a node with no local disk, which needs the boot server at
+// every start, and the disk for any other node.
+func lastingBootDevice(node *NodeConfig) bmc.BootDevice {
+	if node.IsDiskless() {
+		return bmc.BootDevicePXE
+	}
+	return bmc.BootDeviceDisk
 }
 
 // seedTemplatesWithSeeder creates a seeder and runs it against the first

@@ -18,6 +18,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 )
 
@@ -49,7 +50,7 @@ func TestRunRestoreCore_PinsRestoredCertificate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runRestoreCore: %v", err)
 	}
-	want := pinCall{"bmc.internal", 443, certSPKISHA256(cert), certDERSHA256(cert)}
+	want := pinCall{"bmc.internal", 443, certSPKISHA256(cert), bmc.CertDERSHA256Hex(cert)}
 	if len(got) != 1 || got[0] != want {
 		t.Fatalf("pinUpdater calls = %+v, want [%+v]", got, want)
 	}
@@ -91,7 +92,7 @@ func TestRestoreDeviceForHost(t *testing.T) {
 		return []*entities.Device{nil, {ID: 3}, other, target}, nil
 	}
 
-	load := restoreDeviceForHost(list, "192.0.2.5")
+	load := restoreDeviceForHost(bmcControllers{devices: list}, "192.0.2.5", 443)
 	dev, err := load(context.Background(), 3) // 3 is the profile ID; device 3 is not the BMC's
 	if err != nil {
 		t.Fatalf("load: %v", err)
@@ -100,16 +101,16 @@ func TestRestoreDeviceForHost(t *testing.T) {
 		t.Fatalf("device = %+v, want device 11", dev)
 	}
 
-	_, err = restoreDeviceForHost(list, "192.0.2.6")(context.Background(), 3)
+	_, err = restoreDeviceForHost(bmcControllers{devices: list}, "192.0.2.6", 443)(context.Background(), 3)
 	var none ErrBMCRestoreNoEnrolledDevice
 	if !errors.As(err, &none) || none.Host != "192.0.2.6" {
 		t.Fatalf("err = %v, want ErrBMCRestoreNoEnrolledDevice for 192.0.2.6", err)
 	}
 
 	listErr := errors.New("device store down")
-	_, err = restoreDeviceForHost(func(context.Context) ([]*entities.Device, error) {
+	_, err = restoreDeviceForHost(bmcControllers{devices: func(context.Context) ([]*entities.Device, error) {
 		return nil, listErr
-	}, "192.0.2.5")(context.Background(), 3)
+	}}, "192.0.2.5", 443)(context.Background(), 3)
 	if !errors.Is(err, listErr) {
 		t.Fatalf("err = %v, want the list error", err)
 	}

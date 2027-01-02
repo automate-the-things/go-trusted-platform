@@ -20,6 +20,7 @@ import (
 	"net/netip"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -426,7 +427,7 @@ func TestBackends_AllocationsScopedByVRF(t *testing.T) {
 			assert.Equal(t, 1, n)
 		}, []string{"b", "platform"}},
 		{"expire", func(t *testing.T, backend ipam.Allocator) {
-			time.Sleep(time.Millisecond)
+			<-time.After(time.Millisecond)
 			expired, err := backend.ExpireInactive(context.Background(), "b")
 			require.NoError(t, err)
 			assert.Len(t, expired, 1)
@@ -452,14 +453,16 @@ func TestBackends_AllocationsScopedByVRF(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			forEachVRFBackend(t, func(t *testing.T, backend ipam.Allocator) {
-				setup(t, backend)
-				tc.act(t, backend)
-				active(t, backend, tc.want...)
-				for _, id := range tc.want {
-					stats, err := backend.GetPoolStats(context.Background(), id)
-					require.NoError(t, err)
-					assert.Equal(t, uint64(1), stats.AllocatedIPs, "pool %s", id)
-				}
+				synctest.Test(t, func(t *testing.T) {
+					setup(t, backend)
+					tc.act(t, backend)
+					active(t, backend, tc.want...)
+					for _, id := range tc.want {
+						stats, err := backend.GetPoolStats(context.Background(), id)
+						require.NoError(t, err)
+						assert.Equal(t, uint64(1), stats.AllocatedIPs, "pool %s", id)
+					}
+				})
 			})
 		})
 	}

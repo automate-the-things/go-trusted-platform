@@ -28,7 +28,7 @@ const (
 
 // AddPort adds a port to a bridge
 func (c *Client) AddPort(ctx context.Context, bridgeName, portName string) (*Port, error) {
-	return c.AddPortWithType(ctx, bridgeName, portName, "")
+	return c.AddPortWithType(ctx, bridgeName, portName, "", nil)
 }
 
 // interfaceTypes are the Interface table type values Open vSwitch implements
@@ -45,8 +45,9 @@ var interfaceTypes = map[string]bool{
 // AddPortWithType adds a port to a bridge whose single interface has the
 // given Open vSwitch type, written in the same transaction that creates it:
 // an "internal" port never exists, even briefly, as a system interface that
-// would attach a kernel device of the same name.
-func (c *Client) AddPortWithType(ctx context.Context, bridgeName, portName, ifType string) (*Port, error) {
+// would attach a kernel device of the same name. The port's external IDs are
+// part of that transaction too.
+func (c *Client) AddPortWithType(ctx context.Context, bridgeName, portName, ifType string, externalIDs map[string]string) (*Port, error) {
 	if !interfaceTypes[ifType] {
 		return nil, &ErrInvalidPortType{Type: ifType}
 	}
@@ -80,6 +81,9 @@ func (c *Client) AddPortWithType(ctx context.Context, bridgeName, portName, ifTy
 	portRow := map[string]interface{}{
 		"name":       portName,
 		"interfaces": NamedUUID{NamedUUID: "new_interface"},
+	}
+	if len(externalIDs) > 0 {
+		portRow["external_ids"] = MarshalMap(externalIDs)
 	}
 	portInsert := NewInsertOperation(portTable, portRow, "new_port")
 
@@ -232,6 +236,38 @@ func (c *Client) DeletePort(ctx context.Context, bridgeName, portName string) er
 	return nil
 }
 
+// DeletePortByUUID removes the port with this UUID from the named bridge in one
+// transaction that matches both, so a port re-created under the same name, or
+// one moved to another bridge, stays. Open vSwitch drops the port and its
+// interfaces with the bridge's reference to them.
+func (c *Client) DeletePortByUUID(ctx context.Context, bridgeName, portUUID string) error {
+	if bridgeName == "" {
+		return ErrInvalidBridgeName
+	}
+	if portUUID == "" {
+		return ErrUUIDRequired
+	}
+
+	port := []interface{}{"uuid", portUUID}
+	results, err := c.Transact(ctx, NewMutateOperation(
+		bridgeTable,
+		[]Condition{NewCondition("name", "==", bridgeName), NewCondition("ports", "includes", port)},
+		[]Mutation{NewMutation("ports", "delete", port)},
+	))
+	if err != nil {
+		return &WrappedError{Msg: "failed to delete port", Err: err}
+	}
+	if updatedRow(results, 0) {
+		return nil
+	}
+
+	// Nothing matched: the bridge is gone, or it does not have the port.
+	if _, err := c.GetBridge(ctx, bridgeName); err != nil {
+		return err
+	}
+	return ErrPortNotFound
+}
+
 // GetPort retrieves a port by name
 func (c *Client) GetPort(ctx context.Context, name string) (*Port, error) {
 	if name == "" {
@@ -266,12 +302,17 @@ func (c *Client) ListPorts(ctx context.Context, bridgeName string) ([]*Port, err
 	for _, portUUID := range bridge.Ports {
 		// Select port by UUID
 		rows, err := c.Select(ctx, portTable, []Condition{NewCondition("_uuid", "==", []interface{}{"uuid", portUUID})}, nil)
-		if err != nil || len(rows) == 0 {
+		if err != nil {
+			// A partial list would pass for the whole one.
+			return nil, err
+		}
+		if len(rows) == 0 {
+			// The port was removed after the bridge was read.
 			continue
 		}
 		port, err := parsePort(rows[0])
 		if err != nil {
-			continue
+			return nil, err
 		}
 		ports = append(ports, port)
 	}
@@ -422,9 +463,22 @@ func (c *Client) SetIngressPolicing(ctx context.Context, name string, rateBps, b
 		return err
 	}
 
+	results, err := c.Transact(ctx, ingressPolicingOp(name, rateBps, burstBits))
+	if err != nil {
+		return &WrappedError{Msg: "failed to set interface ingress policing", Err: err}
+	}
+	if !updatedRow(results, 0) {
+		return ErrInterfaceNotFound
+	}
+
+	return nil
+}
+
+// ingressPolicingOp writes the policing of the named interface.
+func ingressPolicingOp(name string, rateBps, burstBits uint64) Operation {
 	// bps / 1000 is at most 1.8e16, so the kbps value always fits the
 	// signed OVSDB integer column.
-	updateOp := NewUpdateOperation(
+	return NewUpdateOperation(
 		interfaceTable,
 		[]Condition{NewCondition("name", "==", name)},
 		map[string]interface{}{
@@ -432,16 +486,6 @@ func (c *Client) SetIngressPolicing(ctx context.Context, name string, rateBps, b
 			"ingress_policing_burst": int64(burstBits / 1000),
 		},
 	)
-
-	results, err := c.Transact(ctx, updateOp)
-	if err != nil {
-		return &WrappedError{Msg: "failed to set interface ingress policing", Err: err}
-	}
-	if len(results) == 0 || results[0].Count == nil || *results[0].Count == 0 {
-		return ErrInterfaceNotFound
-	}
-
-	return nil
 }
 
 // ValidateIngressPolicing checks an ingress policing rate (bps) and burst
@@ -526,17 +570,7 @@ func parsePort(row map[string]interface{}) (*Port, error) {
 	port.Interfaces = parseUUIDSet(row["interfaces"])
 
 	// Parse trunks
-	if trunksVal, ok := row["trunks"]; ok {
-		if arr, ok := trunksVal.([]interface{}); ok && len(arr) == 2 && arr[0] == "set" {
-			if items, ok := arr[1].([]interface{}); ok {
-				for _, item := range items {
-					if num, ok := item.(float64); ok {
-						port.Trunks = append(port.Trunks, int64(num))
-					}
-				}
-			}
-		}
-	}
+	port.Trunks = parseIntSet(row["trunks"])
 
 	// Parse external_ids
 	port.ExternalIDs = parseMap(row["external_ids"])
@@ -545,6 +579,29 @@ func parsePort(row map[string]interface{}) (*Port, error) {
 	port.OtherConfig = parseMap(row["other_config"])
 
 	return port, nil
+}
+
+// parseIntSet reads an OVSDB column that holds a set of integers. OVSDB sends a
+// set of exactly one element as the bare element (RFC 7047, section 5.1).
+func parseIntSet(value interface{}) []int64 {
+	items := []interface{}{value}
+	if arr, ok := value.([]interface{}); ok {
+		if len(arr) != 2 || arr[0] != "set" {
+			return nil
+		}
+		items, _ = arr[1].([]interface{})
+	}
+
+	var out []int64
+	for _, item := range items {
+		switch num := item.(type) {
+		case float64:
+			out = append(out, int64(num))
+		case int64:
+			out = append(out, num)
+		}
+	}
+	return out
 }
 
 // parseInterface parses an interface row from OVSDB

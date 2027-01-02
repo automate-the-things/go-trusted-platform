@@ -1,6 +1,6 @@
 # Platform Tenancy — API
 
-> **Status: NORMATIVE** · Scope: tenant routes on every transport · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: tenant routes on every transport · Last verified: 2027-01-01
 > Conflicts with this document are defects. Fix them here first.
 > One row per capability across all six transports. A transport that does not
 > carry a capability is written `MISSING`, never omitted.
@@ -71,6 +71,23 @@ isolation class, `shared-network` or `dedicated-cluster`, when it has one:
 | MCP | `isolation_class` | `shared-network`, `dedicated-cluster` | field left out |
 
 A stored word that is neither class is shown as no class.
+
+**VRF.** Every reply that carries a tenant (create, list, get, `by-name`, update)
+shows the tenant's VRF when it has one: the VRF's name, such as `vrf-t1`, and its
+L3VNI, the number that names it in the network plan:
+
+| Transport | Field | Value | Tenant with no VRF |
+|---|---|---|---|
+| gRPC / Unix, QUIC | `Tenant.vrf` (field 18) | `TenantVRF`: `name` (field 1), `l3vni` (field 2) | message not set |
+| REST, daemon server and web service | `vrf` | `{name, l3vni}` | field left out |
+| MCP | `vrf` | `{name, l3vni}` | field left out |
+
+The platform assigns the VRF when it creates the tenant; no request takes one. A
+delete releases it, and a later tenant can get the same name and number. A tenant
+shows no VRF when it was created without a network plan or before the daemon gave
+VRFs, and when the daemon has no network plan now
+([engineering.md](engineering.md) §9). The VRF is a record: no bridge, overlay or
+gateway is configured from it yet, so it does not separate the tenant's traffic.
 
 **Asking for a class at creation.** A create request may name one class; one that
 names none makes a tenant with no class. No update takes a class.
@@ -188,10 +205,20 @@ client is not configured"*), and seal and status fail with
 disabled there, with the reason `not-configured: tenant-barrier`. Handle the
 capability being absent; do not assume a barrier.
 
-`InitTenantBarrier` refuses a non-zero `threshold` or `shares` with
-`InvalidArgument` (`ErrTenantBarrierShamirUnsupported`): the barrier is
-initialized with the deterministic init credential and returns no shares.
-`UnsealTenantBarrier` refuses an empty key.
+**The operator supplies the passphrase.** `InitTenantBarrier` takes
+`passphrase` (bytes; base64 in a REST body and in the MCP argument), and
+`UnsealTenantBarrier` takes the same passphrase as `key`. The platform derives,
+stores and logs none: whoever loses the passphrase cannot unseal the barrier.
+Creating a tenant starts no barrier.
+
+| Request | Refusal |
+|---|---|
+| init with an empty `passphrase` | `InvalidArgument`, `ErrBarrierPassphraseRequired`, before the barrier client is called |
+| init with a non-zero `threshold` or `shares` | `InvalidArgument`, `ErrTenantBarrierShamirUnsupported`: the barrier starts with one passphrase and returns no shares. The daemon REST server ignores both fields |
+| unseal with an empty `key` | `InvalidArgument` |
+| a body, payload or argument that cannot be decoded | invalid request, with a fixed text that repeats nothing of the input |
+
+The server wipes the request buffers it owns once the call returns.
 
 ---
 
@@ -213,8 +240,8 @@ route tree** under `/api/v1/iam`:
 Those are **IAM's tenant scoping**, not platform tenancy: they scope users,
 groups, roles, policies and applications to a tenant. Creating a tenant at
 `POST /api/v1/iam/tenants` is not the same operation as
-`POST /api/v1/tenants`, which creates the platform tenant with its quotas, DEK
-and per-tenant barrier.
+`POST /api/v1/tenants`, which creates the platform tenant with its quotas and
+DEK.
 
 See [`docs/iam/`](../iam/).
 
@@ -412,14 +439,14 @@ status differs for four causes.
 |---|---|---|---|---|
 | `ErrTenantNotFound` | `NotFound` | `0x02` | 404 | 404 |
 | `ErrTenantExists` | `AlreadyExists` | `0x06` | 409 | 409 |
-| `ErrInvalidRequest` | `InvalidArgument` | `0x09` | 400 | 400 |
+| `ErrInvalidRequest`, `ErrBarrierPassphraseRequired` | `InvalidArgument` | `0x09` | 400 | 400 |
 | `ErrInvalidIsolationClass` | `InvalidArgument` | `0x09` | 400 | 400 |
 | `ErrIsolationClassUnavailable` | `FailedPrecondition` | `0x0C` | 409 | 409 |
 | `ErrConfigValidation` | `InvalidArgument` | `0x09` | 400 | 500 |
 | `ErrInvalidState` | `FailedPrecondition` | `0x0C` | 409 | 400 |
 | `ErrInvalidTransition` | `FailedPrecondition` | `0x0C` | 409 | 409 |
 | `ErrQuotaExceeded` | `ResourceExhausted` | `0x08` | 429 | 403 |
-| `ErrStorageFailed`, `ErrDEKOperationFailed`, `ErrBarrierOperationFailed` | `Internal` | `0x04` | 500 | 500 |
+| `ErrStorageFailed`, `ErrDEKOperationFailed`, `ErrBarrierOperationFailed`, `ErrVRFOperationFailed` | `Internal` | `0x04` | 500 | 500 |
 | `ErrBarrierNotSupported` | `Internal` | `0x04` | 500 | 501 |
 | The scope or the tenant binding refuses | `PermissionDenied` | `0x07` | 403 | 403 |
 | Credentials missing or invalid | `Unauthenticated` | `0x03` | 401 | 401 |
@@ -504,16 +531,21 @@ invitation service (`ErrInvitationNotConfigured`).
 The tools are in `pkg/api/mcp/tenant_tools.go`. The result is one JSON object in
 the `CallToolResult` text. A failure is a tool error (`isError: true`) whose text
 is the error. The SDK MCP transport (`sdk/go/transport/mcp/tenant.go`) consumes
-exactly these shapes. An integer argument may be a decimal string.
+exactly these shapes. An integer argument may be a decimal string. The `limit`
+and `offset` of `tenant_list`, the quota limits, `amount`, `threshold` and
+`shares` are whole numbers from 0: a negative number, a fraction, text or a
+number too large for the field is refused by an error that names the argument,
+before the service is called.
 
 Shared shapes:
 
 - **tenant** — `{id, name, display_name, state, created_at, updated_at,
   compute_quota, network_quota, storage_quota}`, plus `dek_path`, `labels`,
-  `annotations` and `isolation_class` when set. `state` is one of `created`,
+  `annotations`, `isolation_class` and `vrf` when set. `state` is one of `created`,
   `active`, `suspended`, `deleting`, `deleted`. `isolation_class` is
   `shared-network` or `dedicated-cluster`, and is left out for a tenant that has
-  no class. Times are RFC 3339.
+  no class. `vrf` is `{name, l3vni}`, and is left out for a tenant that has no VRF
+  (§2). Times are RFC 3339.
 - **compute** — `{max_vms, max_containers, max_vcpus, max_memory_mb}`.
 - **network** — `{max_bridges, max_ports, max_bandwidth_mbps}`.
 - **storage** — `{max_volumes_gb, max_snapshots}`.
@@ -523,7 +555,7 @@ Shared shapes:
 
 | Tool | Arguments | Result |
 |---|---|---|
-| `tenant_list` | `limit` (0 or less means 100), `offset` | `{tenants: [tenant], count, total}` — `count` is the page size, `total` all tenants |
+| `tenant_list` | `limit` (0 means 100), `offset` | `{tenants: [tenant], count, total}` — `count` is the page size, `total` all tenants |
 | `tenant_get` | `tenant_id` | tenant |
 | `tenant_get_by_name` | `name` | tenant |
 | `tenant_create` | `name` (required), `display_name`, `isolation_class` (§2), `labels`, `annotations`, flat quota limits (below) | status + `{tenant}` |
@@ -563,7 +595,7 @@ error.
 |---|---|---|
 | `tenant_rotate_dek` | `tenant_id`, `background` | `{success, tenant_id, old_version, new_version, timestamp, message}` |
 | `tenant_get_dek_status` | `tenant_id` | `{tenant_id, path, version, algorithm, status, is_default, usage_count, bytes_used, max_usage_count, max_bytes_used, warning_percent, usage_percent, needs_rotation, created_at, rotated_at}`, plus `reencrypt_progress` while a re-encryption is reported |
-| `platform_tenant_barrier_init` | `tenant_id`, `threshold`, `shares` (both `0`) | status + `{tenant_id}` |
+| `platform_tenant_barrier_init` | `tenant_id`, `passphrase` (base64), `threshold`, `shares` (both `0`) | status + `{tenant_id}` |
 | `platform_tenant_barrier_unseal` | `tenant_id`, `key` (base64) | status + `{tenant_id}` |
 | `platform_tenant_barrier_seal` | `tenant_id` | status + `{tenant_id}` |
 | `platform_tenant_barrier_status` | `tenant_id` | `{tenant_id, sealed, initialized, strategy, hardware_backed}` |

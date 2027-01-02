@@ -145,7 +145,8 @@ type Ruleset struct {
 // discovery to it stays answered. A global address is denied on every
 // ingress interface, since Linux delivers it locally whatever link the
 // packet arrives on. An IPv6 link-local address is scoped to its link, so
-// its deny matches Interface only (ruling 673, Codex #1716 round 5).
+// its deny matches Interface only: the same address may have to be accepted on
+// another link (#1716).
 type VIPDeny struct {
 	// Interface is the FHRP interface carrying the virtual address; the
 	// deny is restricted to it for an IPv6 link-local address.

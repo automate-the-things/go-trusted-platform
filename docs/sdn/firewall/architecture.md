@@ -1,6 +1,6 @@
 # Firewall Architecture
 
-> **Status: REFERENCE** · Last verified: 2026-12-27
+> **Status: REFERENCE** · Last verified: 2026-12-30
 > How zone policy compiles to OVS conntrack flows.
 
 The stateful firewall is a compiler and lifecycle manager for OVS
@@ -34,6 +34,27 @@ overlay, which never runs beside the firewall, NAT or load balancer:
                                                        ▲         └──────────────────────┘
                                           table 25 NAT ┘ ct(commit,nat(...))
 ```
+
+### Table 0 — zone mark
+
+| Priority | Match | Actions |
+|----------|-------|---------|
+| 1 | `dl_vlan=<zone VLAN>` | `load:<zone VLAN>->NXM_NX_PKT_MARK[],goto_table:10` (per zone) |
+| 0 | (miss) | `goto_table:10` — the base pipeline's flow |
+
+The firewall service writes the zone of a tagged frame into its packet mark
+(`pkt_mark`, the kernel's `skb->mark`). The load covers all 32 bits, so
+nothing of an earlier mark is left. The flow goes where the miss goes. Every
+other flow of table 0 outranks it: a frame such a flow takes is not marked by
+this one, and a drop there stands.
+
+| Bits | Constant (`pkg/sdn/policy/zoneflows/mark.go`) | Meaning |
+|------|-----------------------------------------------|---------|
+| 0–11 | `MarkZoneMask` | VLAN ID of the zone the packet entered from; 0 is a packet no flow marked, the gateway's own among them |
+| 16 | `MarkReply` | Reserved; no flow writes it |
+| 17 | `MarkNoZone` | Reserved; no flow writes it |
+
+No verdict reads the mark.
 
 ### Table 10 — activation gate
 
@@ -264,7 +285,7 @@ priority, match, and full-mask cookie.
 | `pkg/sdn/zone` | Zone schema, matrix compilation (`CompileMatrix`) |
 | `pkg/sdn/policy/zoneflows` | `CompileStatefulMatrixRules` — matrix → ct flow strings |
 | `pkg/sdn/ct` | Conntrack zone allocator |
-| `pkg/sdn/ovs` | Match/action string grammar (`ct_state`, `ct()`, `nat()`, `goto_table`), cookie/strict deletes |
+| `pkg/sdn/ovs` | Match/action string grammar (`ct_state`, `pkt_mark`, `ct()`, `nat()`, `load`, `goto_table`), cookie/strict deletes |
 | `pkg/sdn/openflow` | Wire encoders: `ActionCT`, `ActionNAT`, conntrack OXM fields |
 | `pkg/sdn/gateway/services/firewall` | Service lifecycle: Start/Stop/Reconcile/Health, SNAT/DNAT management |
 | `pkg/sdn/gateway` | `firewall`/`nat` service builders (`handlers.go`), health and reconcile accessors (`node.go`), runtime dependency injection (`runtime.go`) |

@@ -362,18 +362,14 @@ func (s *Service) baseRules() []zoneflows.FlowRule {
 //   - table 20: the request divert into the connection zone, which also
 //     puts the VIP's mark into register 1;
 //   - table 26: the dispatch of new connections to the select group;
-//   - table 28: per hairpin prefix of the VIP's family, the source NAT to
-//     the VIP in the hairpin zone (committed on the first packet, applied to
-//     the rest);
+//   - table 28: per hairpin prefix, the source NAT to the VIP in the
+//     hairpin zone (committed on the first packet, applied to the rest);
 //   - table 20: per backend, the reply divert matching the backend's
 //     source address:port, through ct(nat) in the hairpin zone, which
 //     reverses a hairpin connection's source NAT;
 //   - table 29: per backend, for a packet back from the hairpin zone,
 //     ct(nat) in the connection zone, which reverses the DNAT so the
 //     reply's source is the VIP.
-//
-// The match names follow the family of the VIP's address, which is also
-// that of its backends.
 //
 // The hairpin flows match the mark: after the DNAT the packet's destination
 // is the backend, so the mark is what still says which VIP it is for. Both
@@ -382,8 +378,8 @@ func (s *Service) baseRules() []zoneflows.FlowRule {
 // one VIP only, so the connections of two VIPs stay apart.
 func (s *Service) vipFlowRules(vip VIP, groupID uint32) []zoneflows.FlowRule {
 	proto := ipProtocols[vip.Protocol]
-	family := flowFamilyOf(vip.Address)
-	match := fmt.Sprintf("%s,nw_proto=%d,%s=%s,tp_dst=%d",
+	family := familyOf(vip.Address)
+	match := fmt.Sprintf("dl_type=%s,nw_proto=%d,%s=%s,tp_dst=%d",
 		family.ethType, proto, family.destination, vip.Address, vip.Port)
 	rules := []zoneflows.FlowRule{
 		{
@@ -401,10 +397,10 @@ func (s *Service) vipFlowRules(vip VIP, groupID uint32) []zoneflows.FlowRule {
 		},
 	}
 	for _, prefix := range s.cfg.HairpinPrefixes {
-		if !sameFamily(prefix.Addr(), vip.Address) {
+		if familyOf(prefix.Addr()) != family {
 			continue
 		}
-		source := fmt.Sprintf("reg1=0x%x/0x%x,%s,%s=%s",
+		source := fmt.Sprintf("reg1=0x%x/0x%x,dl_type=%s,%s=%s",
 			vipMark(groupID)<<vipMarkShift, vipMarkMask, family.ethType, family.source, prefix.Masked())
 		rules = append(rules,
 			zoneflows.FlowRule{
@@ -423,7 +419,7 @@ func (s *Service) vipFlowRules(vip VIP, groupID uint32) []zoneflows.FlowRule {
 		)
 	}
 	for _, b := range vip.Backends {
-		source := fmt.Sprintf("%s,nw_proto=%d,%s=%s,tp_src=%d",
+		source := fmt.Sprintf("dl_type=%s,nw_proto=%d,%s=%s,tp_src=%d",
 			family.ethType, proto, family.source, b.Address, b.Port)
 		rules = append(rules,
 			zoneflows.FlowRule{
@@ -498,9 +494,8 @@ func (s *Service) groupIDFor(key vipKey) (uint32, error) {
 	return 0, ErrGroupIDExhausted
 }
 
-// EffectiveAlgorithm resolves a VIP's algorithm against the service default:
-// the algorithm a VIPStatus reports.
-func (s *Service) EffectiveAlgorithm(vip VIP) string {
+// effectiveAlgorithm resolves a VIP's algorithm against the service default.
+func (s *Service) effectiveAlgorithm(vip VIP) string {
 	if vip.Algorithm != "" {
 		return vip.Algorithm
 	}
@@ -1114,7 +1109,7 @@ func (s *Service) Health() Health {
 // statusLocked builds the status snapshot for a VIP. The caller holds s.mu.
 func (s *Service) statusLocked(state *vipState) VIPStatus {
 	vip := state.vip
-	vip.Algorithm = s.EffectiveAlgorithm(vip)
+	vip.Algorithm = s.effectiveAlgorithm(vip)
 	status := VIPStatus{
 		VIP:      vip,
 		CTZone:   s.connectionZone,
@@ -1156,16 +1151,20 @@ func (s *Service) probeTargets() []probeTarget {
 }
 
 // applyProbeResult is the prober's transition callback: it flips the
-// backend's health and rebuilds the VIP group.
-func (s *Service) applyProbeResult(ctx context.Context, target probeTarget, healthy bool) {
+// backend's health and rebuilds the VIP group. It returns an error when the
+// switch refused the change; a stopped service or a target removed since the
+// probe has nothing left to change.
+func (s *Service) applyProbeResult(ctx context.Context, target probeTarget, healthy bool) error {
 	err := s.SetBackendHealth(ctx, target.vip.proto,
 		netip.AddrPortFrom(target.vip.addr, target.vip.port), target.backend, healthy)
-	if err != nil && !errors.Is(err, ErrNotStarted) && !errors.Is(err, ErrVIPNotFound) && !errors.Is(err, ErrBackendNotFound) {
-		s.deps.Logger.Error("load balancer health transition failed",
-			slog.String("vip", target.vip.String()),
-			slog.String("backend", target.backend.String()),
-			slog.Bool("healthy", healthy),
-			slog.String("error", err.Error()),
-		)
+	if err == nil || errors.Is(err, ErrNotStarted) || errors.Is(err, ErrVIPNotFound) || errors.Is(err, ErrBackendNotFound) {
+		return nil
 	}
+	s.deps.Logger.Error("load balancer health transition failed",
+		slog.String("vip", target.vip.String()),
+		slog.String("backend", target.backend.String()),
+		slog.Bool("healthy", healthy),
+		slog.String("error", err.Error()),
+	)
+	return err
 }

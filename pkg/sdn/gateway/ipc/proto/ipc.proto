@@ -8,8 +8,9 @@ syntax = "proto3";
 // over that socket with SO_PEERCRED as the only authentication: the child
 // admits the supervisor (uid 0) on ProcessControlService and DatapathService,
 // the supervisor plus the parser uid on VPNPlaneService (the `wireguard`
-// process only), and the supervisor plus the platform uids on
-// GatewayServicesService.
+// process only), the supervisor plus the platform uids on
+// GatewayServicesService, and on RouteService (the `rib` process only) the
+// route producers, with the supervisor for ListRoutes alone.
 //
 // Structured gateway documents ride as JSON: gwstate.Snapshot and
 // gwstate.DesiredConfig (pkg/sdn/gateway/state) are the one schema the
@@ -66,7 +67,8 @@ service VPNPlaneService {
 }
 
 // GatewayServicesService is platformd's live read and control surface on the
-// datapath child's load-balancer, NAT64 and perf services (#660). Every API
+// datapath child's load-balancer, NAT64 and perf services (#660) and on the
+// routing child's BGP speaker. Every API
 // read and control action platformd serves for those services is one call
 // here; the Snapshot telemetry (#594) is not read for them.
 //
@@ -95,6 +97,100 @@ service GatewayServicesService {
   rpc PerfDatapath(PerfDatapathRequest) returns (PerfDatapathResponse);
   // PerfConntrack reads the conntrack entry counts.
   rpc PerfConntrack(PerfConntrackRequest) returns (PerfConntrackResponse);
+  // BGPStatus returns the transit speaker's bgp.SpeakerStatus. The routing
+  // child runs the speaker; the supervisor answers it on its own socket with
+  // the refusal that says whether the gateway has BGP configured.
+  rpc BGPStatus(BGPStatusRequest) returns (BGPStatusResponse);
+  // BGPPeers streams the speaker's peers, one list of bgp.PeerInfo cut into
+  // parts that each fit a message.
+  rpc BGPPeers(BGPPeersRequest) returns (stream BGPPeersResponse);
+  // BGPPrefixes streams the prefixes the speaker originates, one list of
+  // bgp.Path cut into parts that each fit a message.
+  rpc BGPPrefixes(BGPPrefixesRequest) returns (stream BGPPrefixesResponse);
+  // BGPAnnounce originates a prefix from the speaker.
+  rpc BGPAnnounce(BGPAnnounceRequest) returns (BGPAnnounceResponse);
+  // BGPWithdraw withdraws a prefix the speaker originates.
+  rpc BGPWithdraw(BGPWithdrawRequest) returns (BGPWithdrawResponse);
+  // RoutingProcess names the routing child that runs now. The supervisor
+  // alone answers it, on its own socket: platformd compares the answer with
+  // the process it finds listening on the routing child's socket.
+  rpc RoutingProcess(RoutingProcessRequest) returns (RoutingProcessResponse);
+}
+
+message BGPStatusRequest {}
+
+message BGPStatusResponse {
+  // status_json is a bgp.SpeakerStatus.
+  bytes status_json = 1;
+  ServiceRefusal refusal = 2;
+}
+
+message BGPPeersRequest {}
+
+message BGPPeersResponse {
+  // peers_json is the next part of the JSON list of bgp.PeerInfo; the parts
+  // of the stream joined in order are the document. A refusal is the
+  // stream's only message.
+  bytes peers_json = 1;
+  ServiceRefusal refusal = 2;
+}
+
+message BGPPrefixesRequest {}
+
+message BGPPrefixesResponse {
+  // paths_json is the next part of the JSON list of bgp.Path; the parts of
+  // the stream joined in order are the document. A refusal is the stream's
+  // only message.
+  bytes paths_json = 1;
+  ServiceRefusal refusal = 2;
+}
+
+// BGPAnnounceRequest names the prefix to originate. An empty next_hop leaves
+// the speaker to announce its own.
+message BGPAnnounceRequest {
+  string prefix = 1;
+  string next_hop = 2;
+}
+
+message BGPAnnounceResponse {
+  // refusal is absent when the prefix was announced.
+  ServiceRefusal refusal = 1;
+}
+
+message BGPWithdrawRequest {
+  // prefix is in CIDR notation.
+  string prefix = 1;
+}
+
+message BGPWithdrawResponse {
+  // refusal is absent when the prefix was withdrawn.
+  ServiceRefusal refusal = 1;
+}
+
+// RouteService is how the route producers hand their routes to the `rib`
+// process, the only one that writes kernel routes and rules
+// (pkg/sdn/gateway/rib). The producer is the registered identity of the
+// connection, looked up in the class table, and no request names one. A
+// producer reads and changes only its own routes.
+service RouteService {
+  // Register opens the producer's session: every route and rule rib holds
+  // for it is stale until the producer sends it again.
+  rpc Register(RegisterRequest) returns (RegisterResponse);
+  // SyncRoutes makes the request the producer's whole set of one table. A
+  // set too large for one message goes in several AddRoutes, then EndOfSync.
+  rpc SyncRoutes(SyncRoutesRequest) returns (SyncRoutesResponse);
+  // AddRoutes adds or changes routes and rules.
+  rpc AddRoutes(AddRoutesRequest) returns (AddRoutesResponse);
+  // WithdrawRoutes removes routes and rules. One the producer does not hold
+  // is left alone, another producer's included.
+  rpc WithdrawRoutes(WithdrawRoutesRequest) returns (WithdrawRoutesResponse);
+  // EndOfSync removes the producer's routes and rules that are still stale.
+  rpc EndOfSync(EndOfSyncRequest) returns (EndOfSyncResponse);
+  // WatchInstalled sends every route rib holds for the producer, then an end
+  // marker, then each change.
+  rpc WatchInstalled(WatchInstalledRequest) returns (stream WatchInstalledResponse);
+  // ListRoutes returns the routes of every producer. Supervisor-only.
+  rpc ListRoutes(ListRoutesRequest) returns (ListRoutesResponse);
 }
 
 message StatusRequest {}
@@ -403,6 +499,18 @@ enum ServiceRefusalClass {
   SERVICE_REFUSAL_CLASS_PERF_NO_BRIDGE_AVAILABLE = 18;
   // perf.ErrAppCtlUnavailable.
   SERVICE_REFUSAL_CLASS_PERF_APPCTL_UNAVAILABLE = 19;
+  // gateway.ErrBGPNotConfigured.
+  SERVICE_REFUSAL_CLASS_BGP_NOT_CONFIGURED = 20;
+  // gateway.ErrBGPSpeakerStopped.
+  SERVICE_REFUSAL_CLASS_BGP_SPEAKER_STOPPED = 21;
+  // bgp.ErrInvalidPrefix.
+  SERVICE_REFUSAL_CLASS_BGP_INVALID_PREFIX = 22;
+  // gateway.ErrBGPPrefixReserved: prefix and anycast_prefix.
+  SERVICE_REFUSAL_CLASS_BGP_PREFIX_RESERVED = 23;
+  // loadbalancer.ErrBackendFamily.
+  SERVICE_REFUSAL_CLASS_LB_BACKEND_FAMILY = 24;
+  // loadbalancer.ErrBackendInUse.
+  SERVICE_REFUSAL_CLASS_LB_BACKEND_IN_USE = 25;
 }
 
 message ServiceRefusal {
@@ -423,4 +531,149 @@ message ServiceRefusal {
   // not_configured says, for SERVICE_NOT_ACTIVE, that the child does not
   // have the service at all, as opposed to a service that is not running.
   bool not_configured = 9;
+  // prefix is the refused prefix and anycast_prefix the gateway's anycast
+  // prefix it conflicts with, for BGP_PREFIX_RESERVED.
+  string prefix = 10;
+  string anycast_prefix = 11;
+}
+
+message RoutingProcessRequest {}
+
+// RoutingProcessResponse is the pidfs inode of the routing child's pidfd,
+// which no other process has during the boot. Both fields are zero while no
+// routing child runs.
+message RoutingProcessResponse {
+  uint64 dev = 1;
+  uint64 ino = 2;
+}
+
+enum AddressFamily {
+  ADDRESS_FAMILY_UNSPECIFIED = 0;
+  ADDRESS_FAMILY_IPV4 = 1;
+  ADDRESS_FAMILY_IPV6 = 2;
+}
+
+// NextHop is a gateway address, an interface, or both.
+message NextHop {
+  string gateway = 1;
+  string interface = 2;
+}
+
+message Route {
+  // family is the family of prefix; a request where they differ is refused.
+  AddressFamily family = 1;
+  uint32 table = 2;
+  string prefix = 3;
+  repeated NextHop next_hops = 4;
+  // internal marks a BGP route of an internal peer.
+  bool internal = 5;
+  // advertised says that the producer advertises prefix to a peer while the
+  // route is installed.
+  bool advertised = 6;
+}
+
+message RouteKey {
+  AddressFamily family = 1;
+  uint32 table = 2;
+  string prefix = 3;
+}
+
+// RouteRule sends traffic from source, and to destination when it is set,
+// to table.
+message RouteRule {
+  uint32 priority = 1;
+  uint32 table = 2;
+  string source = 3;
+  string destination = 4;
+}
+
+// RouteState is one route rib holds and whether the kernel has it.
+message RouteState {
+  string producer = 1;
+  Route route = 2;
+  bool installed = 3;
+  // stale marks a route its producer has not sent since it registered.
+  bool stale = 4;
+  // reason says why the route is not installed.
+  string reason = 5;
+}
+
+message RegisterRequest {}
+
+message RegisterResponse {
+  // preserved are the families whose kernel routes behind the prefixes the
+  // producer had advertised stayed untouched since its loss. It is empty for
+  // a producer that did not send originated at its last EndOfSync.
+  repeated AddressFamily preserved = 1;
+  // deadline_boottime_nano is the CLOCK_BOOTTIME instant in nanoseconds by
+  // which the producer has to send EndOfSync.
+  int64 deadline_boottime_nano = 2;
+}
+
+message SyncRoutesRequest {
+  uint32 table = 1;
+  repeated Route routes = 2;
+  repeated RouteRule rules = 3;
+}
+
+message SyncRoutesResponse {
+  // not_installed are the routes of the request the kernel does not have.
+  repeated RouteState not_installed = 1;
+}
+
+message AddRoutesRequest {
+  repeated Route routes = 1;
+  repeated RouteRule rules = 2;
+}
+
+message AddRoutesResponse {
+  // not_installed are the routes of the request the kernel does not have.
+  repeated RouteState not_installed = 1;
+}
+
+message WithdrawRoutesRequest {
+  repeated RouteKey routes = 1;
+  repeated RouteRule rules = 2;
+}
+
+message WithdrawRoutesResponse {}
+
+message EndOfSyncRequest {
+  // originated are the prefixes the producer advertises without a route of
+  // its own. Absent, no family of the producer is preserved after its loss.
+  // The producer sends EndOfSync again when the set changes: before it
+  // advertises a new prefix, and after it has withdrawn an old one.
+  OriginatedPrefixes originated = 1;
+}
+
+message OriginatedPrefixes {
+  repeated string prefixes = 1;
+}
+
+message EndOfSyncResponse {}
+
+message WatchInstalledRequest {}
+
+message SnapshotEnd {}
+
+message WatchInstalledResponse {
+  // sequence numbers the messages of one stream without gaps.
+  uint64 sequence = 1;
+  oneof event {
+    // route is a route of the snapshot, or one whose state changed.
+    RouteState route = 2;
+    // snapshot_end follows the last route of the snapshot.
+    SnapshotEnd snapshot_end = 3;
+    // removed is a route rib no longer holds.
+    RouteKey removed = 4;
+    // preserved_lost is a family of RegisterResponse.preserved whose kernel
+    // routes changed since. It is sent once and never taken back.
+    AddressFamily preserved_lost = 5;
+  }
+}
+
+message ListRoutesRequest {}
+
+message ListRoutesResponse {
+  repeated RouteState routes = 1;
 }

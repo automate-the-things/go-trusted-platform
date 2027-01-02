@@ -10,28 +10,25 @@ import rego.v1
 # Default deny
 default allow := false
 
-# Allow if all PCR values match expected golden measurements
+# Allow if the Verifier accepted the evidence and the firmware is new enough.
+# The Verifier holds the reference values and compares the measurements with
+# them; this policy takes its result and compares no measurement itself.
 allow if {
-	input.pcr_values
-	valid_pcrs
+	verifier_accepted
 	valid_firmware
 }
 
-# Validate PCR values against golden measurements
-valid_pcrs if {
-	golden := data.golden_pcrs
-	every pcr, value in input.pcr_values {
-		golden[pcr] == value
-	}
+# A rule of its own, so that an absent result is refused with a message too
+verifier_result_given if {
+	is_object(input.verifier_result)
 }
 
-# Validate PCR values when no golden measurements are provided
-valid_pcrs if {
-	not data.golden_pcrs
-	input.pcr_values
+# Only the boolean true is an acceptance
+verifier_accepted if {
+	input.verifier_result.verified == true
 }
 
-# Validate firmware measurements
+# Validate the firmware version
 valid_firmware if {
 	not data.firmware_requirements
 }
@@ -44,21 +41,22 @@ valid_firmware if {
 
 # Collect violations
 violations contains msg if {
-	not valid_pcrs
-	msg := "PCR values do not match expected golden measurements"
+	not verifier_result_given
+	msg := "No result of the Verifier provided"
 }
 
 violations contains msg if {
-	data.golden_pcrs
-	some pcr, value in input.pcr_values
-	expected := data.golden_pcrs[pcr]
-	expected != value
-	msg := sprintf("PCR %v mismatch: expected %v, got %v", [pcr, expected, value])
+	verifier_result_given
+	not verifier_accepted
+	msg := "The Verifier did not accept the evidence"
 }
 
+# Name the checks the Verifier gave a reason for
 violations contains msg if {
-	not input.pcr_values
-	msg := "No PCR values provided in attestation"
+	not verifier_accepted
+	some check in input.verifier_result.checks
+	check.reason != ""
+	msg := sprintf("Verifier check %v: %v", [check.name, check.reason])
 }
 
 violations contains msg if {

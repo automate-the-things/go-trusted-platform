@@ -310,7 +310,7 @@ func objectsAt(source string, doc int, fields map[string]any, depth int, declare
 		return []Object{obj}, nil
 	}
 	if depth >= maxListDepth {
-		return nil, &ManifestError{Source: source, Doc: doc, Err: fmt.Errorf("Lists nest deeper than %d", maxListDepth)}
+		return nil, &ManifestError{Source: source, Doc: doc, Err: fmt.Errorf("lists nest deeper than %d", maxListDepth)}
 	}
 	items, ok := fields["items"].([]any)
 	if !ok {

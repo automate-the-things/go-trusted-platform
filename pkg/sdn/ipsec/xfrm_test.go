@@ -586,6 +586,88 @@ func TestBlockPolicyWatchFailures(t *testing.T) {
 	})
 }
 
+// TestBlockPolicy_PortForm checks the kernel policies of the port form: one
+// block per direction, each for the server's TCP port alone, on an IPv6
+// underlay without the exemptions a block of everything needs. The forward
+// block keeps the port when it moves to a new interface index.
+func TestBlockPolicy_PortForm(t *testing.T) {
+	const port = 10809
+	for _, tt := range []struct {
+		name        string
+		local, peer string
+		serving     bool
+	}{
+		{name: "server", local: local4, peer: peer4, serving: true},
+		{name: "client", local: local4, peer: peer4},
+		{name: "IPv6 server", local: "fd00:20::11", peer: "fd00:20::30", serving: true},
+		{name: "IPv6 client", local: "fd00:20::11", peer: "fd00:20::30"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := validConfig()
+			cfg.LocalAddress, cfg.StaticPeers = tt.local, []string{tt.peer}
+			cfg.SinglePort = &config.SinglePortConfig{Server: tt.peer, Port: port}
+			host := func(a string) string { return hostNet(addr(a)).String() }
+			local, all := host(tt.local), "0.0.0.0/0"
+			if addr(tt.local).Is6() {
+				all = "::/0"
+			}
+			// Selectors as "src:port > dst:port", port 0 for any.
+			want := map[netlink.Dir]string{
+				netlink.XFRM_DIR_OUT: local + ":0 > " + host(tt.peer) + ":10809",
+				netlink.XFRM_DIR_IN:  host(tt.peer) + ":10809 > " + local + ":0",
+				netlink.XFRM_DIR_FWD: all + ":0 > " + host(tt.peer) + ":10809",
+			}
+			if tt.serving {
+				cfg.SinglePort.Server = tt.local
+				want = map[netlink.Dir]string{
+					netlink.XFRM_DIR_OUT: local + ":10809 > " + all + ":0",
+					netlink.XFRM_DIR_IN:  all + ":0 > " + local + ":10809",
+					netlink.XFRM_DIR_FWD: all + ":10809 > " + all + ":0",
+				}
+			}
+
+			x := newFakeXFRM()
+			b := newBlockPolicy(cfg, addr(tt.local), x, nil)
+			check := func(index int) {
+				t.Helper()
+				if len(x.spd) != len(want) {
+					t.Fatalf("%d policies, want one per direction: %v", len(x.spd), x.spd)
+				}
+				for _, p := range x.spd {
+					got := p.Src.String() + ":" + strconv.Itoa(p.SrcPort) + " > " + p.Dst.String() + ":" + strconv.Itoa(p.DstPort)
+					if got != want[p.Dir] {
+						t.Errorf("%s selects %s, want %s", p.Dir, got, want[p.Dir])
+					}
+					if p.Proto != unix.IPPROTO_TCP || p.Action != netlink.XFRM_POLICY_BLOCK || p.Priority != blockPriority {
+						t.Errorf("%s: proto %s, action %s, priority %d, want a TCP block below charon's policies",
+							p.Dir, p.Proto, p.Action, p.Priority)
+					}
+					if p.Dir == netlink.XFRM_DIR_FWD && p.Ifindex != index {
+						t.Errorf("forward block on interface %d, want %d", p.Ifindex, index)
+					}
+				}
+			}
+			if err := b.Install(context.Background()); err != nil {
+				t.Fatalf("Install: %v", err)
+			}
+			check(fabricIndex)
+
+			x.links["bond0"] = fabricIndex + 1
+			if err := b.rebind(); err != nil {
+				t.Fatalf("rebind: %v", err)
+			}
+			check(fabricIndex + 1)
+
+			if err := b.Remove(context.Background()); err != nil {
+				t.Fatalf("Remove: %v", err)
+			}
+			if len(x.spd) != 0 {
+				t.Fatalf("policies left after Remove: %v", x.spd)
+			}
+		})
+	}
+}
+
 func TestNewBlockPolicy(t *testing.T) {
 	invalid := validConfig()
 	invalid.FabricInterface = ""

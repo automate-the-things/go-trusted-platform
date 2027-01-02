@@ -21,8 +21,8 @@ import (
 )
 
 // CLICommands defines the central command set for root-level CLI integration testing.
-// Each protocol adapter (CLI, REST, gRPC, QUIC, MCP, Unix) implements this interface.
-// Tests are written once against this interface and run against all protocols.
+// Tests are written once against this interface and run against each adapter that
+// implements it. The CLI adapter is the only one.
 type CLICommands interface {
 	// Protocol identification and lifecycle
 	Name() string

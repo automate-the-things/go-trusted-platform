@@ -44,6 +44,7 @@ func platformRecord(cert *x509.Certificate) *entities.BMCEnrollment {
 	return &entities.BMCEnrollment{
 		EnrolledAt:        time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
 		Host:              "192.0.2.5",
+		Port:              443,
 		PinSPKISHA256:     certSPKISHA256(cert),
 		CertSerial:        "4242",
 		CertNotAfter:      time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC),
@@ -91,7 +92,7 @@ func TestRunEnrollCore_ReenrollOtherCertificate(t *testing.T) {
 		t.Fatalf("runEnrollCore: %v", err)
 	}
 	got := dev.BMCEnrollment
-	if got.PinSPKISHA256 != certSPKISHA256(served) || got.FactoryCertSHA256 != certDERSHA256(served) {
+	if got.PinSPKISHA256 != certSPKISHA256(served) || got.FactoryCertSHA256 != bmc.CertDERSHA256Hex(served) {
 		t.Errorf("pin = %q, factory = %q, want those of the served certificate", got.PinSPKISHA256, got.FactoryCertSHA256)
 	}
 	if got.CertSerial != "" || !got.CertNotAfter.IsZero() || got.TLSAPublished {

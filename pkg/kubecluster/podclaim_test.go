@@ -481,7 +481,9 @@ func TestReadEntitlement_APIServerUnreachableRefuses(t *testing.T) {
 		c := newCluster()
 		c.intercept = func(_ http.ResponseWriter, r *http.Request) bool {
 			<-r.Context().Done()
-			return true
+			// A return would send an empty answer with status 200, which the
+			// client can still read while it closes its TLS connection.
+			panic(http.ErrAbortHandler)
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 		defer cancel()

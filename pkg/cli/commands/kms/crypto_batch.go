@@ -16,6 +16,7 @@ package kms
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/spf13/cobra"
@@ -30,6 +31,34 @@ type ErrBatchInputRequired struct{}
 
 func (e ErrBatchInputRequired) Error() string {
 	return "batch operation requires input (use --input flag or provide items via stdin)"
+}
+
+// errBatchInputUnreadable is returned when the input of a batch operation was
+// given but could not be read. It reports that reason, and matches
+// ErrBatchInputRequired because the operation still lacks its input.
+type errBatchInputUnreadable struct {
+	Err error
+}
+
+func (e errBatchInputUnreadable) Error() string {
+	return e.Err.Error()
+}
+
+func (e errBatchInputUnreadable) Unwrap() []error {
+	return []error{e.Err, ErrBatchInputRequired{}}
+}
+
+// readBatchInput reads the input of a batch operation from a file or stdin.
+func readBatchInput(path string) ([]byte, error) {
+	data, err := readInputData(path)
+	if err == nil {
+		return data, nil
+	}
+	var none ErrInputRequired
+	if errors.As(err, &none) {
+		return nil, ErrBatchInputRequired{}
+	}
+	return nil, errBatchInputUnreadable{Err: err}
 }
 
 // ErrInvalidBatchFormat is returned when batch input format is invalid
@@ -242,9 +271,9 @@ func runBatchEncrypt(flags *cli.CommonFlags, cmdFlags *batchEncryptFlags) error 
 	sdkClient := kmssvc.NewClientFromGRPC(base.Client().KMS())
 
 	// Read input data
-	inputData, err := readInputData(cmdFlags.inputPath)
+	inputData, err := readBatchInput(cmdFlags.inputPath)
 	if err != nil {
-		return ErrBatchInputRequired{}
+		return err
 	}
 
 	// Parse JSON input
@@ -380,9 +409,9 @@ func runBatchDecrypt(flags *cli.CommonFlags, cmdFlags *batchDecryptFlags) error 
 	sdkClient := kmssvc.NewClientFromGRPC(base.Client().KMS())
 
 	// Read input data
-	inputData, err := readInputData(cmdFlags.inputPath)
+	inputData, err := readBatchInput(cmdFlags.inputPath)
 	if err != nil {
-		return ErrBatchInputRequired{}
+		return err
 	}
 
 	// Parse JSON input

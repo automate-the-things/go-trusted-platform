@@ -126,6 +126,7 @@ type qemuInstance struct {
 	instance          *Instance
 	ovsNetwork        *qemu.OVSNetwork
 	swtpm             tpmEmulator
+	swtpmStarted      bool // started and not cleaned up since; under mu
 	mu                sync.Mutex
 	run               *qemuRun
 	networkAttached   bool
@@ -139,6 +140,21 @@ type qemuInstance struct {
 
 	// migrations counts the moves to another host in progress.
 	migrations int
+}
+
+// stopEmulator stops the machine's swtpm, if it has one, and cleans up after
+// it. QEMU ends its swtpm when it quits, so an emulator that no longer runs is
+// stopped too: Stop copies its state back and lets it start again. An emulator
+// that was never started is left alone, and one with nothing to stop is no error.
+func (i *qemuInstance) stopEmulator() error {
+	if i.swtpm == nil || (!i.swtpmStarted && !i.swtpm.IsRunning()) {
+		return nil
+	}
+	if err := i.swtpm.Stop(); err != nil && !errors.Is(err, swtpm.ErrNotRunning) {
+		return err
+	}
+	i.swtpmStarted = false
+	return nil
 }
 
 // qemuRun is one start of a VM: the cancel of that run's lifecycle context
@@ -552,6 +568,12 @@ func (o *QEMUOrchestrator) Start(ctx context.Context, instanceID string) error {
 		return &SentinelCauseError{Sentinel: ErrInvalidState, Cause: &MessageError{Msg: fmt.Sprintf("cannot start instance in state %s", currentState)}}
 	}
 
+	// The last run's TPM state may still have to be copied back. While that
+	// fails the machine stays stopped, so the start can be repeated.
+	if err := qemuInst.stopEmulator(); err != nil {
+		return &WrappedError{Msg: "failed to clean up after the last run of swtpm", Err: err}
+	}
+
 	// Every interface has its port before QEMU opens it. A port that cannot
 	// be opened leaves the machine stopped, so the start can be repeated.
 	// A port the last run could not remove goes first.
@@ -590,6 +612,7 @@ func (o *QEMUOrchestrator) Start(ctx context.Context, instanceID string) error {
 			qemuInst.instance.UpdatedAt = time.Now()
 			return &WrappedError{Msg: "failed to start swtpm", Err: err}
 		}
+		qemuInst.swtpmStarted = true
 
 		// Wait for socket to be ready
 		if err := qemuInst.swtpm.WaitForSocket(5 * time.Second); err != nil {
@@ -659,14 +682,13 @@ func (o *QEMUOrchestrator) Start(ctx context.Context, instanceID string) error {
 
 		// Stop swtpm when VM exits
 		qemuInst.mu.Lock()
-		if qemuInst.swtpm != nil && qemuInst.swtpm.IsRunning() {
-			o.logger.Infof("Stopping swtpm for instance %s", instanceID)
-			if err := qemuInst.swtpm.Stop(); err != nil {
-				o.logger.Errorf("Failed to stop swtpm for instance %s: %v", instanceID, err)
-			}
+		if err := qemuInst.stopEmulator(); err != nil {
+			o.logger.Errorf("Failed to stop swtpm for instance %s: %v", instanceID, err)
 		}
 		qemuInst.mu.Unlock()
 
+		// Last: a machine recorded as stopped can start again, and its swtpm
+		// must be cleaned up by then.
 		o.recordExit(instanceID, qemuInst)
 	}()
 
@@ -934,9 +956,21 @@ func (o *QEMUOrchestrator) Delete(ctx context.Context, instanceID string) error 
 			return err
 		}
 		// Another delete can have finished while the lock was released.
-		if _, err := o.lifecycle.GetState(instanceID); err != nil {
+		if currentState, err = o.lifecycle.GetState(instanceID); err != nil {
 			return err
 		}
+	}
+
+	// A guest that is still shutting down keeps its TPM.
+	if !currentState.CanTransitionTo(StateDeleting) {
+		return &SentinelCauseError{Sentinel: ErrInvalidState, Cause: &MessageError{Msg: fmt.Sprintf("cannot delete instance in state %s", currentState)}}
+	}
+
+	// Before anything is removed: the vTPM bundle outlives the machine, and the
+	// newest TPM state may not be in it yet. While it cannot be copied there the
+	// machine is kept, so the delete can be repeated.
+	if err := qemuInst.stopEmulator(); err != nil {
+		return &WrappedError{Msg: "failed to stop swtpm", Err: err}
 	}
 
 	// Update state to deleting
@@ -967,14 +1001,6 @@ func (o *QEMUOrchestrator) Delete(ctx context.Context, instanceID string) error 
 
 	// Logged like the other steps: a failure does not keep the machine.
 	_ = o.releasePorts(ctx, qemuInst.ports)
-
-	// Ensure swtpm is stopped
-	if qemuInst.swtpm != nil && qemuInst.swtpm.IsRunning() {
-		o.logger.Infof("Stopping swtpm before deleting instance %s", instanceID)
-		if err := qemuInst.swtpm.Stop(); err != nil {
-			o.logger.Warnf("Failed to stop swtpm for instance %s: %v", instanceID, err)
-		}
-	}
 
 	// Remove work directory. The TPM state is in the profile's vTPM bundle, which is kept.
 	if err := os.RemoveAll(qemuInst.instance.Config.WorkDir); err != nil {
@@ -1380,12 +1406,8 @@ func (o *QEMUOrchestrator) Close() error {
 		}
 		qemuInst.mu.Lock()
 		_ = o.releasePorts(context.Background(), qemuInst.ports) // logged
-		// Stop swtpm if running
-		if qemuInst.swtpm != nil && qemuInst.swtpm.IsRunning() {
-			o.logger.Infof("Stopping swtpm for instance %s during shutdown", instanceID)
-			if err := qemuInst.swtpm.Stop(); err != nil {
-				o.logger.Errorf("Failed to stop swtpm for instance %s: %v", instanceID, err)
-			}
+		if err := qemuInst.stopEmulator(); err != nil {
+			o.logger.Errorf("Failed to stop swtpm for instance %s: %v", instanceID, err)
 		}
 		qemuInst.mu.Unlock()
 	}

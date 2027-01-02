@@ -215,6 +215,25 @@ func TestHandleRemoveVIP(t *testing.T) {
 		assert.Equal(t, "vip", action.ResourceType)
 	})
 
+	for address, want := range map[string]string{
+		"203.0.113.10": "tcp/203.0.113.10:443",
+		"2001:db8::10": "tcp/[2001:db8::10]:443",
+	} {
+		t.Run("names the removed VIP "+want, func(t *testing.T) {
+			t.Parallel()
+			_, router := setupGatewayTestHandler(newMockGatewayService())
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/api/v1/sdn/gateway/lb/vips/tcp/"+address+"/443", nil))
+
+			resp := w.Result()
+			defer resp.Body.Close()
+			assert.Equal(t, http.StatusOK, resp.StatusCode)
+			var action GatewayActionResponse
+			decodeGatewayResponse(t, resp, &action)
+			assert.Equal(t, want, action.ResourceID)
+		})
+	}
+
 	t.Run("returns 404 for unknown VIP", func(t *testing.T) {
 		t.Parallel()
 		svc := newMockGatewayService()

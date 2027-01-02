@@ -17,6 +17,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -131,4 +132,77 @@ func TestDecodeSecretData_MalformedDataIsTyped(t *testing.T) {
 	if !errors.As(err, &decErr) {
 		t.Fatalf("error = %v, want ErrSecretDataDecoding", err)
 	}
+}
+
+// cov964Secret is a secret value that must never appear in an error message.
+const cov964Secret = "hunter2-cov964"
+
+// TestCov964SecretErrorsNeverLeakValue drives the secret codecs into their
+// typed errors with secret-bearing input and asserts the secret never
+// reaches the message while the cause stays reachable.
+func TestCov964SecretErrorsNeverLeakValue(t *testing.T) {
+	t.Run("malformed base64 secret value", func(t *testing.T) {
+		_, err := DecodeSecretValue(cov964Secret + "!")
+		var malformed ErrMalformedSecretValue
+		if !errors.As(err, &malformed) {
+			t.Fatalf("DecodeSecretValue error = %T, want ErrMalformedSecretValue", err)
+		}
+		var corrupt base64.CorruptInputError
+		if !errors.As(err, &corrupt) {
+			t.Fatalf("cause = %T, want base64.CorruptInputError", errors.Unwrap(err))
+		}
+		if !strings.HasPrefix(err.Error(), "stored secret value is not base64 text: ") {
+			t.Fatalf("message = %q", err.Error())
+		}
+		if strings.Contains(err.Error(), cov964Secret) {
+			t.Fatalf("message leaks the secret: %q", err.Error())
+		}
+	})
+
+	t.Run("unexpected secret value type", func(t *testing.T) {
+		_, err := DecodeSecretValue(42)
+		var malformed ErrMalformedSecretValue
+		if !errors.As(err, &malformed) {
+			t.Fatalf("DecodeSecretValue error = %T, want ErrMalformedSecretValue", err)
+		}
+		if errors.Unwrap(err) != nil {
+			t.Fatalf("Unwrap() = %v, want nil", errors.Unwrap(err))
+		}
+		if err.Error() != "stored secret value has unexpected type int" {
+			t.Fatalf("message = %q", err.Error())
+		}
+	})
+
+	t.Run("unencodable secret data", func(t *testing.T) {
+		_, err := EncodeSecretData(map[string]interface{}{
+			"password": cov964Secret,
+			"channel":  make(chan int),
+		})
+		var encoding ErrSecretDataEncoding
+		if !errors.As(err, &encoding) {
+			t.Fatalf("EncodeSecretData error = %T, want ErrSecretDataEncoding", err)
+		}
+		var unsupported *json.UnsupportedTypeError
+		if !errors.As(err, &unsupported) {
+			t.Fatalf("cause = %T, want *json.UnsupportedTypeError", errors.Unwrap(err))
+		}
+		if strings.Contains(err.Error(), cov964Secret) {
+			t.Fatalf("message leaks the secret: %q", err.Error())
+		}
+	})
+
+	t.Run("truncated secret data", func(t *testing.T) {
+		_, err := DecodeSecretData([]byte(`{"password":"` + cov964Secret + `"`))
+		var decoding ErrSecretDataDecoding
+		if !errors.As(err, &decoding) {
+			t.Fatalf("DecodeSecretData error = %T, want ErrSecretDataDecoding", err)
+		}
+		var syntax *json.SyntaxError
+		if !errors.As(err, &syntax) {
+			t.Fatalf("cause = %T, want *json.SyntaxError", errors.Unwrap(err))
+		}
+		if strings.Contains(err.Error(), cov964Secret) {
+			t.Fatalf("message leaks the secret: %q", err.Error())
+		}
+	})
 }

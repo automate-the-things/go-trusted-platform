@@ -31,6 +31,7 @@ const (
 // real forwarders and name servers come from its platform configuration, not
 // from a default.
 func TestDNSCarriesNoPrivateAddresses(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	var findings []string
 	files := 0

@@ -181,7 +181,7 @@ platformctl ca renew 0a1b2c3d --days 90
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
-| `--reason` | string | `unspecified` | `unspecified`, `key-compromise`, `ca-compromise`, `superseded`, `cessation`, `hold` |
+| `--reason` | string | `unspecified` | `unspecified`, `key-compromise`, `ca-compromise`, `affiliation-changed`, `superseded`, `cessation`, `hold`, `privilege-withdrawn`, `remove-from-crl`, `aa-compromise`; also the names of the API, such as `REVOCATION_REASON_KEY_COMPROMISE` |
 | `--delete-keys` | bool | `false` | Delete the associated key pair |
 
 **`--reason` is not recorded.** platformd accepts it from the CLI and shows it in

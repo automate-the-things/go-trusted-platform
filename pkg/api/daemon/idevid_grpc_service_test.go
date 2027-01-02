@@ -26,6 +26,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"testing"
 	"time"
@@ -96,6 +97,10 @@ type idevIDTestTPM struct {
 	// supplied by integration tests exercising FlushTransientContexts).
 	transport transport.TPM
 }
+
+// errNoIDevIDCertificate is the TPM library's error for a device without an
+// IDevID certificate, by its text: the SDK does not export the value.
+var errNoIDevIDCertificate = errors.New("tpm: IDevID certificate not found")
 
 func newIDevIDTestTPM() *idevIDTestTPM {
 	return &idevIDTestTPM{
@@ -195,7 +200,7 @@ func (m *idevIDTestTPM) IDevIDCertificate() (*x509.Certificate, error) {
 	if m.readIDevIDCertResult != nil {
 		return m.readIDevIDCertResult, nil
 	}
-	return nil, errors.New("certificate not found")
+	return nil, errNoIDevIDCertificate
 }
 
 func (m *idevIDTestTPM) ProvisionIDevIDCert(cert *x509.Certificate) error {
@@ -398,7 +403,7 @@ func TestIDevIDGRPCService_GetIDevIDInfo(t *testing.T) {
 
 	t.Run("returns not found when IDevID not present", func(t *testing.T) {
 		svc, tpm := createIDevIDTestServiceWithTPM(t)
-		tpm.idevidAttributesErr = errors.New("IDevID not found")
+		tpm.idevidAttributesErr = fmt.Errorf("read public: %w", tpm2.TPMRCHandle)
 
 		resp, err := svc.GetIDevIDInfo(ctx, &platformv1.GetIDevIDInfoRequest{})
 
@@ -452,13 +457,53 @@ func TestIDevIDGRPCService_HasIDevID(t *testing.T) {
 
 	t.Run("returns false when IDevID does not exist", func(t *testing.T) {
 		svc, tpm := createIDevIDTestServiceWithTPM(t)
-		tpm.idevidAttributesErr = errors.New("not found")
+		tpm.idevidAttributesErr = tpm2.TPMRCHandle
 
 		resp, err := svc.HasIDevID(ctx, &platformv1.HasIDevIDRequest{})
 
 		require.NoError(t, err)
 		assert.False(t, resp.Exists)
 	})
+}
+
+// A read that failed says nothing about whether the node has an IDevID, so no
+// call reports it as a missing one.
+func TestIDevIDGRPCService_FailedReadIsNotAMissingIDevID(t *testing.T) {
+	ctx := context.Background()
+	noIDevID := &xkmssdk.TPMConfig{}
+	configured := &xkmssdk.TPMConfig{IDevID: &xkmssdk.IDevIDConfig{}}
+	for name, tc := range map[string]struct {
+		err    error
+		config *xkmssdk.TPMConfig
+		want   codes.Code
+	}{
+		"no key at the handle":  {fmt.Errorf("read public: %w", tpm2.TPMRCHandle), configured, codes.NotFound},
+		"no IDevID configured":  {errors.New("tpm: IDevID config is nil"), noIDevID, codes.NotFound},
+		"TPM locked out":        {fmt.Errorf("read public: %w", tpm2.TPMRCLockout), configured, codes.Unavailable},
+		"TPM failure":           {tpm2.TPMRCFailure, configured, codes.Internal},
+		"broken pipe":           {errors.New("write /dev/tpmrm0: broken pipe"), configured, codes.Internal},
+		"the device is missing": {errors.New("open /dev/tpmrm0: no such file or directory"), configured, codes.Internal},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, tpm := createIDevIDTestServiceWithTPM(t)
+			tpm.idevidAttributesResult = nil
+			tpm.idevidAttributesErr = tc.err
+			tpm.configResult = tc.config
+
+			_, infoErr := svc.GetIDevIDInfo(ctx, &platformv1.GetIDevIDInfoRequest{})
+			assert.Equal(t, tc.want, status.Code(infoErr), "GetIDevIDInfo: %v", infoErr)
+			_, csrErr := svc.CreateIDevIDCSR(ctx, &platformv1.CreateIDevIDCSRRequest{})
+			assert.Equal(t, tc.want, status.Code(csrErr), "CreateIDevIDCSR: %v", csrErr)
+
+			has, hasErr := svc.HasIDevID(ctx, &platformv1.HasIDevIDRequest{})
+			if tc.want == codes.NotFound {
+				require.NoError(t, hasErr)
+				assert.False(t, has.GetExists())
+				return
+			}
+			assert.Equal(t, tc.want, status.Code(hasErr), "HasIDevID: %v", hasErr)
+		})
+	}
 }
 
 // =============================================================================
@@ -1207,7 +1252,7 @@ func TestIDevIDGRPCService_CreateIDevIDCSR(t *testing.T) {
 
 	t.Run("returns error when IDevID attributes not found", func(t *testing.T) {
 		svc, tpm := createIDevIDTestServiceWithTPM(t)
-		tpm.idevidAttributesErr = errors.New("IDevID not found")
+		tpm.idevidAttributesErr = fmt.Errorf("read public: %w", tpm2.TPMRCHandle)
 
 		resp, err := svc.CreateIDevIDCSR(ctx, &platformv1.CreateIDevIDCSRRequest{})
 

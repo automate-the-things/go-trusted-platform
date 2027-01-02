@@ -616,6 +616,35 @@ await client.ca.revokeCertificate({
 const bundle = await client.ca.getBundle();
 ```
 
+Three calls administer the CA of the server. Each needs a scope of the platform
+token, and without it the server's 403 is returned as it is:
+
+| Call | Scope | What it does |
+|---|---|---|
+| `initCA()` | `ca:create` | Initializes the CA |
+| `installCACertificates(request?)` | `trust:write` | Writes the CA's certificates to the trust store directory of the server's host |
+| `uninstallCACertificates(request?)` | `trust:write` | Removes them from that directory |
+
+```typescript
+// Initialize the CA
+const init = await client.ca.initCA();
+console.log(init.data?.status.message, init.data?.caInfo.commonName);
+
+// Install the root and the intermediate certificate
+const installed = await client.ca.installCACertificates({ includeIntermediates: true });
+console.log(installed.data?.certificatesInstalled, installed.data?.installPath);
+
+// Remove both again
+const removed = await client.ca.uninstallCACertificates({ includeIntermediates: true });
+console.log(removed.data?.certificatesRemoved);
+```
+
+Without `includeIntermediates` the two trust store calls handle the root
+certificate only. Run `update-ca-certificates` on the server's host after either
+call to refresh its trust store. Repeating a call succeeds and changes nothing;
+`status.message` says so. `initCA` is never retried: when its answer is lost,
+read the state with `getInfo()`.
+
 ### TPM Operations
 
 ```typescript
@@ -915,7 +944,8 @@ client.addResponseInterceptor(createRetryAfterInterceptor());
 ```
 
 When an error answer has a `Retry-After` header, its value is in
-`response.error.details.context.retryAfterSeconds`.
+`response.error.details.context.retryAfterSeconds`: a number of seconds, 0
+included, or the text of the header when it is a date.
 
 ### Custom Interceptor
 

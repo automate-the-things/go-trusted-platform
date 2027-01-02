@@ -52,9 +52,8 @@ var (
 	// ("hash", "round-robin") is supported.
 	ErrAlgorithmUnsupported = errors.New("loadbalancer: algorithm not supported by the OVS select-group datapath (supported: hash, round-robin)")
 
-	// ErrInvalidVIPAddress is returned when a VIP address is missing, or
-	// is an IPv6 address that is not a routable unicast one (unspecified,
-	// loopback, multicast, link-local, IPv4-mapped or with a zone).
+	// ErrInvalidVIPAddress is returned when a VIP address is missing or is
+	// neither an IPv4 address nor a routable IPv6 unicast address.
 	ErrInvalidVIPAddress = errors.New("loadbalancer: VIP address must be a valid IPv4 address or a routable IPv6 unicast address")
 
 	// ErrInvalidVIPPort is returned when a VIP port is zero.
@@ -71,14 +70,15 @@ var (
 	// MaxBackends limit.
 	ErrTooManyBackends = errors.New("loadbalancer: VIP backend count exceeds max backends")
 
-	// ErrInvalidBackend is returned when a backend address is missing or
-	// is an IPv6 address a VIP could not have either, or the backend port
-	// is zero.
+	// ErrInvalidBackend is returned when a backend address is missing or is
+	// neither an IPv4 address nor a routable IPv6 unicast address, or the
+	// backend port is zero.
 	ErrInvalidBackend = errors.New("loadbalancer: backend must have a valid IPv4 address or a routable IPv6 unicast address, and a non-zero port")
 
 	// ErrBackendFamily is returned when a backend's address is not of the
-	// family of its VIP's address.
-	ErrBackendFamily = errors.New("loadbalancer: backend address must be of the same family as the VIP address")
+	// VIP's IP version. The datapath translates an address, not a protocol,
+	// so a service with both versions is two VIPs.
+	ErrBackendFamily = errors.New("loadbalancer: backend address must be of the VIP's IP version")
 
 	// ErrDuplicateBackend is returned when a VIP lists the same
 	// address:port backend twice.

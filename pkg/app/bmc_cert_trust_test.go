@@ -73,7 +73,7 @@ func newTrustTestCore(rec *trustTestRecorder, devs []*entities.Device) *bmcCertT
 			rec.pins = append(rec.pins, host+"|"+spki)
 			return nil
 		},
-		devices: func(context.Context) ([]*entities.Device, error) { return devs, nil },
+		controllers: bmcControllers{devices: func(context.Context) ([]*entities.Device, error) { return devs, nil }},
 		saveDevice: func(_ context.Context, d *entities.Device) error {
 			rec.saved = append(rec.saved, d)
 			return nil
@@ -118,7 +118,7 @@ func TestBMCCertTrust_BeforeReplaceSkipsUnenrolledHost(t *testing.T) {
 func TestBMCCertTrust_BeforeReplaceAbortsOnDeviceLookupError(t *testing.T) {
 	rec := &trustTestRecorder{}
 	core := newTrustTestCore(rec, nil)
-	core.devices = func(context.Context) ([]*entities.Device, error) { return nil, errors.New("registry down") }
+	core.controllers.devices = func(context.Context) ([]*entities.Device, error) { return nil, errors.New("registry down") }
 	if err := core.BeforeReplace(context.Background(), 7, &bmc.Config{Address: "192.0.2.5"}, trustTestLeaf(t)); err == nil {
 		t.Fatal("BeforeReplace succeeded with the device registry down")
 	}
@@ -159,7 +159,7 @@ func pagedTrustTestDevices() (func(context.Context) ([]*entities.Device, error),
 	target := store[27]
 	target.BMCEnrollment = &entities.BMCEnrollment{Host: "192.0.2.5", DNSName: "node-01-bmc.internal.", PinSPKISHA256: "old"}
 	list := func(ctx context.Context) ([]*entities.Device, error) {
-		return allDevicePages(ctx, func(_ context.Context, q datastore.PageQuery) ([]*entities.Device, bool, error) {
+		return allPages(ctx, func(_ context.Context, q datastore.PageQuery) ([]*entities.Device, bool, error) {
 			start := (q.Page - 1) * q.PageSize
 			if start >= len(store) {
 				return nil, false, nil
@@ -178,14 +178,14 @@ func TestBMCCertTrust_FindsDevicePastPageOne(t *testing.T) {
 	list, target := pagedTrustTestDevices()
 
 	// Restore resolves its device from the same lister.
-	dev, err := restoreDeviceForHost(list, "192.0.2.5")(context.Background(), 0)
+	dev, err := restoreDeviceForHost(bmcControllers{devices: list}, "192.0.2.5", 443)(context.Background(), 0)
 	if err != nil || dev != target {
 		t.Fatalf("restore device = %v, %v; want ID %d", dev, err, target.ID)
 	}
 
 	rec := &trustTestRecorder{}
 	core := newTrustTestCore(rec, nil)
-	core.devices = list
+	core.controllers.devices = list
 	leaf := trustTestLeaf(t)
 	if err := core.AfterReplace(context.Background(), 7, &bmc.Config{Address: "192.0.2.5"}, leaf); err != nil {
 		t.Fatalf("AfterReplace: %v", err)
@@ -199,9 +199,9 @@ func TestBMCCertTrust_FindsDevicePastPageOne(t *testing.T) {
 	}
 }
 
-func TestAllDevicePages_StopsOnEmptyPageAndPropagatesError(t *testing.T) {
+func TestAllPages_StopsOnEmptyPageAndPropagatesError(t *testing.T) {
 	calls := 0
-	devs, err := allDevicePages(context.Background(), func(context.Context, datastore.PageQuery) ([]*entities.Device, bool, error) {
+	devs, err := allPages(context.Background(), func(context.Context, datastore.PageQuery) ([]*entities.Device, bool, error) {
 		calls++
 		return nil, true, nil
 	})
@@ -209,7 +209,7 @@ func TestAllDevicePages_StopsOnEmptyPageAndPropagatesError(t *testing.T) {
 		t.Fatalf("devs=%v err=%v calls=%d", devs, err, calls)
 	}
 	boom := errors.New("boom")
-	if _, err := allDevicePages(context.Background(), func(context.Context, datastore.PageQuery) ([]*entities.Device, bool, error) {
+	if _, err := allPages(context.Background(), func(context.Context, datastore.PageQuery) ([]*entities.Device, bool, error) {
 		return nil, false, boom
 	}); !errors.Is(err, boom) {
 		t.Fatalf("err = %v", err)

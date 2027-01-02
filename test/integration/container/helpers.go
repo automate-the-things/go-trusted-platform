@@ -232,8 +232,8 @@ func CreateAllAdapters() []ContainerCommands {
 	}
 }
 
-// CreateImplementedAdapters creates only adapters that are fully implemented.
-// This skips adapters with TODO implementations.
+// CreateImplementedAdapters creates the CLI, REST and Unix adapters, a subset
+// of the adapters CreateAllAdapters creates.
 func CreateImplementedAdapters() []ContainerCommands {
 	return []ContainerCommands{
 		NewCLIAdapter(),

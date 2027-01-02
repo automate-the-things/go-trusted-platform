@@ -637,7 +637,7 @@ func TestCompileMatrixRules_ServiceScopedPairDeniesOtherTraffic(t *testing.T) {
 	assert.Equal(t, 1, drops, "one destination drop for the service-scoped pair")
 }
 
-// Owner ruling Q6 (c): a service-scoped pair whose declared services
+// A service-scoped pair whose declared services
 // include one with no port mapping keeps main's behaviour — the mapped
 // permits are emitted but no destination deny drops the unmapped
 // service (#2488).
@@ -677,7 +677,7 @@ func TestCompileMatrixRules_UnmappedServicePairKeepsAllowance(t *testing.T) {
 	assert.Positive(t, dnsPermits, "mapped dns permits are still emitted")
 }
 
-// Q6 (c): when every declared service maps to permits, the pair keeps
+// When every declared service maps to permits, the pair keeps
 // its priority-200 destination deny on each address family (#2488).
 func TestCompileMatrixRules_AllMappedServicePairKeepsDestinationDeny(t *testing.T) {
 	zones := []zone.ZoneConfig{

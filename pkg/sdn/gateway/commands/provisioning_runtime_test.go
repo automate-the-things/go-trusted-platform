@@ -14,16 +14,22 @@
 package commands
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
+	"net"
 	"net/netip"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/proxysvc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/edge"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/hostfw"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
@@ -344,6 +350,45 @@ func TestListeners_AnOutOfRangePortOpensNoListener(t *testing.T) {
 		}}
 		assert.Empty(t, edgeListeners(edge), "listen %s opens no edge port", listen)
 	}
+}
+
+// The platformd connection behind the dhcp allocator and the edge verifier is
+// open while the gateway holds it and closed with the gateway.
+func TestCloseGatewayRuntime_ClosesTheProvisioningPlatformConnection(t *testing.T) {
+	socket := filepath.Join(shortSocketDir(t), "platformd.sock")
+	listener, err := net.Listen("unix", socket)
+	require.NoError(t, err)
+	server := grpc.NewServer()
+	served := make(chan error, 1)
+	go func() { served <- server.Serve(listener) }()
+	t.Cleanup(func() {
+		server.Stop()
+		assert.NoError(t, <-served)
+	})
+
+	host := &gateway.HostRuntime{}
+	cfg := &ServeConfig{
+		Gateway: &gateway.GatewayConfig{
+			DHCP: &gateway.DHCPServiceConfig{Enabled: true, Interface: "zone405", Zone: "provisioning"},
+			Edge: &gateway.EdgeConfig{Enabled: true, Listen: "0.0.0.0:7443", MaxDevices: 4, MaxServices: 1},
+		},
+		Proxy: &proxysvc.Config{Platformd: proxysvc.PlatformdConfig{Protocol: proxysvc.PlatformdProtocolUnix, Socket: socket}},
+	}
+	ctx := context.Background()
+	require.NoError(t, wireProvisioningRuntime(ctx, cfg, nil, host))
+	_, err = host.EdgeVerifier.Challenge(ctx, 7)
+	require.ErrorContains(t, err, "unknown service", "the connection reaches platformd")
+
+	gw, err := gateway.NewGateway(&gateway.GatewayConfig{Enabled: true, ID: "gw-test", Host: host})
+	require.NoError(t, err)
+	var logged bytes.Buffer
+	closeGatewayRuntime(gw, slog.New(slog.NewTextHandler(&logged, nil)))
+	closeGatewayRuntime(gw, slog.New(slog.NewTextHandler(&logged, nil)))
+
+	assert.Empty(t, logged.String())
+	_, err = host.EdgeVerifier.Challenge(ctx, 7)
+	require.ErrorContains(t, err, "connection is closing")
+	require.ErrorContains(t, host.DHCPAllocator.Ping(ctx), "connection is closing")
 }
 
 func TestWireProvisioningRuntime_NoSectionDialsNothing(t *testing.T) {

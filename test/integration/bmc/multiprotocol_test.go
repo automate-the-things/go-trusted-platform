@@ -22,6 +22,8 @@ package bmc_integration
 import (
 	"context"
 	"errors"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -90,6 +92,102 @@ func TestBMCMultiProtocol(t *testing.T) {
 			})
 		})
 	}
+}
+
+// TestBMCMachineHealth verifies that every transport carries the health the
+// controller reports over Redfish, and "unknown" when it reports none.
+func TestBMCMachineHealth(t *testing.T) {
+	ctx, cancel := DefaultTestContext()
+	t.Cleanup(cancel)
+
+	profileID, err := createRedfishProfile(ctx)
+	if err != nil {
+		t.Fatalf("create Redfish profile: %v", err)
+	}
+	t.Cleanup(func() {
+		resetCtx, resetCancel := DefaultTestContext()
+		defer resetCancel()
+		if err := SetMachineHealth(resetCtx, VBMCFlavorDell, ""); err != nil {
+			t.Errorf("reset the vBMC health: %v", err)
+		}
+	})
+
+	adapters := createAdapters()
+	for _, adapter := range adapters {
+		setUpAdapter(t, ctx, adapter)
+	}
+	for _, tc := range []struct{ name, reported, want string }{
+		{"Critical", "Critical", "critical"},
+		{"NoHealth", "", "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := SetMachineHealth(ctx, VBMCFlavorDell, tc.reported); err != nil {
+				t.Fatalf("set the vBMC health: %v", err)
+			}
+			for _, adapter := range adapters {
+				t.Run(adapter.Name(), func(t *testing.T) {
+					info, err := adapter.GetSystemInfo(ctx, profileID)
+					if err != nil {
+						t.Fatalf("GetSystemInfo failed: %v", err)
+					}
+					if info.Health != tc.want {
+						t.Errorf("Health = %q, want %q", info.Health, tc.want)
+					}
+				})
+			}
+		})
+	}
+}
+
+// TestBMCDiscoverMACsMultiProtocol verifies that every transport, and the
+// command that connects to the controller itself, answers the addresses the
+// controller serves, the primary first.
+func TestBMCDiscoverMACsMultiProtocol(t *testing.T) {
+	want := []string{"02:00:5E:00:53:01", "02:00:5E:00:53:02"}
+
+	ctx, cancel := DefaultTestContext()
+	t.Cleanup(cancel)
+
+	profileID, err := createRedfishProfile(ctx)
+	if err != nil {
+		t.Fatalf("create Redfish profile: %v", err)
+	}
+
+	for _, adapter := range createAdapters() {
+		t.Run(adapter.Name(), func(t *testing.T) {
+			setUpAdapter(t, ctx, adapter)
+			macs, err := adapter.DiscoverMACs(ctx, profileID)
+			if err != nil {
+				t.Fatalf("DiscoverMACs failed: %v", err)
+			}
+			if !slices.Equal(macs, want) {
+				t.Errorf("addresses = %v, want %v", macs, want)
+			}
+		})
+	}
+
+	t.Run("Standalone", func(t *testing.T) {
+		cli := NewCLIAdapter()
+		setUpAdapter(t, ctx, cli)
+		_, pin, err := CaptureVBMCCertPool(ctx, VBMCFlavorDell)
+		if err != nil {
+			t.Fatalf("read the vBMC certificate: %v", err)
+		}
+		host, port := Endpoint(VBMCFlavorDell)
+		macs, err := cli.readMACs(ctx,
+			"--bmc-host", host,
+			"--bmc-port", strconv.Itoa(port),
+			"--bmc-user", "admin",
+			"--bmc-pass", "admin",
+			"--bmc-protocol", "redfish",
+			"--bmc-pin", pin)
+		if err != nil {
+			t.Fatalf("standalone bmc mac failed: %v", err)
+		}
+		if !slices.Equal(macs, want) {
+			t.Errorf("addresses = %v, want %v", macs, want)
+		}
+	})
 }
 
 // =============================================================================
@@ -342,6 +440,12 @@ func testGetSystemInfo(t *testing.T, ctx context.Context, adapter BMCCommands) {
 
 	if !validStates[info.PowerState] {
 		t.Errorf("SystemInfo has unexpected power state: %s", info.PowerState)
+	}
+
+	// The IPMI side of the vBMC has no sensors, so it says nothing about the
+	// health of the machine.
+	if info.Health != "unknown" {
+		t.Errorf("SystemInfo health = %q, want unknown", info.Health)
 	}
 }
 

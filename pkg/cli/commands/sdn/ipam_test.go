@@ -86,3 +86,23 @@ func TestIPAMAllocationsCommandFlags(t *testing.T) {
 		t.Error("pool-id flag should exist")
 	}
 }
+
+func TestRunIPAMPoolList_NoContext(t *testing.T) {
+	err := runIPAMPoolList(noContextFlags(), "")
+	assertNoContextError(t, err)
+}
+
+func TestRunIPAMAllocate_NoContext(t *testing.T) {
+	err := runIPAMAllocate(noContextFlags(), "pool-1", "device-1", "host-1")
+	assertNoContextError(t, err)
+}
+
+func TestRunIPAMRelease_NoContext(t *testing.T) {
+	err := runIPAMRelease(noContextFlags(), "198.51.100.5")
+	assertNoContextError(t, err)
+}
+
+func TestRunIPAMAllocations_NoContext(t *testing.T) {
+	err := runIPAMAllocations(noContextFlags(), "pool-1")
+	assertNoContextError(t, err)
+}

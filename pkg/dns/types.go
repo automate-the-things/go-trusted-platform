@@ -35,6 +35,12 @@ type DNSService interface {
 	// if enabled. If DNSSEC is not enabled, the zone is saved without signing.
 	SaveAndSign(ctx context.Context, zone *entities.Zone) error
 
+	// ChangeZone reads the named zone, hands it to change and saves it as Save
+	// does, with no other record change or save of the service in between. An
+	// error of change is returned as it is and nothing is saved. change must
+	// not call a method of the service that changes a zone.
+	ChangeZone(ctx context.Context, zoneName string, change func(*entities.Zone) error) error
+
 	// SignZone signs a zone with DNSSEC. Returns an error if DNSSEC is not enabled.
 	SignZone(zone *entities.Zone) error
 

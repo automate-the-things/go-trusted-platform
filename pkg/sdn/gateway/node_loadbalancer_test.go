@@ -350,7 +350,7 @@ func TestLoadBalancerConfigValidate(t *testing.T) {
 		Backends: []BackendConfig{{Address: "2001:db8:1::5", Port: 8443}},
 	})
 	if err := both.Validate(); err != nil {
-		t.Errorf("an address of each family: Validate = %v, want nil", err)
+		t.Errorf("Validate with VIPs of both families = %v, want nil", err)
 	}
 
 	disabled := valid()
@@ -374,8 +374,12 @@ func TestLoadBalancerConfigValidate(t *testing.T) {
 		{"least-conn vip", func(c *LoadBalancerConfig) { c.VIPs[0].Algorithm = "least-conn" }},
 		{"unparseable hairpin prefix", func(c *LoadBalancerConfig) { c.HairpinPrefixes = []string{"198.51.100.0/33"} }},
 		{"ipv4-mapped hairpin prefix", func(c *LoadBalancerConfig) { c.HairpinPrefixes = []string{"::ffff:198.51.100.0/120"} }},
-		{"a backend of the other family", func(c *LoadBalancerConfig) { c.VIPs[0].Address = "2001:db8::10" }},
-		{"link-local ipv6 vip", func(c *LoadBalancerConfig) { c.VIPs[0].Address = "fe80::10" }},
+		{"an ipv6 vip with an ipv4 backend", func(c *LoadBalancerConfig) { c.VIPs[0].Address = "2001:db8::10" }},
+		{"an ipv4 vip with an ipv6 backend", func(c *LoadBalancerConfig) { c.VIPs[0].Backends[0].Address = "2001:db8:1::5" }},
+		{"a link-local ipv6 vip", func(c *LoadBalancerConfig) {
+			c.VIPs[0].Address = "fe80::10"
+			c.VIPs[0].Backends[0].Address = "2001:db8:1::5"
+		}},
 		{"the same vip twice", func(c *LoadBalancerConfig) { c.VIPs = append(c.VIPs, c.VIPs[0]) }},
 		{"a backend shared by two vips", func(c *LoadBalancerConfig) {
 			second := c.VIPs[0]
@@ -395,12 +399,13 @@ func TestLoadBalancerConfigValidate(t *testing.T) {
 }
 
 func TestLoadBalancerConfig_ServiceHairpinPrefixes(t *testing.T) {
-	cfg := &LoadBalancerConfig{HairpinPrefixes: []string{"198.51.100.0/24", "2001:db8::/64"}}
+	cfg := &LoadBalancerConfig{HairpinPrefixes: []string{"198.51.100.0/24", "192.0.2.0/24", "2001:db8:1::/64"}}
 	got, err := cfg.ServiceHairpinPrefixes()
 	if err != nil {
 		t.Fatalf("ServiceHairpinPrefixes = %v", err)
 	}
-	if len(got) != 2 || got[0] != netip.MustParsePrefix("198.51.100.0/24") || got[1] != netip.MustParsePrefix("2001:db8::/64") {
+	if len(got) != 3 || got[0] != netip.MustParsePrefix("198.51.100.0/24") || got[1] != netip.MustParsePrefix("192.0.2.0/24") ||
+		got[2] != netip.MustParsePrefix("2001:db8:1::/64") {
 		t.Errorf("ServiceHairpinPrefixes = %v", got)
 	}
 

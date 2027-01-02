@@ -268,6 +268,11 @@ protocols (CLI, REST, gRPC, QUIC, MCP and Unix socket):
 
 `acme`, `authenticode`, `cli` and `iso` drive the CLI only.
 
+`conformance` runs the provider suite ([docs/public-surface/provider-suite.md](../public-surface/provider-suite.md))
+on the shared `platformd`, which is its reference node: with the SDK over gRPC,
+and as `platformctl conformance provider` over REST, gRPC, QUIC, MCP and the
+Unix socket. It needs every service of `provider.HostingServices` configured.
+
 ## Directory Structure
 
 ```
@@ -356,7 +361,9 @@ runner does not run are listed under [Legs](#legs).
 `TPM2_Clear` on the daemon's swtpm, which flushes the SRKs sealing the daemon's
 platform-policy key passwords, so no gRPC, QUIC or MCP handshake succeeds after
 it. `pxe` then runs on a `platformd` of its own, restarted with the `pxe:`
-overlay. `compute` runs last, on a `platformd` started with the `local-qemu`
+overlay. `writerclass` follows with no `platformd` running, on a fresh swtpm:
+it starts and stops its own (see
+[The writerclass suite](#the-writerclass-suite)). `compute` runs last, on a `platformd` started with the `local-qemu`
 provider: one orchestrator serves both VMs and containers, and the shared
 daemon runs the container orchestrator that the `container` suite needs, which
 refuses every VM spec. `compute` skips the package's `TestQEMUOrchestrator`
@@ -376,11 +383,11 @@ in `make test`. So do the untagged tests of the `tenant` suite's CLI adapter
 command runner) and `grub_detector.go` carry no build tag, and their tests run
 in `make test`. `make integration-test-iso` runs the integration-tagged
 `multiprotocol_test.go` against `platformd`. Its `iso customize` takes
-`platform-initrd` and `gatewayd` from beside `/tmp/platformctl`, so the
+`platform-initrd` and `gatewayd` from beside `$TMPDIR/platformctl`, so the
 runner's `prepare_iso_customize` builds `platform-initrd`, `gatewayd` and
-`platformctl-static` into `/tmp`. `/tmp/platformctl` is a CGO build, and
+`platformctl-static` into `$TMPDIR`. `$TMPDIR/platformctl` is a CGO build, and
 customize refuses a dynamically linked installer (`DynamicBinaryError`), so
-`/tmp/platformctl-static` is the same CLI built with `CGO_ENABLED=0`. The runner
+`$TMPDIR/platformctl-static` is the same CLI built with `CGO_ENABLED=0`. The runner
 exports its path as `PLATFORMCTL_STATIC_PATH`, and the suite passes it to
 customize as `--platformctl-static-binary`. The suite fails, rather than fall
 back to the CGO build, when `PLATFORMCTL_STATIC_PATH` is unset or names no file.
@@ -425,7 +432,7 @@ without colliding.
 |-----|------|
 | 1 | `iso-vm` |
 | 2 | `compute` |
-| 3 | `acme`, `authenticode`, `ca`, `compute-vm` |
+| 3 | `acme`, `authenticode`, `ca`, `conformance`, `compute-vm`, `writerclass` |
 | 4 | `compute-vm-power`, `daemon`, `device`, `dns`, `pxe` |
 | 5 | `ceremony`, `cli`, `container`, `sdn`, `vtpm`, `tpm` |
 | 6 | `iso`, `piv`, `provision`, `proxy`, `registry`, `secrets`, `tenant`, `vpn` |
@@ -513,6 +520,33 @@ A per-package target bind-mounts the source tree, and the container runs as
 root. Before it exits, the runner hands anything it created in the tree back to
 the owning user, taken from `HOST_UID`/`HOST_GID` when the target passes them
 and otherwise from the mount point's ownership.
+
+#### The writerclass suite
+
+`test/integration/writerclass` holds what `platformd` does at its start with
+the objects its configuration file declares and the API also writes. Each test
+writes a configuration file, made from `test/integration/config.yaml` with the
+test's own `proxy:`, `sdn.ipam.pools` and `sdn.zones`, starts `platformd` with
+it and asserts through the daemon's API over its Unix socket.
+
+| Test | What it holds |
+|------|---------------|
+| `TestConfigFile_SectionsMakeTheirObjects` | The start makes the proxy pools, proxy routes and address pools that are missing. The daemon serves the operator's own zone and lists its VLAN on the node's bridge |
+| `TestConfigFile_WritesNoSecondManager` | A proxy route, a proxy pool and an address pool changed through the API are unchanged after a restart with the same file |
+| `TestConfigFile_BuiltinZoneRulesAndOmission` | A built-in zone's rules changed, and an optional built-in zone left out, are served so, both from the file and through the API |
+| `TestConsolePeer_AnotherAccountIsRefused` | A process of another account connects to the daemon's Unix socket and is refused the serial console, with no audit record and nothing sent to the controller; the same process under the daemon's own account has the console |
+
+`TestConsolePeer_AnotherAccountIsRefused` starts the daemon in the test process
+with its Unix listener alone, before a simulated controller, and uses none of
+the runner's variables. It starts its client under another account, so it needs
+root and fails without it.
+
+The address pools are in the `quicbaas` IPAM backend, so they are still stored
+at the next start. The tests run one at a time on one platform directory: the
+node has one TPM, whose keys belong to that directory. The runner's
+`prepare_writerclass` empties the directory and sets
+`PLATFORM_WRITERCLASS_DIR`, `PLATFORM_WRITERCLASS_BIN` and
+`PLATFORM_WRITERCLASS_CONFIG`; without them the suite fails, not skips.
 
 ### Environment Variables
 
@@ -676,6 +710,8 @@ manual dispatch and on a weekly schedule.
 | `integration-distribute` | full | Hands that image to the legs |
 | `integration` | full | One job per leg: `make integration-test-leg LEG=<n> IT_PREBUILT=1 IT_FOREIGN_BASELINE=1` (see [Legs](#legs)) |
 | `fips` | off a PR | `make test-fips SHARD=n SHARDS=4`, in 4 shards |
+| `reproducible-build` | off a PR | `scripts/release-assets.sh build` through `scripts/repro-leg.sh`, in 2 legs with another checkout path, user, umask and time zone |
+| `reproducible-compare` | off a PR | `scripts/repro-compare.sh` on both legs' files: fails when one differs or names a builder's path, home, user or host |
 | `soak` | schedule, dispatch | `make integration-test` in a loop for `SOAK_MINUTES` (30) |
 
 The tiers:
@@ -731,6 +767,18 @@ The integration service in `build/docker/devcontainer/compose.yaml` takes
 `mem_limit` and `memswap_limit` from the Makefile's `IT_MEMORY` (default `16g`),
 which `make integration-test` exports, and the `docker run` in
 `run-integration-suite` carries the same limit.
+
+Files in a tmpfs count as the container's memory. Both ways to start the
+integration container therefore give `/tmp` a size of 4 GB and set `TMPDIR` and
+`GOTMPDIR` to `/var/tmp`, an anonymous volume on the host's disk that
+`docker run --rm` and `docker compose run --rm` remove with the container.
+`t.TempDir()`, the `go` command's work directory and the programs the runner
+builds (`platformd`, `platformctl`, `gatewayd`, `platformctl-static` and
+`platform-initrd`) go there. The daemon's state, its logs and its socket stay
+below `/tmp`. A test that writes more than 4 GB below `/tmp` fails with "no
+space left on device": write large files below `t.TempDir()`.
+The ISO suites remove a subtest's own folder and images when the subtest ends,
+whether it passes or fails; `ISO_TEST_SKIP_CLEANUP=1` keeps them.
 
 Those containers also run under the host's `ci.slice` cgroup parent, so the host
 bounds them together. The Makefile's `CI_CGROUP_PARENT` (default `ci.slice`) is

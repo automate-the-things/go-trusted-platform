@@ -25,7 +25,6 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/eab"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -156,14 +155,11 @@ func (p *MCPServiceProvider) SetEABService(svc EABServicer) {
 }
 
 // authorizeEABCredential applies the gRPC EAB service's tenant rule
-// (scopeEABTenant) to a fetched credential: another tenant's credential is
+// (authorizeEABOwner) to a fetched credential: another tenant's credential is
 // refused with codes.PermissionDenied (#2704). The system tenant is the one
 // the provider's IAM service was configured with.
 func (p *MCPServiceProvider) authorizeEABCredential(ctx context.Context, cred *eab.Credential) error {
-	if cred == nil {
-		return nil
-	}
-	if _, err := scopeEABTenant(ctx, p.eabSystemTenantID(), cred.TenantID); err != nil {
+	if err := authorizeEABOwner(ctx, p.eabSystemTenantID(), cred); err != nil {
 		return ErrEABToolFailure{Class: codes.PermissionDenied, Cause: err}
 	}
 	return nil
@@ -246,7 +242,7 @@ func (p *MCPServiceProvider) EABGetCredential(ctx context.Context, credentialID 
 	}
 	// Admit the caller before the store read, so an unbound caller learns
 	// nothing about which credentials exist (#2708).
-	if err := admitEABCaller(ctx); err != nil {
+	if err := admitEABCaller(ctx, p.eabSystemTenantID()); err != nil {
 		return nil, err
 	}
 	cred, err := p.eabService.Get(ctx, credentialID)
@@ -267,7 +263,7 @@ func (p *MCPServiceProvider) EABGetCredentialByKeyID(ctx context.Context, keyID 
 	}
 	// Admit the caller before the store read, so an unbound caller learns
 	// nothing about which credentials exist (#2708).
-	if err := admitEABCaller(ctx); err != nil {
+	if err := admitEABCaller(ctx, p.eabSystemTenantID()); err != nil {
 		return nil, err
 	}
 	cred, err := p.eabService.GetByKeyID(ctx, keyID)
@@ -280,12 +276,12 @@ func (p *MCPServiceProvider) EABGetCredentialByKeyID(ctx context.Context, keyID 
 	return eabCredentialJSON(cred, false), nil
 }
 
-// EABListCredentials lists credentials with the same filter cascade as
-// the gRPC ListCredentials RPC: profile_id (tenant_id refines),
-// tenant_id, or the full store when both are empty. status and
+// EABListCredentials lists the credentials of the caller's own tenant with
+// the same filters as the gRPC ListCredentials RPC: profile_id, status and
 // active_only refine the result, which is ordered by id; pagination is
-// applied last so the reported total reflects the filtered set. An
-// unknown status name is refused rather than matching nothing.
+// applied last so the reported total reflects the filtered set. An empty
+// tenant_id is the caller's tenant and another tenant is refused. An unknown
+// status name is refused rather than matching nothing.
 func (p *MCPServiceProvider) EABListCredentials(
 	ctx context.Context,
 	params mcp.EABListParams,
@@ -340,24 +336,6 @@ func (p *MCPServiceProvider) EABListCredentials(
 	}, nil
 }
 
-// eabCollectAll walks the paginated credential store and returns every
-// credential, mirroring the gRPC service's unfiltered list path.
-func eabCollectAll(ctx context.Context, svc EABServicer) ([]*eab.Credential, error) {
-	var all []*eab.Credential
-	query := datastore.PageQuery{Page: 1, PageSize: eabPageCollectSize}
-	for {
-		result, err := svc.Page(ctx, query)
-		if err != nil {
-			return nil, err
-		}
-		all = append(all, result.Entities...)
-		if !result.HasMore || len(result.Entities) == 0 {
-			return all, nil
-		}
-		query.Page++
-	}
-}
-
 // EABRevokeCredential marks a credential as revoked.
 func (p *MCPServiceProvider) EABRevokeCredential(
 	ctx context.Context,
@@ -391,22 +369,25 @@ func (p *MCPServiceProvider) EABValidateCredential(
 	if err := p.requireEABService(); err != nil {
 		return nil, err
 	}
+	if err := admitEABCaller(ctx, p.eabSystemTenantID()); err != nil {
+		return nil, err
+	}
 	decoded, err := decodeEABHMACKey(hmacKey)
 	if err != nil {
 		return nil, ErrEABToolFailure{Class: codes.InvalidArgument, Cause: err}
 	}
-	cred, err := p.eabService.Validate(ctx, keyID, decoded)
+	// Same rule as gRPC ValidateCredential: another tenant's credential is
+	// refused with no record (#2714).
+	cred, invalid, err := validateEABCredential(ctx, p.eabService, p.eabSystemTenantID(), keyID, decoded)
 	if err != nil {
+		return nil, ErrEABToolFailure{Class: status.Code(err), Cause: err}
+	}
+	if invalid != nil {
 		return map[string]interface{}{
 			"valid":         false,
 			"key_id":        keyID,
-			"error_message": err.Error(),
+			"error_message": invalid.Error(),
 		}, nil
-	}
-	// Same tenant rule as gRPC ValidateCredential: a valid key of another
-	// tenant's credential is refused with no record (#2714).
-	if err := p.authorizeEABCredential(ctx, cred); err != nil {
-		return nil, err
 	}
 	return map[string]interface{}{
 		"valid":      true,
@@ -449,9 +430,9 @@ func (p *MCPServiceProvider) EABMarkCredentialUsed(ctx context.Context, credenti
 	}, nil
 }
 
-// EABCleanupExpiredCredentials removes the expired credentials of
-// tenantID, or of every tenant when it is empty, exactly as the gRPC
-// CleanupExpiredCredentials RPC does.
+// EABCleanupExpiredCredentials removes the expired credentials of the
+// caller's own tenant, exactly as the gRPC CleanupExpiredCredentials RPC
+// does. An empty tenantID is the caller's tenant and another is refused.
 func (p *MCPServiceProvider) EABCleanupExpiredCredentials(ctx context.Context, tenantID string) (interface{}, error) {
 	if err := p.requireEABService(); err != nil {
 		return nil, err
@@ -494,7 +475,7 @@ func (p *MCPServiceProvider) EABGetCredentialQRCode(
 	}
 	// Admit the caller before the store read, so an unbound caller learns
 	// nothing about which credentials exist (#2708).
-	if err := admitEABCaller(ctx); err != nil {
+	if err := admitEABCaller(ctx, p.eabSystemTenantID()); err != nil {
 		return nil, err
 	}
 	cred, err := p.eabService.Get(ctx, credentialID)
@@ -531,7 +512,7 @@ func (p *MCPServiceProvider) EABGetEnrollmentURL(
 	}
 	// Admit the caller before the store read, so an unbound caller learns
 	// nothing about which credentials exist (#2708).
-	if err := admitEABCaller(ctx); err != nil {
+	if err := admitEABCaller(ctx, p.eabSystemTenantID()); err != nil {
 		return nil, err
 	}
 	cred, err := p.eabService.Get(ctx, credentialID)

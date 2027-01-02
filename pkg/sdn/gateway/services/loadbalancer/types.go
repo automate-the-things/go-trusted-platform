@@ -72,7 +72,7 @@ var ipProtocols = map[string]uint8{
 
 // Backend is one load-balanced endpoint behind a VIP.
 type Backend struct {
-	// Address is the backend address, of the family of its VIP's address.
+	// Address is the backend address, of the VIP's IP version.
 	Address netip.Addr
 
 	// Port is the backend L4 port.
@@ -97,7 +97,7 @@ func (b Backend) addrPort() netip.AddrPort {
 
 // Validate checks the backend address and port.
 func (b Backend) Validate() error {
-	if !usableAddress(b.Address) {
+	if !servable(b.Address) {
 		return ErrInvalidBackend
 	}
 	if b.Port == 0 {
@@ -108,8 +108,8 @@ func (b Backend) Validate() error {
 
 // VIP is a virtual IP:port whose traffic is distributed across backends.
 type VIP struct {
-	// Address is the virtual address, IPv4 or IPv6. A service with an
-	// address of each family is two VIPs.
+	// Address is the virtual address, IPv4 or IPv6. A service with both is
+	// two VIPs.
 	Address netip.Addr
 
 	// Port is the virtual L4 port.
@@ -134,7 +134,7 @@ func (v VIP) key() vipKey {
 // Validate checks the VIP definition against the configured backend limit.
 // A zero maxBackends disables the limit check.
 func (v VIP) Validate(maxBackends int) error {
-	if !usableAddress(v.Address) {
+	if !servable(v.Address) {
 		return ErrInvalidVIPAddress
 	}
 	if v.Port == 0 {
@@ -159,7 +159,7 @@ func (v VIP) Validate(maxBackends int) error {
 		if err := b.Validate(); err != nil {
 			return err
 		}
-		if !sameFamily(b.Address, v.Address) {
+		if familyOf(b.Address) != familyOf(v.Address) {
 			return ErrBackendFamily
 		}
 		ap := b.addrPort()
@@ -179,7 +179,7 @@ type vipKey struct {
 }
 
 // String renders the key as "<proto>/<addr>:<port>", with an IPv6 address in
-// brackets: the form the group ID is derived from and log messages carry.
+// brackets: the text the group ID is derived from, also used in log messages.
 func (k vipKey) String() string {
 	return k.proto + "/" + netip.AddrPortFrom(k.addr, k.port).String()
 }
@@ -217,8 +217,8 @@ type Config struct {
 	// segment as the backend it is balanced to would otherwise get the
 	// backend's reply straight from the backend, bypassing the gateway
 	// and its reverse translation, and drop it. Clients outside these
-	// prefixes keep their own source address. Prefixes of both families
-	// may be listed: a VIP uses those of its own family.
+	// prefixes keep their own source address. IPv4 and IPv6 prefixes stand
+	// in one list; a VIP uses those of its own IP version.
 	HairpinPrefixes []netip.Prefix
 
 	// VIPs are the config-driven virtual IPs installed at Start.
@@ -265,7 +265,7 @@ func (c Config) Validate() error {
 		return ErrInvalidMaxBackends
 	}
 	for _, p := range c.HairpinPrefixes {
-		if !p.IsValid() || p.Addr().Is4In6() {
+		if !validHairpinPrefix(p) {
 			return ErrInvalidHairpinPrefix
 		}
 	}

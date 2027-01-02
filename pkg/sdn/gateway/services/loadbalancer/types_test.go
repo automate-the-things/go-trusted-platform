@@ -14,25 +14,26 @@
 package loadbalancer
 
 import (
+	"context"
 	"errors"
 	"net/netip"
 	"testing"
 	"time"
 )
 
-func TestBackendValidate(t *testing.T) {
+func TestBackendValidate(t *testing.T) { perFamily(t, testBackendValidate) }
+
+func testBackendValidate(t *testing.T, f family) {
 	tests := []struct {
 		name    string
 		backend Backend
 		wantErr error
 	}{
-		{"valid", Backend{Address: netip.MustParseAddr("198.18.0.1"), Port: 80}, nil},
+		{"valid", Backend{Address: f.addr("198.18.0.1"), Port: 80}, nil},
 		{"zero address", Backend{Port: 80}, ErrInvalidBackend},
-		{"valid ipv6", Backend{Address: netip.MustParseAddr("2001:db8::1"), Port: 80}, nil},
-		{"link-local ipv6", Backend{Address: netip.MustParseAddr("fe80::1"), Port: 80}, ErrInvalidBackend},
-		{"ipv6 with a zone", Backend{Address: netip.MustParseAddr("2001:db8::1%eth0"), Port: 80}, ErrInvalidBackend},
-		{"zero port ipv6", Backend{Address: netip.MustParseAddr("2001:db8::1")}, ErrInvalidBackend},
-		{"zero port", Backend{Address: netip.MustParseAddr("198.18.0.1")}, ErrInvalidBackend},
+		{"ipv6 address", Backend{Address: netip.MustParseAddr("2001:db8::1"), Port: 80}, nil},
+		{"ipv4-mapped address", Backend{Address: netip.MustParseAddr("::ffff:198.18.0.1"), Port: 80}, ErrInvalidBackend},
+		{"zero port", Backend{Address: f.addr("198.18.0.1")}, ErrInvalidBackend},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -52,9 +53,9 @@ func TestBackendWeightDefault(t *testing.T) {
 	}
 }
 
-func TestVIPValidate(t *testing.T) { eachFamily(t, testVIPValidate) }
+func TestVIPValidate(t *testing.T) { perFamily(t, testVIPValidate) }
 
-func testVIPValidate(t *testing.T, f testFamily) {
+func testVIPValidate(t *testing.T, f family) {
 	valid := f.vip()
 
 	tests := []struct {
@@ -66,6 +67,8 @@ func testVIPValidate(t *testing.T, f testFamily) {
 		{"valid", func(*VIP) {}, 8, nil},
 		{"no limit", func(*VIP) {}, 0, nil},
 		{"missing address", func(v *VIP) { v.Address = netip.Addr{} }, 8, ErrInvalidVIPAddress},
+		{"ipv4-mapped address", func(v *VIP) { v.Address = netip.MustParseAddr("::ffff:198.19.100.10") }, 8, ErrInvalidVIPAddress},
+		{"address of the other version", func(v *VIP) { v.Address = f.other().addr("198.19.100.10") }, 8, ErrBackendFamily},
 		{"zero port", func(v *VIP) { v.Port = 0 }, 8, ErrInvalidVIPPort},
 		{"bad protocol", func(v *VIP) { v.Protocol = "sctp" }, 8, ErrInvalidProtocol},
 		{"udp ok", func(v *VIP) { v.Protocol = ProtocolUDP }, 8, nil},
@@ -90,61 +93,70 @@ func testVIPValidate(t *testing.T, f testFamily) {
 }
 
 func TestVIPKeyString(t *testing.T) {
-	for _, tt := range []struct {
-		f    testFamily
-		want string
-	}{
-		{testFamily{}, "tcp/198.19.100.10:443"},
-		{testFamily{ipv6: true}, "tcp/[2001:db8:198:19:100::10]:443"},
-	} {
-		if got := tt.f.vip().key().String(); got != tt.want {
-			t.Errorf("key = %q, want %q", got, tt.want)
-		}
+	key := testVIP().key()
+	if got, want := key.String(), "tcp/198.19.100.10:443"; got != want {
+		t.Errorf("key = %q, want %q", got, want)
+	}
+	if got, want := ipv6.vip().key().String(), "tcp/[2001:db8:19:100::10]:443"; got != want {
+		t.Errorf("key = %q, want %q", got, want)
 	}
 }
 
+// TestVIPValidate_BackendOfTheOtherFamily: a mixed VIP is refused wherever it
+// comes in, and nothing is programmed for it.
 func TestVIPValidate_BackendOfTheOtherFamily(t *testing.T) {
-	eachFamily(t, func(t *testing.T, f testFamily) {
-		vip := f.vip()
-		vip.Backends[1] = testFamily{ipv6: !f.ipv6}.vip().Backends[1]
-		if err := vip.Validate(8); !errors.Is(err, ErrBackendFamily) {
+	perFamily(t, func(t *testing.T, f family) {
+		mixed := f.vip()
+		mixed.Backends[1].Address = f.other().addr("198.18.1.6")
+		if err := mixed.Validate(8); !errors.Is(err, ErrBackendFamily) {
 			t.Errorf("Validate = %v, want ErrBackendFamily", err)
 		}
-		if err := ValidateVIPSet([]VIP{vip}, 8); !errors.Is(err, ErrBackendFamily) {
-			t.Errorf("ValidateVIPSet = %v, want ErrBackendFamily", err)
+		deps, _, _, _ := testDeps(mixed)
+		if _, err := New(deps); !errors.Is(err, ErrBackendFamily) {
+			t.Errorf("New = %v, want ErrBackendFamily", err)
+		}
+
+		deps, controller, _, groups := testDeps()
+		svc := startService(t, deps)
+		calls := controller.calls
+		if err := svc.AddVIP(context.Background(), mixed); !errors.Is(err, ErrBackendFamily) {
+			t.Errorf("AddVIP = %v, want ErrBackendFamily", err)
+		}
+		if controller.calls != calls || groups.additions != 0 {
+			t.Error("a refused VIP programmed the switch")
 		}
 	})
 }
 
-// TestVIPValidate_IPv6AddressesRefused: an IPv6 address that is not a
-// unicast address a router forwards to is neither a VIP nor a backend.
+// TestVIPValidate_IPv6AddressesRefused: an IPv6 address that no packet can be
+// routed to serves neither as a VIP nor as a backend.
 func TestVIPValidate_IPv6AddressesRefused(t *testing.T) {
 	for name, text := range map[string]string{
 		"unspecified": "::",
 		"loopback":    "::1",
 		"multicast":   "ff0e::1",
 		"link-local":  "fe80::1",
-		"ipv4-mapped": "::ffff:198.18.1.5",
-		"with a zone": "2001:db8::1%eth0",
+		"ipv4-mapped": "::ffff:198.51.100.1",
+		"zoned":       "2001:db8::1%eth0",
 	} {
 		t.Run(name, func(t *testing.T) {
-			vip := testFamily{ipv6: true}.vip()
+			vip := ipv6.vip()
 			vip.Address = netip.MustParseAddr(text)
 			if err := vip.Validate(8); !errors.Is(err, ErrInvalidVIPAddress) {
-				t.Errorf("VIP: Validate = %v, want ErrInvalidVIPAddress", err)
+				t.Errorf("VIP %s: Validate = %v, want ErrInvalidVIPAddress", text, err)
 			}
-			vip = testFamily{ipv6: true}.vip()
-			vip.Backends[1].Address = netip.MustParseAddr(text)
+			vip = ipv6.vip()
+			vip.Backends[0].Address = netip.MustParseAddr(text)
 			if err := vip.Validate(8); !errors.Is(err, ErrInvalidBackend) {
-				t.Errorf("backend: Validate = %v, want ErrInvalidBackend", err)
+				t.Errorf("backend %s: Validate = %v, want ErrInvalidBackend", text, err)
 			}
 		})
 	}
 }
 
-func TestConfigValidate(t *testing.T) { eachFamily(t, testConfigValidate) }
+func TestConfigValidate(t *testing.T) { perFamily(t, testConfigValidate) }
 
-func testConfigValidate(t *testing.T, f testFamily) {
+func testConfigValidate(t *testing.T, f family) {
 	valid := Config{
 		Bridge:              "br0",
 		Algorithm:           AlgorithmRoundRobin,
@@ -170,8 +182,11 @@ func testConfigValidate(t *testing.T, f testFamily) {
 		{"negative max backends", func(c *Config) { c.MaxBackends = -1 }, ErrInvalidMaxBackends},
 		{"invalid vip", func(c *Config) { c.VIPs = []VIP{{}} }, ErrInvalidVIPAddress},
 		{"zero hairpin prefix", func(c *Config) { c.HairpinPrefixes = []netip.Prefix{{}} }, ErrInvalidHairpinPrefix},
+		{"ipv6 hairpin prefix", func(c *Config) {
+			c.HairpinPrefixes = []netip.Prefix{netip.MustParsePrefix("2001:db8::/64")}
+		}, nil},
 		{"ipv4-mapped hairpin prefix", func(c *Config) {
-			c.HairpinPrefixes = []netip.Prefix{netip.PrefixFrom(netip.MustParseAddr("::ffff:198.18.1.0"), 120)}
+			c.HairpinPrefixes = []netip.Prefix{netip.MustParsePrefix("::ffff:198.18.1.0/120")}
 		}, ErrInvalidHairpinPrefix},
 		{"the same vip twice", func(c *Config) { c.VIPs = []VIP{f.vip(), f.vip()} }, ErrVIPExists},
 		{"backend shared by two vips", func(c *Config) {
@@ -211,10 +226,10 @@ func TestConfigWithDefaults(t *testing.T) {
 }
 
 func TestConfigValidateZeroMaxBackendsDefaults(t *testing.T) {
-	eachFamily(t, testConfigValidateZeroMaxBackendsDefaults)
+	perFamily(t, testConfigValidateZeroMaxBackendsDefaults)
 }
 
-func testConfigValidateZeroMaxBackendsDefaults(t *testing.T, f testFamily) {
+func testConfigValidateZeroMaxBackendsDefaults(t *testing.T, f family) {
 	cfg := Config{
 		Bridge:              "br0",
 		HealthCheckInterval: 10 * time.Second,
@@ -238,10 +253,10 @@ func TestOpErrorWrapping(t *testing.T) {
 }
 
 func TestConfigValidateAcceptsHairpinAndDistinctBackends(t *testing.T) {
-	eachFamily(t, testConfigValidateAcceptsHairpinAndDistinctBackends)
+	perFamily(t, testConfigValidateAcceptsHairpinAndDistinctBackends)
 }
 
-func testConfigValidateAcceptsHairpinAndDistinctBackends(t *testing.T, f testFamily) {
+func testConfigValidateAcceptsHairpinAndDistinctBackends(t *testing.T, f family) {
 	udp := f.vip()
 	udp.Protocol = ProtocolUDP
 	cfg := Config{
@@ -262,10 +277,10 @@ func testConfigValidateAcceptsHairpinAndDistinctBackends(t *testing.T, f testFam
 // so Start programmed the first copy and then failed on the second,
 // leaving datapath state behind a service that never became active.
 func TestStartRefusesADuplicateVIPBeforeProgrammingAnything(t *testing.T) {
-	eachFamily(t, testStartRefusesADuplicateVIPBeforeProgrammingAnything)
+	perFamily(t, testStartRefusesADuplicateVIPBeforeProgrammingAnything)
 }
 
-func testStartRefusesADuplicateVIPBeforeProgrammingAnything(t *testing.T, f testFamily) {
+func testStartRefusesADuplicateVIPBeforeProgrammingAnything(t *testing.T, f family) {
 	deps, controller, _, groups := testDeps(f.vip(), f.vip())
 	if _, err := New(deps); !errors.Is(err, ErrVIPExists) {
 		t.Fatalf("New = %v, want ErrVIPExists", err)
@@ -275,9 +290,9 @@ func testStartRefusesADuplicateVIPBeforeProgrammingAnything(t *testing.T, f test
 	}
 }
 
-func TestValidateVIPSet(t *testing.T) { eachFamily(t, testValidateVIPSet) }
+func TestValidateVIPSet(t *testing.T) { perFamily(t, testValidateVIPSet) }
 
-func testValidateVIPSet(t *testing.T, f testFamily) {
+func testValidateVIPSet(t *testing.T, f family) {
 	if err := ValidateVIPSet(nil, 4); err != nil {
 		t.Errorf("an empty set is valid: %v", err)
 	}

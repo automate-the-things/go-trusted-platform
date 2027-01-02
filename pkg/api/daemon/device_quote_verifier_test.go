@@ -229,9 +229,8 @@ func TestDeviceQuoteVerifier_DoneContextReachesNoVerdict(t *testing.T) {
 	}
 }
 
-// A deadline that passes while the quote is being verified (owner ruling
-// 369 d: the boot window ends inside verification) leaves no TOFU baseline
-// and no verdict behind.
+// A deadline that passes while the quote is being verified (the boot window
+// ends inside verification) leaves no TOFU baseline and no verdict behind.
 func TestDeviceQuoteVerifier_DeadlinePassingDuringVerificationRecordsNothing(t *testing.T) {
 	f := newQuoteFixture(t)
 	v := f.verifier(t)

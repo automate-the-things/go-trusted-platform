@@ -37,11 +37,14 @@ var fullDevice = &entities.Device{
 	SigningPub: "signing-pub",
 	SwitchName: "sw1",
 	SwitchPort: "ge-0/0/1",
+
+	NetworkPortID: "port-7",
 }
 
 const fullFields = `"id":"42","attest_pub":"attest-pub","attest_cert":"attest-cert",` +
 	`"ek_cert":"ek-cert","event_log":"AQID","hash_algo_id":11,"model":"model",` +
-	`"serial":"SN-1","signing_pub":"signing-pub","switch_name":"sw1","switch_port":"ge-0/0/1"`
+	`"serial":"SN-1","signing_pub":"signing-pub","switch_name":"sw1","switch_port":"ge-0/0/1",` +
+	`"network_port_id":"port-7"`
 
 func TestDecodeRequest_EveryShapeYieldsTheSameDevice(t *testing.T) {
 	bodies := map[string]string{
@@ -49,7 +52,7 @@ func TestDecodeRequest_EveryShapeYieldsTheSameDevice(t *testing.T) {
 		"envelope": `{"device":{` + fullFields + `}}`,
 		"split": `{"id":"42","attest_pub":"attest-pub","event_log":"AQID","model":"model","serial":"SN-1",` +
 			`"device":{"attest_cert":"attest-cert","ek_cert":"ek-cert","hash_algo_id":11,` +
-			`"signing_pub":"signing-pub","switch_name":"sw1","switch_port":"ge-0/0/1"}}`,
+			`"signing_pub":"signing-pub","switch_name":"sw1","switch_port":"ge-0/0/1","network_port_id":"port-7"}}`,
 		"both, agreeing": `{` + fullFields + `,"device":{` + fullFields + `}}`,
 	}
 	for name, body := range bodies {

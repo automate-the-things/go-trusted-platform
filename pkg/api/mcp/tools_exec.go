@@ -23,8 +23,13 @@ import (
 	"strconv"
 	"strings"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/certlist"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/config"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
 // vTPM tool execution handlers
@@ -82,10 +87,45 @@ func (r *ToolRegistry) executeVTPMStop(ctx context.Context, args map[string]inte
 	return map[string]interface{}{"success": true, "bundle_id": name, "stopped": true}, nil
 }
 
+// pcrArg reads pcr. A missing one is PCR 0.
+func pcrArg(args map[string]interface{}) (int, error) {
+	pcr, err := uintArgUpTo(args, "pcr", config.MaxPCRIndex)
+	return int(pcr), err
+}
+
+// pcrListArg reads the PCR selection pcrs. A missing one is no selection; an
+// entry that is no PCR index, or a value that is no list, is refused.
+func pcrListArg(args map[string]interface{}) ([]int, error) {
+	raw := args["pcrs"]
+	if raw == nil {
+		return nil, nil
+	}
+	invalid := ErrInvalidArgument{Msg: "pcrs must be a list of PCR indices"}
+	items, ok := raw.([]interface{})
+	if !ok {
+		return nil, invalid
+	}
+	pcrs := make([]int, 0, len(items))
+	for _, item := range items {
+		if item == nil {
+			return nil, invalid
+		}
+		pcr, err := uintArgUpTo(map[string]interface{}{"pcrs": item}, "pcrs", config.MaxPCRIndex)
+		if err != nil {
+			return nil, err
+		}
+		pcrs = append(pcrs, int(pcr))
+	}
+	return pcrs, nil
+}
+
 func (r *ToolRegistry) executeVTPMQuote(ctx context.Context, args map[string]interface{}) (interface{}, error) {
 	name := getString(args, "name")
 	nonceB64 := getString(args, "nonce")
-	pcrs := getIntSlice(args, "pcrs")
+	pcrs, err := pcrListArg(args)
+	if err != nil {
+		return nil, err
+	}
 
 	nonce, err := base64.StdEncoding.DecodeString(nonceB64)
 	if err != nil {
@@ -110,7 +150,10 @@ func (r *ToolRegistry) executeVTPMQuote(ctx context.Context, args map[string]int
 func (r *ToolRegistry) executeVTPMSeal(ctx context.Context, args map[string]interface{}) (interface{}, error) {
 	name := getString(args, "name")
 	dataB64 := getString(args, "data")
-	pcrs := getIntSlice(args, "pcrs")
+	pcrs, err := pcrListArg(args)
+	if err != nil {
+		return nil, err
+	}
 
 	data, err := base64.StdEncoding.DecodeString(dataB64)
 	if err != nil {
@@ -148,7 +191,10 @@ func (r *ToolRegistry) executeVTPMUnseal(ctx context.Context, args map[string]in
 
 func (r *ToolRegistry) executeVTPMExtendPCR(ctx context.Context, args map[string]interface{}) (interface{}, error) {
 	name := getString(args, "name")
-	pcr := getInt(args, "pcr")
+	pcr, err := pcrArg(args)
+	if err != nil {
+		return nil, err
+	}
 	dataB64 := getString(args, "data")
 
 	data, err := base64.StdEncoding.DecodeString(dataB64)
@@ -164,7 +210,10 @@ func (r *ToolRegistry) executeVTPMExtendPCR(ctx context.Context, args map[string
 
 func (r *ToolRegistry) executeVTPMReadPCR(ctx context.Context, args map[string]interface{}) (interface{}, error) {
 	name := getString(args, "name")
-	pcr := getInt(args, "pcr")
+	pcr, err := pcrArg(args)
+	if err != nil {
+		return nil, err
+	}
 
 	value, err := r.service.VTPMReadPCR(ctx, name, pcr)
 	if err != nil {
@@ -183,12 +232,15 @@ func (r *ToolRegistry) executeDNSAddRecord(ctx context.Context, args map[string]
 	name := getString(args, "name")
 	recordType := getString(args, "record_type")
 	value := getString(args, "value")
-	ttl := getInt(args, "ttl")
+	ttl, err := int32Arg(args, "ttl")
+	if err != nil {
+		return nil, err
+	}
 	if ttl == 0 {
 		ttl = 300
 	}
 
-	if err := r.service.DNSAddRecord(ctx, name, recordType, value, ttl); err != nil {
+	if err := r.service.DNSAddRecord(ctx, name, recordType, value, int(ttl)); err != nil {
 		return nil, err
 	}
 	return map[string]interface{}{"success": true}, nil
@@ -267,7 +319,21 @@ func (r *ToolRegistry) executeDNSListZones(ctx context.Context, args map[string]
 
 // Device tool execution handlers
 
+// checkNetworkPortArgument refuses a supplied network_port_id that is not a
+// string. The device service decides about strings, so a value it would never
+// see must not pass as an omitted one.
+func checkNetworkPortArgument(args map[string]interface{}) error {
+	value, supplied := args["network_port_id"]
+	if _, ok := value.(string); supplied && !ok {
+		return status.Error(codes.InvalidArgument, "network_port_id must be a string")
+	}
+	return nil
+}
+
 func (r *ToolRegistry) executeDeviceRegister(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	if err := checkNetworkPortArgument(args); err != nil {
+		return nil, err
+	}
 	req := &DeviceRegisterRequest{
 		Serial:     getString(args, "serial"),
 		Model:      getString(args, "model"),
@@ -275,12 +341,14 @@ func (r *ToolRegistry) executeDeviceRegister(ctx context.Context, args map[strin
 		AttestPub:  getString(args, "attest_pub"),
 		AttestCert: getString(args, "attest_cert"),
 		SigningPub: getString(args, "signing_pub"),
+
+		NetworkPortID: getString(args, "network_port_id"),
 	}
 	if req.Serial == "" {
 		return nil, ErrDeviceSerialRequired
 	}
-	hashAlgoID := getInt64(args, "hash_algo_id")
-	if hashAlgoID < 0 || hashAlgoID > math.MaxUint32 {
+	hashAlgoID, err := uintArgUpTo(args, "hash_algo_id", math.MaxUint32)
+	if err != nil {
 		return nil, ErrDeviceHashAlgoInvalid
 	}
 	req.HashAlgoID = uint32(hashAlgoID)
@@ -350,6 +418,9 @@ func (r *ToolRegistry) executeDeviceUpdate(ctx context.Context, args map[string]
 	if deviceID == "" {
 		return nil, ErrDeviceIDRequired
 	}
+	if err := checkNetworkPortArgument(args); err != nil {
+		return nil, err
+	}
 
 	updates := make(map[string]interface{}, len(deviceUpdateFields))
 	for _, field := range deviceUpdateFields {
@@ -368,10 +439,11 @@ func (r *ToolRegistry) executeDeviceUpdate(ctx context.Context, args map[string]
 	return marshalResult(device)
 }
 
-// deviceUpdateFields are the device_update arguments a caller may change.
-// The identity and enrollment set (ek_cert, attest_pub, attest_cert,
-// signing_pub) is server-owned on update — docs/device/api.md §3.3.
-var deviceUpdateFields = []string{"model", "serial"}
+// deviceUpdateFields are the device_update arguments handed to the device
+// service. It refuses a network_port_id other than the stored one. The identity
+// and enrollment set (ek_cert, attest_pub, attest_cert, signing_pub) is
+// server-owned on update — docs/device/api.md §3.3.
+var deviceUpdateFields = []string{"model", "serial", "network_port_id"}
 
 func (r *ToolRegistry) executeDeviceAttest(ctx context.Context, args map[string]interface{}) (interface{}, error) {
 	deviceID := getString(args, "device_id")
@@ -674,10 +746,13 @@ func (r *ToolRegistry) executeSDNFlushFlows(ctx context.Context, args map[string
 
 func (r *ToolRegistry) executeSDNCreateVLAN(ctx context.Context, args map[string]interface{}) (interface{}, error) {
 	bridgeName := getString(args, "bridge_name")
-	vlanID := getInt(args, "vlan_id")
+	vlanID, err := uintArgUpTo(args, "vlan_id", math.MaxUint32)
+	if err != nil {
+		return nil, err
+	}
 	name := getString(args, "name")
 
-	vlan, err := r.service.SDNCreateVLAN(ctx, bridgeName, vlanID, name)
+	vlan, err := r.service.SDNCreateVLAN(ctx, bridgeName, int(vlanID), name)
 	if err != nil {
 		return nil, err
 	}
@@ -686,9 +761,12 @@ func (r *ToolRegistry) executeSDNCreateVLAN(ctx context.Context, args map[string
 
 func (r *ToolRegistry) executeSDNDeleteVLAN(ctx context.Context, args map[string]interface{}) (interface{}, error) {
 	bridgeName := getString(args, "bridge_name")
-	vlanID := getInt(args, "vlan_id")
+	vlanID, err := uintArgUpTo(args, "vlan_id", math.MaxUint32)
+	if err != nil {
+		return nil, err
+	}
 
-	if err := r.service.SDNDeleteVLAN(ctx, bridgeName, vlanID); err != nil {
+	if err := r.service.SDNDeleteVLAN(ctx, bridgeName, int(vlanID)); err != nil {
 		return nil, err
 	}
 	return map[string]interface{}{"success": true}, nil
@@ -779,6 +857,14 @@ func (r *ToolRegistry) executeCAInfo(ctx context.Context, args map[string]interf
 }
 
 func (r *ToolRegistry) executeCAIssue(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	validDays, err := int32Arg(args, "valid_days")
+	if err != nil {
+		return nil, err
+	}
+	maxPathLen, err := int32Arg(args, "max_path_len")
+	if err != nil {
+		return nil, err
+	}
 	req := &CAIssueRequest{
 		CommonName:         getString(args, "common_name"),
 		Organization:       getString(args, "organization"),
@@ -792,13 +878,13 @@ func (r *ToolRegistry) executeCAIssue(ctx context.Context, args map[string]inter
 		IPAddresses:        getStringSlice(args, "ip_addresses"),
 		EmailAddresses:     getStringSlice(args, "email_addresses"),
 		URIs:               getStringSlice(args, "uris"),
-		ValidDays:          getInt(args, "valid_days"),
+		ValidDays:          int(validDays),
 		Algorithm:          getString(args, "algorithm"),
 		StoreType:          getString(args, "store_type"),
 		KeyUsage:           getStringSlice(args, "key_usage"),
 		ExtKeyUsage:        getStringSlice(args, "ext_key_usage"),
 		IsCA:               getBool(args, "is_ca"),
-		MaxPathLen:         getInt(args, "max_path_len"),
+		MaxPathLen:         int(maxPathLen),
 	}
 
 	// Set defaults
@@ -820,9 +906,13 @@ func (r *ToolRegistry) executeCAIssue(ctx context.Context, args map[string]inter
 }
 
 func (r *ToolRegistry) executeCASignCSR(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	validDays, err := int32Arg(args, "valid_days")
+	if err != nil {
+		return nil, err
+	}
 	req := &CASignCSRRequest{
 		CSRPEM:    getString(args, "csr_pem"),
-		ValidDays: getInt(args, "valid_days"),
+		ValidDays: int(validDays),
 	}
 
 	cert, err := r.service.CASignCSR(ctx, req)
@@ -884,12 +974,28 @@ func (r *ToolRegistry) executeCAList(ctx context.Context, args map[string]interf
 	return marshalResult(certs)
 }
 
+// revocationReasonArg reads reason, one of the values RevocationReason
+// defines. A missing one is 0, unspecified.
+func revocationReasonArg(args map[string]interface{}) (int32, error) {
+	reason, err := int32Arg(args, "reason")
+	if err != nil {
+		return 0, err
+	}
+	if _, ok := platformv1.RevocationReason_name[reason]; !ok {
+		return 0, ErrInvalidArgument{Msg: "reason " + strconv.Itoa(int(reason)) + " is not a revocation reason"}
+	}
+	return reason, nil
+}
+
 func (r *ToolRegistry) executeCARevoke(ctx context.Context, args map[string]interface{}) (interface{}, error) {
 	serial := getString(args, "serial")
-	reason := getInt(args, "reason")
+	reason, err := revocationReasonArg(args)
+	if err != nil {
+		return nil, err
+	}
 	deleteKeys := getBool(args, "delete_keys")
 
-	result, err := r.service.CARevoke(ctx, serial, reason, deleteKeys)
+	result, err := r.service.CARevoke(ctx, serial, int(reason), deleteKeys)
 	if err != nil {
 		return nil, err
 	}
@@ -898,7 +1004,10 @@ func (r *ToolRegistry) executeCARevoke(ctx context.Context, args map[string]inte
 
 func (r *ToolRegistry) executeCARenew(ctx context.Context, args map[string]interface{}) (interface{}, error) {
 	serial := getString(args, "serial")
-	extendDays := getInt(args, "extend_days")
+	extendDays, err := int32Arg(args, "extend_days")
+	if err != nil {
+		return nil, err
+	}
 	preserveAttrs := getBool(args, "preserve_attrs")
 
 	if extendDays == 0 {
@@ -910,7 +1019,7 @@ func (r *ToolRegistry) executeCARenew(ctx context.Context, args map[string]inter
 		preserveAttrs = true
 	}
 
-	cert, err := r.service.CARenew(ctx, serial, extendDays, preserveAttrs)
+	cert, err := r.service.CARenew(ctx, serial, int(extendDays), preserveAttrs)
 	if err != nil {
 		return nil, err
 	}
@@ -1017,9 +1126,13 @@ func (r *ToolRegistry) executeIAMUpdateUser(ctx context.Context, args map[string
 }
 
 func (r *ToolRegistry) executeIAMListUsers(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	page, err := getIAMPagination(args)
+	if err != nil {
+		return nil, err
+	}
 	req := &IAMListUsersRequest{
 		TenantID:    getString(args, "tenant_id"),
-		Pagination:  getIAMPagination(args),
+		Pagination:  page,
 		EmailFilter: getString(args, "email_filter"),
 		RoleFilter:  getString(args, "role_filter"),
 		GroupFilter: getString(args, "group_filter"),
@@ -1034,24 +1147,51 @@ func (r *ToolRegistry) executeIAMListUsers(ctx context.Context, args map[string]
 
 // getIAMPagination reads the "pagination" object of an IAM list tool, the
 // gRPC PaginationRequest. A negative page or page size reads as unset.
-func getIAMPagination(args map[string]interface{}) IAMPagination {
-	page := getMap(args, "pagination")
-	return IAMPagination{
-		Page:     nonNegativeUint32(getInt64(page, "page")),
-		PageSize: nonNegativeUint32(getInt64(page, "page_size")),
+func getIAMPagination(args map[string]interface{}) (IAMPagination, error) {
+	pagination := getMap(args, "pagination")
+	page, err := iamPageArg(pagination, "page")
+	if err != nil {
+		return IAMPagination{}, err
 	}
+	pageSize, err := iamPageArg(pagination, "page_size")
+	if err != nil {
+		return IAMPagination{}, err
+	}
+	return IAMPagination{Page: page, PageSize: pageSize}, nil
 }
 
-// nonNegativeUint32 narrows v to a uint32, reading a negative value as 0 and
-// capping one beyond the uint32 range.
-func nonNegativeUint32(v int64) uint32 {
-	if v <= 0 {
-		return 0
+// iamPageArg reads one number of the pagination object. A negative whole
+// number is 0, which the service reads as unset; a fraction, text or a number
+// beyond the uint32 range is refused by an error that names key.
+func iamPageArg(pagination map[string]interface{}, key string) (uint32, error) {
+	if isNegativeWholeNumber(pagination[key]) {
+		return 0, nil
 	}
-	if v > math.MaxUint32 {
-		return math.MaxUint32
+	value, err := uintArgUpTo(pagination, key, math.MaxUint32)
+	if err != nil {
+		return 0, err
 	}
-	return uint32(v)
+	return uint32(value), nil
+}
+
+// isNegativeWholeNumber reports whether v is a whole number below zero, as a
+// JSON number or a decimal string.
+func isNegativeWholeNumber(v interface{}) bool {
+	switch n := v.(type) {
+	case float64:
+		return n < 0 && n == math.Trunc(n)
+	case int:
+		return n < 0
+	case int64:
+		return n < 0
+	case json.Number:
+		return isNegativeWholeNumber(n.String())
+	case string:
+		parsed, err := strconv.ParseInt(strings.TrimSpace(n), 10, 64)
+		return err == nil && parsed < 0
+	default:
+		return false
+	}
 }
 
 // IAM Role tool execution handlers
@@ -1105,7 +1245,11 @@ func (r *ToolRegistry) executeIAMUpdateRole(ctx context.Context, args map[string
 }
 
 func (r *ToolRegistry) executeIAMListRoles(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	roles, err := r.service.IAMListRoles(ctx, getString(args, "tenant_id"), getIAMPagination(args))
+	page, err := getIAMPagination(args)
+	if err != nil {
+		return nil, err
+	}
+	roles, err := r.service.IAMListRoles(ctx, getString(args, "tenant_id"), page)
 	if err != nil {
 		return nil, err
 	}
@@ -1214,7 +1358,11 @@ func (r *ToolRegistry) executeIAMUpdateGroup(ctx context.Context, args map[strin
 }
 
 func (r *ToolRegistry) executeIAMListGroups(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	groups, err := r.service.IAMListGroups(ctx, getString(args, "tenant_id"), getIAMPagination(args))
+	page, err := getIAMPagination(args)
+	if err != nil {
+		return nil, err
+	}
+	groups, err := r.service.IAMListGroups(ctx, getString(args, "tenant_id"), page)
 	if err != nil {
 		return nil, err
 	}
@@ -1281,7 +1429,11 @@ func (r *ToolRegistry) executeIAMGetTenant(ctx context.Context, args map[string]
 }
 
 func (r *ToolRegistry) executeIAMListTenants(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	tenants, err := r.service.IAMListTenants(ctx, getIAMPagination(args))
+	page, err := getIAMPagination(args)
+	if err != nil {
+		return nil, err
+	}
+	tenants, err := r.service.IAMListTenants(ctx, page)
 	if err != nil {
 		return nil, err
 	}
@@ -1291,11 +1443,15 @@ func (r *ToolRegistry) executeIAMListTenants(ctx context.Context, args map[strin
 // IAM Token tool execution handlers
 
 func (r *ToolRegistry) executeIAMCreateToken(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	expiresIn, err := uintArgUpTo(args, "expires_in", math.MaxInt64)
+	if err != nil {
+		return nil, err
+	}
 	req := &IAMCreateTokenRequest{
 		TenantID:    getString(args, "tenant_id"),
 		UserID:      getString(args, "user_id"),
 		Scopes:      getStringSlice(args, "scopes"),
-		ExpiresIn:   getInt64(args, "expires_in"),
+		ExpiresIn:   int64(expiresIn),
 		Description: getString(args, "description"),
 	}
 
@@ -1521,12 +1677,15 @@ func (r *ToolRegistry) executeContainerStop(ctx context.Context, args map[string
 		return nil, ErrContainerIDRequired
 	}
 
-	timeout := getInt(args, "timeout")
+	timeout, err := int32Arg(args, "timeout")
+	if err != nil {
+		return nil, err
+	}
 	if timeout == 0 {
 		timeout = 10
 	}
 
-	if err := r.service.ContainerStop(ctx, id, timeout); err != nil {
+	if err := r.service.ContainerStop(ctx, id, int(timeout)); err != nil {
 		return nil, err
 	}
 	return map[string]interface{}{"success": true}, nil
@@ -1561,9 +1720,9 @@ func (r *ToolRegistry) executeContainerGet(ctx context.Context, args map[string]
 
 func (r *ToolRegistry) executeContainerList(ctx context.Context, args map[string]interface{}) (interface{}, error) {
 	all := getBool(args, "all")
-	limit := getInt(args, "limit")
-	if limit == 0 {
-		limit = 50
+	limit, err := listLimitArg(args)
+	if err != nil {
+		return nil, err
 	}
 
 	// Parse filters from map[string]interface{} to map[string][]string
@@ -1602,7 +1761,7 @@ func (r *ToolRegistry) executeContainerLogs(ctx context.Context, args map[string
 	follow := false
 	stdout := true
 	stderr := true
-	tail := "100"
+	tail := strconv.Itoa(defaultLogTail)
 	timestamps := false
 
 	if _, ok := args["stdout"]; ok {
@@ -1618,11 +1777,32 @@ func (r *ToolRegistry) executeContainerLogs(ctx context.Context, args map[string
 		timestamps = getBool(args, "timestamps")
 	}
 
-	logs, err := r.service.ContainerLogs(ctx, id, follow, stdout, stderr, tail, timestamps)
+	paged, err := logPageAsked(args, "tail")
 	if err != nil {
 		return nil, err
 	}
-	return map[string]interface{}{"logs": logs}, nil
+	if paged {
+		return r.readContainerLogPage(ctx, id, stdout, stderr, args)
+	}
+
+	tailer, ok := r.service.(ContainerLogTailer)
+	if !ok {
+		text, err := r.service.ContainerLogs(ctx, id, follow, stdout, stderr, tail, timestamps)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]interface{}{"logs": text}, nil
+	}
+	logs, err := tailer.ContainerLogTail(ctx, id, stdout, stderr, tail, timestamps)
+	if err != nil {
+		return nil, err
+	}
+	result, err := encodeLogPage(logs.Page)
+	if err != nil {
+		return nil, err
+	}
+	result["logs"] = logs.Text
+	return result, nil
 }
 
 func (r *ToolRegistry) executeContainerAttest(ctx context.Context, args map[string]interface{}) (interface{}, error) {

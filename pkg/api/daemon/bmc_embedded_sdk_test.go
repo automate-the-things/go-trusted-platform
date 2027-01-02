@@ -43,4 +43,5 @@ func TestSDKEmbedded_BMCMethods(t *testing.T) {
 // missing profile with the code gRPC gives.
 func TestSDKEmbedded_BMCMethodsRefuse(t *testing.T) {
 	testSDKBMCRefusesNotFound(t, "embedded", connectBMCEmbedded)
+	testSDKBMCRefusesUnsupportedMACs(t, "embedded", connectBMCEmbedded)
 }

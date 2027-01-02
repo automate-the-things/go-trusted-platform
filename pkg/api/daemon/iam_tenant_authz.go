@@ -25,7 +25,8 @@ import (
 // admitUnboundCaller.
 //
 // The sources mirror the REST session: a validated platform token (gRPC,
-// QUIC or MCP) carries its tenant_id claim, an mTLS client certificate carries
+// QUIC or MCP) carries its tenant_id claim, or on MCP's older token path the
+// tenant the decision point admitted it in, an mTLS client certificate carries
 // the tenant the certificate authenticator extracted from it, and a REST
 // caller that reaches these servers with its request context carries the
 // verified platform token or IAM session the webservice middleware stored,
@@ -39,6 +40,9 @@ func callerTenant(ctx context.Context) (string, bool) {
 	}
 	if authCtx, ok := mcp.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
 		return authCtx.TenantID, true
+	}
+	if tenantID, ok := mcp.PEPTenantFromContext(ctx); ok {
+		return tenantID, true
 	}
 	if identity := IdentityFromContext(ctx); identity != nil {
 		return identity.TenantID, true
@@ -192,11 +196,33 @@ func authorizeIAMTenant(ctx context.Context, requested string) error {
 	return nil
 }
 
+// authorizeIAMAccounts decides a request on a tenant's users, roles, policies
+// or invitations, on every transport: they are administered from inside the
+// tenant they belong to, so the request may name only the tenant the caller
+// acts in. A bound caller acts in its own tenant, a caller of the system
+// tenant included. The local operator (admitUnboundCaller) acts in the system
+// tenant, systemTenantID, and is refused where none is configured. The refusal
+// is codes.PermissionDenied with ErrIAMTenantForbidden.
+func authorizeIAMAccounts(ctx context.Context, systemTenantID, requested string) error {
+	caller, bound := callerTenant(ctx)
+	if !bound {
+		if err := admitUnboundCaller(ctx); err != nil {
+			return err
+		}
+		caller = systemTenantID
+	}
+	if err := iamTenantDecision(caller, requested); err != nil {
+		return status.Error(codes.PermissionDenied, err.Error())
+	}
+	return nil
+}
+
 // iamTenantDecision is the own-tenant rule every transport applies to a
 // bound caller: the request may name only the caller's tenant. gRPC, QUIC
-// and MCP reach it through authorizeIAMTenant; REST calls it directly with
-// the tenant of the authenticated caller. A bound caller with no tenant is
-// never admitted, even when the request names no tenant either.
+// and MCP reach it through authorizeIAMTenant and authorizeIAMAccounts; REST
+// calls it directly with the tenant of the authenticated caller. A bound
+// caller with no tenant is never admitted, even when the request names no
+// tenant either.
 func iamTenantDecision(caller, requested string) error {
 	if caller == "" {
 		return ErrIAMTenantForbidden{Requested: requested}
