@@ -75,7 +75,7 @@ rest:
 | Applied | Keys |
 |---|---|
 | For every provider | `provider`, `workdir`, `aws`, `gcp`, `azure` |
-| For the local VM provider only | `arch`, `qemubinary`, `ovmfcode`, `ovmfcodesecure`, `ovmfvars`, `networkbridge`, `enablekvm` (only `true` has an effect), `defaultmemory`, `defaultcpus`, `migration_listen_address`, `shared_storage` |
+| For the local VM provider only | `arch`, `qemubinary`, `ovmfcode`, `ovmfcodesecure`, `ovmfvars`, `ovmfsnp`, `networkbridge`, `enablekvm` (only `true` has an effect), `defaultmemory`, `defaultcpus`, `migration_listen_address`, `shared_storage` |
 | Not applied by `platformd` | `type`, `defaultdisksize` (fixed at `10G`), `maxinstances` (fixed at 100), `ovssocketpath` (detected), `portauthenabled`, `autocleanup`, `debug` |
 
 **Local virtualization:**
@@ -100,6 +100,7 @@ rest:
 | `ovmfcode` | UEFI firmware code: OVMF on x86_64, AAVMF on aarch64 |
 | `ovmfcodesecure` | UEFI firmware code for a Secure Boot VM |
 | `ovmfvars` | UEFI vars template, copied once per instance |
+| `ovmfsnp` | OVMF built for AMD SEV-SNP guests, booted with `-bios`; no default |
 
 An unset `arch` follows the host: `amd64` runs `x86_64` guests and `arm64` runs
 `aarch64` guests. On any other host, `ApplyLocalQEMUDefaults` returns
@@ -107,7 +108,7 @@ An unset `arch` follows the host: `amd64` runs `x86_64` guests and `arm64` runs
 a local VM config without a known `arch` (`ErrInvalidConfiguration`). Nothing
 falls back to x86_64.
 
-The other four keys default per `arch`. An unset key takes the default; a set
+`ovmfsnp` has no default; the other four keys default per `arch`. An unset key takes the default; a set
 key is never replaced. A configured `arch` picks its own defaults, so
 `arch: aarch64` on an amd64 host gets AAVMF and runs without KVM.
 
@@ -143,6 +144,49 @@ drive cannot hold an internal snapshot, and a raw pflash cannot.
 the host for tests; empty means the build host. An aarch64 `qemu.Config` with a
 `Firmware` image instead boots U-Boot with `-bios`. That is the
 `pkg/diskimage/qemuvirt` path, and compute never takes it.
+
+**AMD SEV-SNP guests (row `sev-snp`, slice 3).** Untried on an SNP host:
+the arguments follow QEMU's `sev-snp-guest` object, and a launched guest
+proves nothing until its attestation report is appraised (later slices).
+
+A `VMSpec.SNP` block (`InstanceConfig.snp`: `policy`, optional 32-byte
+`host_data`) launches the VM as an SNP guest. It boots `ovmfsnp`, which has
+no default, with `-bios`: no pflash and no NVRAM. `pkg/qemu` builds:
+
+- `-machine q35,confidential-guest-support=snp0,memory-backend=ram1`, with
+  no `smm`;
+- `-object memory-backend-memfd,id=ram1,size=<MB>M,share=true`;
+- `-object sev-snp-guest,id=snp0,cbitpos=..,reduced-phys-bits=..,policy=0x..`,
+  plus `host-data=<base64>` when it is set. The C-bit position and the address
+  reduction come from the host probe (`qemu.ProbeSNPHost`, CPUID through
+  `klauspost/cpuid`);
+- `iommu_platform=on,disable-legacy=on` on every virtio-pci device, also on a
+  disk or an interface added while the guest runs;
+- no host TPM device.
+
+The host probe needs the `kvm_amd` parameter `sev_snp` on, `/dev/sev` opening
+read-write, and the CPU reporting memory encryption. A host without SNP, or
+without usable KVM, gets `qemu.ErrSNPUnavailable`. The guest never falls back
+to TCG or to a plain guest. Tests inject the probe (`qemu.Config.SNPProbe`).
+
+`checkVMSpec` refuses these with `ErrInvalidVMSpec` before anything is
+provisioned:
+
+- a non-x86_64 guest;
+- `enablekvm` off;
+- no `ovmfsnp`;
+- a vTPM (the spec must set `DisableTPM`: the host swtpm is outside an SNP
+  guest's trust boundary);
+- Secure Boot, which needs SMM;
+- GPUs;
+- a policy with the debug bit (19), or without the must-be-one bit (17);
+- host data that is not 32 bytes;
+- no SNP on the host (`qemu.ErrSNPUnavailable` is the cause).
+
+`MigrateVM`, snapshots, suspend and resume refuse an SNP guest with
+`ErrSNPGuestUnsupported` before any QMP command is sent. `ReceiveIncoming`
+refuses a migration that carries an SNP block with the same error, before a
+credential is issued or QEMU started.
 
 **Networking:**
 

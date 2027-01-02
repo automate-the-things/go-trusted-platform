@@ -59,6 +59,7 @@ require (
 	github.com/jeremyhahn/go-trusted-platform/sdk/go v0.1.0-alpha
 	github.com/jeremyhahn/trusted-firmware/sdk/go v0.3.0-alpha // held: the latest version is not in the module cache and cannot be fetched offline in #933
 	github.com/klauspost/compress v1.20.2 // held: v1.20.3 is not in the module cache and cannot be fetched offline (m1985a: module lookup disabled by GOPROXY=off)
+	github.com/klauspost/cpuid/v2 v2.4.0
 	github.com/mark3labs/mcp-go v1.5.1-0.20261109144041-2f5b9637ea84
 	github.com/mdlayher/packet v1.1.2 // held: the latest version is not in the module cache and cannot be fetched offline in #933
 	github.com/mdobak/go-xerrors v1.0.0 // held: the latest version is not in the module cache and cannot be fetched offline in #933
@@ -246,7 +247,6 @@ require (
 	github.com/json-iterator/go v1.1.12 // indirect
 	github.com/k-sone/critbitgo v1.4.0 // indirect
 	github.com/kevinburke/ssh_config v1.6.0 // indirect
-	github.com/klauspost/cpuid/v2 v2.4.0 // indirect
 	github.com/kr/fs v0.1.0 // indirect
 	github.com/kr/pretty v0.3.1 // indirect
 	github.com/kr/text v0.2.0 // indirect

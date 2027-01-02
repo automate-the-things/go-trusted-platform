@@ -97,6 +97,10 @@ type QEMUOrchestrator struct {
 	// Nil means through sysfs. Overridable seam for tests.
 	openGPUConfig func(path string) (pciConfigSpace, error)
 
+	// snpProbe reports the host's SEV-SNP parameters. Nil means
+	// qemu.ProbeSNPHost. Overridable seam for tests.
+	snpProbe func() (qemu.SNPHost, error)
+
 	// netMonitorFor returns a running VM's monitor for interface management.
 	// Overridable seam for tests; defaults to defaultNetMonitorFor.
 	netMonitorFor func(ctx context.Context, inst *qemuInstance) (netMonitorOps, error)
@@ -470,6 +474,10 @@ func (o *QEMUOrchestrator) CreateWithSpec(ctx context.Context, profile *entities
 	qemuConfig.MACAddress = instanceConfig.MACAddress
 	qemuConfig.TPMSocket = tpmSocket
 	qemuConfig.VFIODevices = vfioDevices(gpus)
+	if instanceConfig.SNP != nil {
+		qemuConfig.SNP = instanceConfig.SNP.qemuSNP(o.config.OVMFSNP)
+		qemuConfig.SNPProbe = o.snpHostProbe()
+	}
 
 	// Enable the serial transcript (GetVMLogs) and the interactive console
 	// socket (AttachVMConsole multi-viewer broker). Paths match
@@ -1097,6 +1105,7 @@ func cloneInstance(in *Instance) *Instance {
 		cfg.AdditionalDisks = slices.Clone(in.Config.AdditionalDisks)
 		cfg.GPUs = slices.Clone(in.Config.GPUs)
 		cfg.Interfaces = cloneInterfaces(in.Config.Interfaces)
+		cfg.SNP = in.Config.SNP.clone()
 		cfg.Environment = maps.Clone(in.Config.Environment)
 		cfg.Labels = maps.Clone(in.Config.Labels)
 		cfg.Metadata = maps.Clone(in.Config.Metadata)

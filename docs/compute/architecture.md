@@ -403,6 +403,7 @@ type OrchestratorConfig struct {
     OVMFCode        string        // UEFI firmware
     OVMFCodeSecure  string        // Secure Boot firmware
     OVMFVars        string        // NVRAM template
+    OVMFSNP         string        // SEV-SNP firmware (-bios), no default
     AutoCleanup     bool
     Debug           bool
 
@@ -446,6 +447,7 @@ type InstanceConfig struct {
     ISOPath         string            // Installation ISO
     AdditionalDisks []string          // Extra disk images
     GPUs            []string          // Host GPUs to assign
+    SNP             *SNPConfig        // AMD SEV-SNP guest
     Environment     map[string]string // Container environment
     Description     string            // Operator's description
     Labels          map[string]string // Operator's labels

@@ -57,7 +57,7 @@ func (o *QEMUOrchestrator) checkVMSpec(spec VMSpec) error {
 	if bridge := o.config.bridgeName(); spec.Bridge != "" && spec.Bridge != bridge {
 		return invalidVMSpec("bridge " + spec.Bridge + " is not available; VMs attach to " + bridge)
 	}
-	return nil
+	return o.checkSNPSpec(spec)
 }
 
 // instanceConfig is the orchestrator's default VM with spec applied.
@@ -77,6 +77,7 @@ func (o *QEMUOrchestrator) instanceConfig(instanceID string, spec VMSpec) *Insta
 		Labels:      maps.Clone(spec.Labels),
 		Metadata:    maps.Clone(spec.Metadata),
 		GPUs:        slices.Clone(spec.GPUs),
+		SNP:         spec.SNP.clone(),
 	}
 	if spec.MemoryMB > 0 {
 		cfg.Memory = spec.MemoryMB

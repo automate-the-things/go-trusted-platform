@@ -226,6 +226,7 @@ compute.migration_listen_address string
 compute.networkbridge string
 compute.ovmfcode string
 compute.ovmfcodesecure string
+compute.ovmfsnp string
 compute.ovmfvars string
 compute.ovssocketpath string
 compute.portauthenabled bool

@@ -118,6 +118,9 @@ func (o *QEMUOrchestrator) changeRunState(
 	if !exists {
 		return ErrInstanceNotFound
 	}
+	if err := refuseSNPGuest(inst, verb); err != nil {
+		return err
+	}
 
 	inst.mu.Lock()
 	defer inst.mu.Unlock()

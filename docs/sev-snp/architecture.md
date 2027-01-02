@@ -4,7 +4,7 @@
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [README.md](README.md) · architecture (this file). Plan: [docs/plans/2616.md](../plans/2616.md).
 
-**Nothing in this document is built yet.** It is the design the plan's slices build to. No platform code launches an SNP guest or appraises an SNP report today, and the lower layer that is to verify the report has not shipped ([§3](#3-who-verifies-the-upstream-seam)).
+**Only the QEMU/KVM launch ([§7](#7-launch)) is built.** The rest is the design the plan's slices build to. No platform code appraises an SNP report today, and the lower layer that is to verify the report has not shipped ([§3](#3-who-verifies-the-upstream-seam)).
 
 ## 1. The shape
 
@@ -102,7 +102,7 @@ The host swtpm is never the register of an SNP guest, with or without a digest o
 
 ## 7. Launch
 
-SEV-SNP guests launch through the compute orchestrator: on a local host through the QEMU/KVM provider in `pkg/compute` (`QEMUOrchestrator`), or as a cloud confidential VM. `platformctl compute create --confidential-class sev-snp` and every transport ask for the class (slice 8). **The SNP launch options are not built yet** (slice 3): a confidential-computing block on the instance configuration, its validation, the SNP machine and object arguments, and a typed refusal on a host without SNP. Migration, snapshot and suspend are refused for an SNP guest ([kubernetes architecture §4.5](../kubernetes/architecture.md#45-isolation-per-node-confidential-vms-by-default)).
+SEV-SNP guests launch through the compute orchestrator: on a local host through the QEMU/KVM provider in `pkg/compute` (`QEMUOrchestrator`), or as a cloud confidential VM. The QEMU/KVM launch is built (slice 3) and untried on an SNP host: an `SNP` block on `VMSpec` and `InstanceConfig`, its validation, the SNP machine and object arguments, and a typed refusal on a host without SNP ([compute engineering](../compute/engineering.md)). **No transport or CLI carries the block yet**: `platformctl compute create --confidential-class sev-snp` and the same request on every transport are slice 8. Migration, snapshot, suspend and resume are refused for an SNP guest ([kubernetes architecture §4.5](../kubernetes/architecture.md#45-isolation-per-node-confidential-vms-by-default)).
 
 ## 8. Related
 
