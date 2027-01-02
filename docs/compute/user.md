@@ -234,6 +234,11 @@ The node runs the container backend. Set `provider: local-qemu`.
 **VM creation is refused because the maximum number of instances is reached.**
 A daemon holds at most 100 VMs. Delete the ones you no longer need.
 
+**A VM is stopped after a reboot whose caller gave up.**
+A reboot stops the VM and then starts it. If the caller disconnects or its
+deadline passes while the guest shuts down, the shutdown finishes and the VM
+stays stopped. Start it again, or delete it.
+
 **A Secure Boot VM is refused because no vTPM generator is configured.**
 Such a VM needs a virtual TPM issued by the platform's vTPM service, and that
 service did not start. The daemon's log says why. See
