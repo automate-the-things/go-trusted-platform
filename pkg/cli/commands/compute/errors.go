@@ -81,13 +81,13 @@ func (e ErrInvalidFilter) Error() string {
 	return fmt.Sprintf("invalid filter: %s (expected format: key=value)", e.Filter)
 }
 
-// ErrInvalidLimit is returned when the number of machines to list is negative
-type ErrInvalidLimit struct {
+// invalidLimitError is returned when the number of machines to list is negative
+type invalidLimitError struct {
 	Limit int32
 }
 
 // Error returns the error message
-func (e ErrInvalidLimit) Error() string {
+func (e invalidLimitError) Error() string {
 	return fmt.Sprintf("invalid --limit %d: must not be negative", e.Limit)
 }
 
