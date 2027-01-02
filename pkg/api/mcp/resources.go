@@ -256,33 +256,56 @@ func (r *ResourceRegistry) readHealthResource(ctx context.Context) (interface{},
 	return r.formatResourceContent(health)
 }
 
+// statusPart is one part of the platform status: the key it is shown under
+// and the call that produces its value.
+type statusPart struct {
+	key  string
+	read func(context.Context) (interface{}, error)
+}
+
+// statusParts lists the parts of the platform status resource.
+func (r *ResourceRegistry) statusParts() []statusPart {
+	return []statusPart{
+		{"health", r.service.Health},
+		{"vtpm_count", func(ctx context.Context) (interface{}, error) {
+			vtpms, err := r.service.VTPMList(ctx, nil)
+			return len(vtpms), err
+		}},
+		{"device_count", func(ctx context.Context) (interface{}, error) {
+			devices, err := r.service.DeviceList(ctx, nil)
+			return len(devices), err
+		}},
+		{"dns_zones_count", func(ctx context.Context) (interface{}, error) {
+			zones, err := r.service.DNSListZones(ctx)
+			return len(zones), err
+		}},
+		{"sdn_bridges_count", func(ctx context.Context) (interface{}, error) {
+			bridges, err := r.service.SDNListBridges(ctx)
+			return len(bridges), err
+		}},
+	}
+}
+
+// readStatusResource gathers the platform status from all services. A part
+// whose call fails does not fail the resource: the "errors" object, present
+// only when a part failed, holds its error under the key the part has when it
+// succeeds, with the code and text a direct read of that part answers.
 func (r *ResourceRegistry) readStatusResource(ctx context.Context) (interface{}, error) {
-	// Gather comprehensive status from all services
 	status := make(map[string]interface{})
+	failed := make(map[string]mcpwire.JSONRPCError)
 
-	// Get health
-	if health, err := r.service.Health(ctx); err == nil {
-		status["health"] = health
+	for _, part := range r.statusParts() {
+		value, err := part.read(ctx)
+		if err != nil {
+			r.logger.Error(err, "resource", "platform://status", "part", part.key)
+			failed[part.key] = mcpwire.JSONRPCError{Code: toolErrorCode(err), Message: err.Error()}
+			continue
+		}
+		status[part.key] = value
 	}
 
-	// Get vTPM instances count
-	if vtpms, err := r.service.VTPMList(ctx, nil); err == nil {
-		status["vtpm_count"] = len(vtpms)
-	}
-
-	// Get device count
-	if devices, err := r.service.DeviceList(ctx, nil); err == nil {
-		status["device_count"] = len(devices)
-	}
-
-	// Get DNS zones count
-	if zones, err := r.service.DNSListZones(ctx); err == nil {
-		status["dns_zones_count"] = len(zones)
-	}
-
-	// Get SDN bridges count
-	if bridges, err := r.service.SDNListBridges(ctx); err == nil {
-		status["sdn_bridges_count"] = len(bridges)
+	if len(failed) > 0 {
+		status["errors"] = failed
 	}
 
 	return r.formatResourceContent(status)

@@ -14,11 +14,21 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
+	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vtpm"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
 )
 
 func TestNewResourceRegistry(t *testing.T) {
@@ -554,6 +564,103 @@ func TestResourceRegistry_ReadStatusResource(t *testing.T) {
 		if result == nil {
 			t.Error("result should not be nil")
 		}
+	})
+}
+
+// readStatusText reads the status resource and returns its JSON text.
+func readStatusText(t *testing.T, svc ServiceProvider, log *logging.Logger) string {
+	t.Helper()
+	result, err := NewResourceRegistry(svc, log).ReadResource(context.Background(), "platform://status")
+	require.NoError(t, err, "a failing part does not fail the resource")
+	contents, ok := result.(map[string]interface{})["contents"].([]map[string]interface{})
+	require.True(t, ok)
+	require.Len(t, contents, 1)
+	text, ok := contents[0]["text"].(string)
+	require.True(t, ok)
+	return text
+}
+
+// newStatusMock returns a service whose five status parts all succeed.
+func newStatusMock() *mockServiceProvider {
+	svc := newMockServiceProvider()
+	svc.healthFunc = func(context.Context) (interface{}, error) {
+		return map[string]string{"state": "ok"}, nil
+	}
+	svc.vtpmListFunc = func(context.Context, *vtpm.ListOptions) ([]interface{}, error) {
+		return []interface{}{"a"}, nil
+	}
+	svc.deviceListFunc = func(context.Context, map[string]string) ([]interface{}, error) {
+		return []interface{}{"a", "b"}, nil
+	}
+	svc.dnsListZonesFunc = func(context.Context) ([]string, error) {
+		return []string{"a", "b", "c"}, nil
+	}
+	svc.sdnListBridgesFunc = func(context.Context) ([]interface{}, error) {
+		return []interface{}{}, nil
+	}
+	return svc
+}
+
+func TestResourceRegistry_StatusResourceShowsFailedParts(t *testing.T) {
+	t.Run("no part fails", func(t *testing.T) {
+		assert.JSONEq(t, `{
+			"health": {"state": "ok"},
+			"vtpm_count": 1,
+			"device_count": 2,
+			"dns_zones_count": 3,
+			"sdn_bridges_count": 0
+		}`, readStatusText(t, newStatusMock(), newTestLogger()))
+	})
+
+	t.Run("one part fails", func(t *testing.T) {
+		svc := newStatusMock()
+		svc.deviceListFunc = func(context.Context, map[string]string) ([]interface{}, error) {
+			return nil, status.Error(codes.Unavailable, "device store is down")
+		}
+		var logged bytes.Buffer
+
+		text := readStatusText(t, svc, logging.NewLogger(slog.LevelError, &logged))
+
+		assert.JSONEq(t, fmt.Sprintf(`{
+			"health": {"state": "ok"},
+			"vtpm_count": 1,
+			"dns_zones_count": 3,
+			"sdn_bridges_count": 0,
+			"errors": {"device_count": {
+				"code": %d,
+				"message": "rpc error: code = Unavailable desc = device store is down"
+			}}
+		}`, mcpwire.ServiceUnavailable), text)
+		assert.Contains(t, logged.String(), "device store is down")
+		assert.Contains(t, logged.String(), "device_count")
+	})
+
+	t.Run("every part fails", func(t *testing.T) {
+		svc := newStatusMock()
+		svc.healthFunc = func(context.Context) (interface{}, error) {
+			return nil, ErrMockServiceError
+		}
+		svc.vtpmListFunc = func(context.Context, *vtpm.ListOptions) ([]interface{}, error) {
+			return nil, ErrMockServiceError
+		}
+		svc.deviceListFunc = func(context.Context, map[string]string) ([]interface{}, error) {
+			return nil, ErrMockServiceError
+		}
+		svc.dnsListZonesFunc = func(context.Context) ([]string, error) {
+			return nil, ErrMockServiceError
+		}
+		svc.sdnListBridgesFunc = func(context.Context) ([]interface{}, error) {
+			return nil, ErrMockServiceError
+		}
+
+		entry := fmt.Sprintf(`{"code": %d, "message": "mock service error"}`, mcpwire.InternalError)
+		assert.JSONEq(t, fmt.Sprintf(`{"errors": {
+			"health": %[1]s,
+			"vtpm_count": %[1]s,
+			"device_count": %[1]s,
+			"dns_zones_count": %[1]s,
+			"sdn_bridges_count": %[1]s
+		}}`, entry), readStatusText(t, svc, newTestLogger()))
 	})
 }
 
