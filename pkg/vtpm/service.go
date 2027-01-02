@@ -745,7 +745,8 @@ func (s *Service) getBundleLocked(id string) (*Bundle, error) {
 	return bundle, nil
 }
 
-// DeleteBundle deletes a bundle.
+// DeleteBundle deletes a bundle. A call whose ctx ended while it waited for
+// the locks returns the error of ctx and removes nothing.
 func (s *Service) DeleteBundle(ctx context.Context, id string) error {
 	release, err := s.holdOwnBundle(ctx, id, bundleAlone)
 	if err != nil {
@@ -757,6 +758,9 @@ func (s *Service) DeleteBundle(ctx context.Context, id string) error {
 	defer s.mu.Unlock()
 
 	if err := s.requireOwnBundleLocked(ctx, id); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 
@@ -1165,7 +1169,8 @@ func (s *Service) getTemplateLocked(ctx context.Context, id string) (*Template, 
 
 // DeleteTemplate deletes a template of the call's tenant. The manifest says
 // whose it is, and is read under the lock that covers the removal. A template
-// whose manifest does not name its tenant stays.
+// whose manifest does not name its tenant stays. A call whose ctx ended while it
+// waited for the lock returns the error of ctx and removes nothing.
 func (s *Service) DeleteTemplate(ctx context.Context, id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1187,6 +1192,10 @@ func (s *Service) DeleteTemplate(ctx context.Context, id string) error {
 		if !ownedByCaller(ctx, owner) {
 			return ErrTemplateNotFound{ID: id}
 		}
+	}
+
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
 	// The manifest goes last, so that a delete that failed can be repeated.
