@@ -82,6 +82,10 @@ const (
 	icmpWait         = 10 * time.Second
 )
 
+// icmpFamily is the address family of the test's network. The load balancer
+// translates ICMP errors for IPv4.
+var icmpFamily = lbFamilies[0]
+
 // icmpTestTypes are the errors the test sends itself: one of each type the
 // load balancer translates, none of which ends a TCP connection.
 var icmpTestTypes = []struct {
@@ -208,19 +212,19 @@ func setupICMPLab(ctx context.Context, t *testing.T) *icmpLab {
 	client := newOVSDBClient(t)
 	lab := &icmpLab{bridge: bridge.name, nextID: 100}
 
-	setupLBHostPort(t, bridge.name)
+	setupLBHostPort(t, bridge.name, icmpFamily)
 	const hostIf = "tplb-host"
 	b1 := createNSEndpoint(t, bridge.name, lbBackend1N, lbBackend1+"/24", 0)
 	b2 := createNSEndpoint(t, bridge.name, lbBackend2N, lbBackend2+"/24", 0)
 	r1 := createNSEndpoint(t, bridge.name, icmpClientRouterNS, icmpClientRouterIP+"/24", 0)
 	r2 := createNSEndpoint(t, bridge.name, icmpFarRouterNS, icmpFarRouterIP+"/24", 0)
-	segmentPort, hairpinClient, hairpinBackend := setupHairpinSegment(t, bridge.name)
+	segmentPort, hairpinClient, hairpinBackend := setupHairpinSegment(t, bridge.name, icmpFamily)
 
 	attachBehindRouter(t, icmpClientRouterNS, icmpClientNS, icmpClientGW, icmpClientIP, icmpSmallMTU)
 	attachBehindRouter(t, icmpFarRouterNS, icmpFarNS, icmpFarGW, icmpFarIP, icmpSmallMTU)
 	attachBehindRouter(t, "", icmpHostBackNS, icmpHostBackGW, icmpHostBackIP, icmpSmallMTU)
 
-	runCmd(t, "ip", "route", "add", lbHairpinNet, "dev", hostIf)
+	runCmd(t, "ip", "route", "add", icmpFamily.hairpinNet, "dev", hostIf)
 	runCmd(t, "ip", "route", "add", icmpFarNet, "via", icmpFarRouterIP, "dev", hostIf)
 	for _, ns := range []string{"", lbBackend1N, lbBackend2N, icmpFarRouterNS} {
 		ipIn(t, ns, "route", "add", icmpClientNet, "via", icmpClientRouterIP)
@@ -233,7 +237,7 @@ func setupICMPLab(ctx context.Context, t *testing.T) *icmpLab {
 	startICMPBackend(t, lbBackend2N, lbBackend2, lbBackPort, "backend-2")
 	startICMPBackend(t, icmpFarNS, icmpFarIP, lbBackPort, "backend-far")
 	startICMPBackend(t, icmpHostBackNS, icmpHostBackIP, lbBackPort, "backend-host")
-	lab.hairpinBackend = startICMPBackend(t, lbHairpinBNS, lbHairpinBackend, lbBackPort, "backend-hairpin")
+	lab.hairpinBackend = startICMPBackend(t, lbHairpinBNS, icmpFamily.hairpinBackend, lbBackPort, "backend-hairpin")
 
 	controller, err := policy.NewOVSFlowController(client)
 	require.NoError(t, err, "create flow controller")
@@ -247,7 +251,7 @@ func setupICMPLab(ctx context.Context, t *testing.T) *icmpLab {
 			HealthCheckTimeout:  150 * time.Millisecond,
 			Rise:                1,
 			Fall:                3,
-			HairpinPrefixes:     []netip.Prefix{netip.MustParsePrefix(lbHairpinNet)},
+			HairpinPrefixes:     []netip.Prefix{netip.MustParsePrefix(icmpFamily.hairpinNet)},
 		},
 		Allocator: ct.NewZoneAllocator(nil),
 	})
@@ -269,7 +273,7 @@ func setupICMPLab(ctx context.Context, t *testing.T) *icmpLab {
 	})
 
 	hostMAC := strings.TrimSpace(runCmd(t, "cat", "/sys/class/net/"+hostIf+"/address"))
-	installLBHarnessFlows(t, client, bridge.name, map[string]*nsEndpoint{
+	installLBHarnessFlows(t, client, bridge.name, icmpFamily, map[string]*nsEndpoint{
 		lbBackend1:     b1,
 		lbBackend2:     b2,
 		icmpFarIP:      r2,
@@ -287,7 +291,7 @@ func setupICMPLab(ctx context.Context, t *testing.T) *icmpLab {
 		{lbVIPAddr, icmpUDPPort, loadbalancer.ProtocolUDP, lbBackend1},
 		{icmpFarVIP, lbVIPPort, loadbalancer.ProtocolTCP, icmpFarIP},
 		{icmpHostVIP, lbVIPPort, loadbalancer.ProtocolTCP, icmpHostBackIP},
-		{lbHairpinVIP, lbVIPPort, loadbalancer.ProtocolTCP, lbHairpinBackend},
+		{icmpFamily.hairpinVIP, lbVIPPort, loadbalancer.ProtocolTCP, icmpFamily.hairpinBackend},
 	} {
 		target := addrPort(vip.address, vip.port)
 		require.NoError(t, service.AddVIP(ctx, loadbalancer.VIP{
@@ -527,8 +531,8 @@ func testLoadBalancerICMPv4(t *testing.T) {
 	})
 
 	t.Run("HairpinConnection", func(t *testing.T) {
-		hairpinVIP := addrPort(lbHairpinVIP, lbVIPPort)
-		backendAddr := addrPort(lbHairpinBackend, lbBackPort)
+		hairpinVIP := addrPort(icmpFamily.hairpinVIP, lbVIPPort)
+		backendAddr := addrPort(icmpFamily.hairpinBackend, lbBackPort)
 		hairpin := lab.dial(t, lbHairpinCNS, 0, hairpinVIP)
 		lab.ask(t, hairpin, "backend-hairpin")
 		clientAddr := localPort(hairpin)
@@ -639,7 +643,7 @@ func testLoadBalancerICMPv4(t *testing.T) {
 	// An error that is about no balanced connection passes as it was sent.
 	t.Run("HostsOwnErrorsPass", func(t *testing.T) {
 		backend, receiver, host := openICMP(t, lbBackend1N), openICMP(t, icmpClientNS), openICMP(t, "")
-		backendIP, hostIP := netip.MustParseAddr(lbBackend1), netip.MustParseAddr(lbHostIP)
+		backendIP, hostIP := netip.MustParseAddr(lbBackend1), netip.MustParseAddr(icmpFamily.hostIP)
 		for _, tc := range []struct {
 			name string
 			to   netip.Addr

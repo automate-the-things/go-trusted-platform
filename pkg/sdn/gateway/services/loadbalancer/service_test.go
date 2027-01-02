@@ -808,13 +808,17 @@ func testAddAndRemoveVIP(t *testing.T, f family) {
 	}
 
 	// Removal strict-deletes every VIP flow — the divert and dispatch, both
-	// reply flows of each of the two backends and the ICMP error drop — and
-	// the group.
+	// reply flows of each of the two backends and, for IPv4, the ICMP error
+	// drop — and the group.
+	want := 7
+	if f.v6 {
+		want = 6
+	}
 	ovsClient.mu.Lock()
 	strictCount := len(ovsClient.strictDeletes)
 	ovsClient.mu.Unlock()
-	if strictCount != 7 {
-		t.Errorf("strict deletes = %d, want 7", strictCount)
+	if strictCount != want {
+		t.Errorf("strict deletes = %d, want %d", strictCount, want)
 	}
 	groups.mu.Lock()
 	deletions := len(groups.deleted)
@@ -1264,6 +1268,7 @@ func TestIPv4PipelineIsPinned(t *testing.T) {
 		"table=29,priority=200,ct_zone=46007,dl_type=0x0800,nw_proto=6,nw_src=198.18.1.5,tp_src=8443 actions=ct(table=29,zone=38478,nat)",
 		"table=20,priority=260,reg1=0/0x1,dl_type=0x0800,nw_proto=6,nw_src=198.18.1.6,tp_src=8443 actions=load:1->NXM_NX_REG1[0],ct(table=29,zone=46007,nat)",
 		"table=29,priority=200,ct_zone=46007,dl_type=0x0800,nw_proto=6,nw_src=198.18.1.6,tp_src=8443 actions=ct(table=29,zone=38478,nat)",
+		"table=29,priority=90,ct_zone=38478,dl_type=0x0800,nw_proto=1,nw_dst=198.19.100.10 actions=drop",
 		"table=26,priority=400,ct_state=+inv+trk actions=drop",
 		"table=26,priority=300,ct_state=+est+trk actions=goto_table:28",
 		"table=26,priority=300,ct_state=+rel+trk actions=goto_table:28",
@@ -1271,6 +1276,16 @@ func TestIPv4PipelineIsPinned(t *testing.T) {
 		"table=28,priority=0, actions=goto_table:30",
 		"table=29,priority=100,ct_state=+est+rpl+trk actions=goto_table:30",
 		"table=29,priority=0, actions=resubmit(,20)",
+		"table=20,priority=240,reg1=0/0x1,dl_type=0x0800,nw_proto=1,icmp_type=3 actions=load:1->NXM_NX_REG1[0],ct(commit,table=29,zone=46007,nat)",
+		"table=29,priority=210,ct_zone=46007,dl_type=0x0800,nw_proto=1,icmp_type=3 actions=ct(commit,table=29,zone=38478,nat)",
+		"table=29,priority=110,ct_zone=38478,ct_state=+rel-rpl+trk,dl_type=0x0800,nw_proto=1,icmp_type=3 actions=ct(commit,table=30,zone=46007,nat)",
+		"table=20,priority=240,reg1=0/0x1,dl_type=0x0800,nw_proto=1,icmp_type=11 actions=load:1->NXM_NX_REG1[0],ct(commit,table=29,zone=46007,nat)",
+		"table=29,priority=210,ct_zone=46007,dl_type=0x0800,nw_proto=1,icmp_type=11 actions=ct(commit,table=29,zone=38478,nat)",
+		"table=29,priority=110,ct_zone=38478,ct_state=+rel-rpl+trk,dl_type=0x0800,nw_proto=1,icmp_type=11 actions=ct(commit,table=30,zone=46007,nat)",
+		"table=20,priority=240,reg1=0/0x1,dl_type=0x0800,nw_proto=1,icmp_type=12 actions=load:1->NXM_NX_REG1[0],ct(commit,table=29,zone=46007,nat)",
+		"table=29,priority=210,ct_zone=46007,dl_type=0x0800,nw_proto=1,icmp_type=12 actions=ct(commit,table=29,zone=38478,nat)",
+		"table=29,priority=110,ct_zone=38478,ct_state=+rel-rpl+trk,dl_type=0x0800,nw_proto=1,icmp_type=12 actions=ct(commit,table=30,zone=46007,nat)",
+		"table=29,priority=110,ct_zone=38478,ct_state=+rel+rpl+trk,dl_type=0x0800,nw_proto=1 actions=goto_table:30",
 		"table=10,priority=3, actions=goto_table:20",
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
@@ -1437,6 +1452,7 @@ func TestBothFamiliesOfOneService(t *testing.T) {
 	if v4.GroupID == v6.GroupID || v4.CTZone != v6.CTZone {
 		t.Errorf("groups 0x%x and 0x%x, zones %d and %d; want two groups and one zone", v4.GroupID, v6.GroupID, v4.CTZone, v6.CTZone)
 	}
+	icmpErrors := len(svc.icmpErrorRules())
 	flowsOf := func(f family) int {
 		n := 0
 		for _, flow := range ovsClient.flowsUnder(CookieLoadBalancer) {
@@ -1446,16 +1462,17 @@ func TestBothFamiliesOfOneService(t *testing.T) {
 		}
 		return n
 	}
-	// A divert, a dispatch and two reply flows for each of two backends.
-	if a, b := flowsOf(ipv4), flowsOf(ipv6); a != 6 || b != 6 {
-		t.Errorf("flows = %d IPv4 and %d IPv6, want 6 each", a, b)
+	// A divert, a dispatch and two reply flows for each of two backends. IPv4
+	// also has the ICMP error flows of the service and the VIP's error drop.
+	if a, b := flowsOf(ipv4), flowsOf(ipv6); a != 6+icmpErrors+1 || b != 6 {
+		t.Errorf("flows = %d IPv4 and %d IPv6, want %d and 6", a, b, 6+icmpErrors+1)
 	}
 
 	if err := svc.RemoveVIP(context.Background(), ProtocolTCP, ipv4.addrPort("198.19.100.10:443")); err != nil {
 		t.Fatalf("RemoveVIP: %v", err)
 	}
-	if a, b := flowsOf(ipv4), flowsOf(ipv6); a != 0 || b != 6 {
-		t.Errorf("flows after the IPv4 VIP went = %d IPv4 and %d IPv6, want 0 and 6", a, b)
+	if a, b := flowsOf(ipv4), flowsOf(ipv6); a != icmpErrors || b != 6 {
+		t.Errorf("flows after the IPv4 VIP went = %d IPv4 and %d IPv6, want %d and 6", a, b, icmpErrors)
 	}
 	if got := groups.bucketCount(v6.GroupID); got != 2 {
 		t.Errorf("buckets of the IPv6 VIP = %d, want 2", got)

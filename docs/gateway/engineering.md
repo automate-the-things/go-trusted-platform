@@ -2296,8 +2296,9 @@ never leaks into firewall verdicts.
 
 #### Address families
 
-The flows above are those of an IPv4 VIP. An IPv6 VIP has the same flows, with
-the same tables, priorities, zones and group range, and these names
+The flows above are those of an IPv4 VIP. An IPv6 VIP has the same flows except
+those of the [ICMP errors](#icmp-errors), which are for IPv4 only, with the same
+tables, priorities, zones and group range, and these names
 (`services/loadbalancer/family.go`):
 
 | IPv4 | IPv6 |
