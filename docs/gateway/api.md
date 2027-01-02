@@ -216,7 +216,9 @@ The REST routes are registered by `GatewayHandlers.registerLBRoutes`
 `pkg/api/quic/gateway_lb_handlers.go`. A VIP is keyed by protocol, address
 and port on every transport. The add body is
 `{address, port, protocol, algorithm?, backends: [{address, port, weight?}]}`;
-set-backends takes `{backends: [...]}` and replaces the whole set. A VIP read
+set-backends takes `{backends: [...]}` and replaces the whole set. The open
+connections of a removed VIP or backend end. When a remove or a set-backends
+fails, the same request repeated completes it. A VIP read
 returns its `ct_zone`, `group_id` and per-backend `healthy` flag.
 
 The web service serves the same six paths, with the same JSON, through
