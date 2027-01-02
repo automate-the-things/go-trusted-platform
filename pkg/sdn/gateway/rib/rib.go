@@ -149,6 +149,9 @@ type RIB struct {
 	// notifications is the running watch of the kernel, read by watchers.
 	notifications kernelWatch
 	watchers      sync.WaitGroup
+	// suspected: a notification read since the queue was last empty could
+	// mean a lost route, and with linkSuspected a link that took it.
+	suspected, linkSuspected bool
 	// uncompared: a comparison with the kernel's routes is due at compareAt,
 	// and a second one after it if compareAgain is set.
 	uncompared, compareAgain bool
@@ -355,8 +358,11 @@ func (r *RIB) StartSession(p Producer) (Session, error) {
 	if err := r.knownLocked(p); err != nil {
 		return Session{}, err
 	}
-	if r.registered[p] {
-		// Not lost: nothing shows when the earlier session ended.
+	// The watcher may not have read a change that was made before this
+	// registration, and a loss sent later does not undo the answer.
+	if !r.readAllLocked() || r.registered[p] {
+		// Not read to the end, or not lost: then nothing shows when the
+		// earlier session ended.
 		r.forgetLocked(p)
 	}
 	// A recovery deadline that has passed holds although its timer is late.
@@ -383,8 +389,14 @@ func (r *RIB) Lost(p Producer) error {
 	delete(r.registered, p)
 	r.endFeedsLocked(p, &ErrNotRegistered{Producer: p})
 	r.markStaleLocked(p)
+	// The evidence begins with an empty queue: until then the kernel may
+	// drop notifications without a word.
+	read := r.readAllLocked()
 	now := r.clock.now()
 	r.openEvidenceLocked(p, now)
+	if !read {
+		r.forgetLocked(p)
+	}
 	r.record.lose(p, now)
 	r.settleLocked()
 	return nil

@@ -37,6 +37,9 @@ type fakeNetlink struct {
 	listErr     error
 	delErr      error
 	watchErr    error
+	// asleep keeps the watcher of the notices from being woken, so what is
+	// sent waits until something else reads it.
+	asleep bool
 	// notices is what the kernel tells the RIB that watches it.
 	notices *fakeWatch
 }
