@@ -1378,7 +1378,11 @@ config := &podman.ContainerConfig{
   `skopeo copy docker://… dir:<ImageStorePath>/<name>` when that fails, and
   returns `ErrImagePullFailed` when neither works. `ListImages` returns an empty
   list and `InspectImage` returns the reference it was given.
-- **Logs**: `GetContainerLogs` returns empty logs.
+- **Logs**: each start gives the container two new files in its bundle,
+  `stdout.log` and `stderr.log`, and `GetContainerLogs` reads them. The lines
+  have no times, so `since` leaves an output out only when nothing was written
+  to it from that time on. The files grow until the next start or the removal of
+  the container. An output of more than 64 MiB is refused and not cut.
 - **Network**: each container gets new pid, network, ipc, uts and mount
   namespaces. No network is set up in the network namespace.
 - **Container limit**: at `MaxContainers`, `CreateContainer` returns a

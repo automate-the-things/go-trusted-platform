@@ -44,12 +44,12 @@ func TestKeyslotNumberReachesToolUnrounded(t *testing.T) {
 		},
 	}
 	for name, send := range transports {
-		for tool := range exactNumberArgs {
-			if !strings.HasPrefix(tool, "platform_luks_") {
+		for tool, scope := range luksToolScopes {
+			if len(exactNumberArgs[tool]) == 0 {
 				continue
 			}
 			t.Run(name+"/"+tool, func(t *testing.T) {
-				server, stub := luksServer(luksToolScopes[tool])
+				server, stub := luksServer(scope)
 				reply := send(server, fmt.Sprintf(
 					`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":%q,"arguments":{"_token":"tok","device":"/dev/sda","slot":%s}}}`,
 					tool, slot))

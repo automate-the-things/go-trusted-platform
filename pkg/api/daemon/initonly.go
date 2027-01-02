@@ -235,7 +235,8 @@ func withPeerCredentials(ctx context.Context, conn net.Conn) context.Context {
 }
 
 // HTTPListenAddr returns the loopback HTTP address actually bound (after
-// resolving "host:0" port assignments). Empty before Start.
+// resolving "host:0" port assignments). Empty before Start and after a Start
+// that failed.
 func (s *InitOnlyServer) HTTPListenAddr() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -281,12 +282,6 @@ func (s *InitOnlyServer) Start(_ context.Context) error {
 		_ = initLimiter.Close()
 		return &ErrInitOnlyListenerFailed{Address: s.cfg.HTTPListenAddr, Cause: err}
 	}
-	s.httpListener = httpListener
-	s.httpServer = &http.Server{
-		Handler:           mux,
-		ReadHeaderTimeout: 5 * time.Second,
-	}
-
 	// Unix socket: clean any stale path then bind. A bind failure here is
 	// fatal too; we do not want to silently fall back to "HTTP only".
 	if rmErr := os.RemoveAll(s.cfg.SocketPath); rmErr != nil {
@@ -301,6 +296,14 @@ func (s *InitOnlyServer) Start(_ context.Context) error {
 		_ = httpListener.Close()
 		_ = initLimiter.Close()
 		return &ErrInitOnlyListenerFailed{Address: s.cfg.SocketPath, Cause: err}
+	}
+
+	// Both listeners are bound. A failed start keeps neither, so
+	// HTTPListenAddr gives no address that nothing serves.
+	s.httpListener = httpListener
+	s.httpServer = &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
 	}
 	s.unixListener = unixListener
 

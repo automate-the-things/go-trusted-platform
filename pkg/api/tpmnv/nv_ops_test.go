@@ -137,3 +137,15 @@ func TestPassword(t *testing.T) {
 	assert.Nil(t, Password(""), "an empty password sends no auth value")
 	assert.Equal(t, []byte("secret"), Password("secret"))
 }
+
+// The daemon's ReadNVRAM tests cover where a read stops. This one holds the
+// error a Go caller matches.
+func TestRead_OffsetPastEndError(t *testing.T) {
+	tpm := tpmnvtest.New()
+	for _, size := range []uint16{0, 16} {
+		tpm.Define(testIndex, size, authRW, nil)
+		got, err := Read(tpm, testIndex, 0, size, nil)
+		assert.Nil(t, got)
+		require.ErrorIs(t, err, ErrOffsetPastEnd{Offset: size, DataSize: size})
+	}
+}

@@ -24,8 +24,8 @@ import (
 // the tool as the caller wrote them, those inside a list or an object
 // included. The default decoder rounds a number to a float64, so a fraction
 // close enough to an integer becomes that integer before the tool can refuse
-// it; for these tools it would name a keyslot, a PCR or a port the caller did
-// not.
+// it; for these tools it would name a keyslot, a PCR, a port or a lease time
+// the caller did not.
 var exactNumberArgs = map[string][]string{
 	"attestation_device_verdicts_poll": {"wait_ms"},
 	"ca_issue":                         {"valid_days", "max_path_len"},
@@ -35,6 +35,8 @@ var exactNumberArgs = map[string][]string{
 	"container_list":                   {"limit"},
 	"container_stop":                   {"timeout"},
 	"dns_add_record":                   {"ttl"},
+	"gateway_ipam_pool_create":         {leaseSecondsArg},
+	"gateway_ipam_pool_update":         {leaseSecondsArg},
 	"gateway_lb_vip_add":               {"port", "backends"},
 	"gateway_lb_vip_get":               {"port"},
 	"gateway_lb_vip_remove":            {"port"},

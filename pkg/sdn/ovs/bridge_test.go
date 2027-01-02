@@ -16,6 +16,7 @@ package ovs
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"path/filepath"
 	"slices"
@@ -24,6 +25,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/openflow"
 )
 
 func setupBridgeTest(t *testing.T) (*Client, *mockOVSDBServer) {
@@ -230,6 +233,103 @@ func TestDeleteBridge_ClosesItsOpenFlowClient(t *testing.T) {
 			assert.NotSame(t, deleted, again)
 			assert.True(t, again.IsConnected())
 		})
+	}
+}
+
+// A delete does not wait for another bridge that is connecting to OpenFlow.
+func TestDeleteBridge_DoesNotWaitForAnotherBridgeToConnect(t *testing.T) {
+	for name, deleteBridge := range deleteBridgeCalls {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			server, client, ofSwitch := startClientWithSwitch(t)
+			server.AddBridge("br-del", "br-del-uuid")
+			connecting, release := ofSwitch.holdFirstReply("br-slow", openflow.OFPTHello)
+			ofSwitch.serve(t, "br-slow")
+			slow := requestOpenFlowClient(ctx, client, "br-slow")
+			<-connecting
+
+			require.NoError(t, deleteBridge(client, ctx, "br-del"))
+
+			assert.False(t, mockBridgeExists(server, "br-del-uuid"))
+			assert.Empty(t, slow, "br-slow is still connecting")
+			close(release)
+			require.NoError(t, (<-slow).err)
+		})
+	}
+}
+
+// A flow request that is connecting to a bridge while it is deleted and
+// created again reaches the new bridge, and the old connection is closed.
+func TestDeleteBridge_ConnectingRequestReachesTheReplacement(t *testing.T) {
+	for name, deleteBridge := range deleteBridgeCalls {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			server, client, ofSwitch := startClientWithSwitch(t)
+			server.AddBridge("br-del", "br-del-uuid")
+			connecting, release := ofSwitch.holdFirstReply("br-del", openflow.OFPTHello)
+			ofSwitch.serve(t, "br-del")
+			flowAdded := make(chan error, 1)
+			go func() { flowAdded <- client.AddFlow(ctx, "br-del", &FlowMod{Priority: 100, Actions: "normal"}) }()
+			<-connecting
+
+			require.NoError(t, deleteBridge(client, ctx, "br-del"))
+			assert.Empty(t, flowAdded, "the delete does not wait for the flow request")
+			server.AddBridge("br-del", "replacement-uuid")
+			close(release)
+
+			require.NoError(t, <-flowAdded)
+			assert.Equal(t, "br-del", <-ofSwitch.closed)
+			replacement := cachedOpenFlowClient(client, "br-del")
+			require.NotNil(t, replacement)
+			assert.True(t, replacement.IsConnected())
+		})
+	}
+}
+
+// Another caller creates the bridge again and adds a flow to it after the
+// delete is committed and before the delete returns. The delete leaves that
+// connection open, and the flow request on it succeeds.
+func TestDeleteBridge_KeepsTheOpenFlowClientOfAReplacement(t *testing.T) {
+	for name, deleteBridge := range deleteBridgeCalls {
+		for _, hadClient := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/had client %t", name, hadClient), func(t *testing.T) {
+				ctx := context.Background()
+				server, client, ofSwitch := startClientWithSwitch(t)
+				server.AddBridge("br-del", "br-del-uuid")
+				flowSent, release := ofSwitch.holdFirstReply("br-del", openflow.OFPTBarrierRequest)
+				ofSwitch.serve(t, "br-del")
+				var deleted *openflow.Client
+				if hadClient {
+					var err error
+					deleted, err = client.getOpenFlowClient(ctx, "br-del")
+					require.NoError(t, err)
+				}
+
+				flowAdded := make(chan error, 1)
+				server.afterDelete = func() {
+					if deleted != nil {
+						_ = deleted.Close() // the switch drops the connections of a deleted bridge
+					}
+					server.AddBridge("br-del", "replacement-uuid")
+					go func() { flowAdded <- client.AddFlow(ctx, "br-del", &FlowMod{Priority: 100, Actions: "normal"}) }()
+					select {
+					case <-flowSent:
+					case err := <-flowAdded:
+						flowAdded <- err // it failed early: the test reports it below
+					}
+				}
+
+				require.NoError(t, deleteBridge(client, ctx, "br-del"))
+				close(release)
+
+				require.NoError(t, <-flowAdded)
+				assert.True(t, mockBridgeExists(server, "replacement-uuid"))
+				replacement := cachedOpenFlowClient(client, "br-del")
+				require.NotNil(t, replacement)
+				assert.NotSame(t, deleted, replacement)
+				assert.True(t, replacement.IsConnected())
+			})
+		}
 	}
 }
 

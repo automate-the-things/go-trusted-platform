@@ -224,16 +224,43 @@ func TestGatewayIPAMREST_UpdatePool_ReplacesWindowAndDurations(t *testing.T) {
 	assert.Equal(t, "", c.body["range_end"])
 }
 
-func TestGatewayIPAMREST_UpdatePool_RefusesZeroDurations(t *testing.T) {
+// TestGatewayIPAMREST_UpdatePool_SendsZeroDurations: a zero duration reaches
+// the server as 0, which it stores, and the kept one beside it is omitted.
+func TestGatewayIPAMREST_UpdatePool_SendsZeroDurations(t *testing.T) {
+	tests := []struct {
+		name       string
+		lease      int64
+		inactivity int64
+		want       map[string]interface{}
+	}{
+		{name: "zero lease", lease: 0, inactivity: keepDuration, want: map[string]interface{}{"default_lease_duration_nanos": float64(0)}},
+		{name: "zero inactivity", lease: keepDuration, inactivity: 0, want: map[string]interface{}{"inactivity_timeout_nanos": float64(0)}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var c ipamCapture
+			a := ipamServer(t, http.StatusOK, samplePoolJSON, &c)
+
+			require.NoError(t, invokeIPAM(t, a, platformv1.GatewayService_UpdateIPAMPool_FullMethodName,
+				&platformv1.UpdateIPAMPoolRequest{
+					Id:                        "p1",
+					DefaultLeaseDurationNanos: tc.lease,
+					InactivityTimeoutNanos:    tc.inactivity,
+				}, &platformv1.UpdateIPAMPoolResponse{}))
+			assert.Equal(t, tc.want, c.body)
+		})
+	}
+}
+
+func TestGatewayIPAMREST_UpdatePool_RefusesNegativeDurations(t *testing.T) {
 	tests := []struct {
 		name       string
 		lease      int64
 		inactivity int64
 		field      string
 	}{
-		{name: "zero lease", lease: 0, inactivity: keepDuration, field: "default_lease_duration_nanos"},
 		{name: "negative lease", lease: -5, inactivity: keepDuration, field: "default_lease_duration_nanos"},
-		{name: "zero inactivity", lease: keepDuration, inactivity: 0, field: "inactivity_timeout_nanos"},
+		{name: "negative inactivity", lease: keepDuration, inactivity: -5, field: "inactivity_timeout_nanos"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -345,12 +372,12 @@ func TestUpdateDuration(t *testing.T) {
 	tests := []struct {
 		name    string
 		nanos   int64
-		want    int64
+		want    interface{}
 		wantErr bool
 	}{
-		{name: "keep", nanos: keepDuration, want: 0},
-		{name: "positive", nanos: 42, want: 42},
-		{name: "zero", nanos: 0, wantErr: true},
+		{name: "keep", nanos: keepDuration, want: nil},
+		{name: "positive", nanos: 42, want: int64(42)},
+		{name: "zero", nanos: 0, want: int64(0)},
 		{name: "negative", nanos: -2, wantErr: true},
 	}
 	for _, tc := range tests {
@@ -363,7 +390,12 @@ func TestUpdateDuration(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, tc.want, got)
+			if tc.want == nil {
+				assert.Nil(t, got)
+				return
+			}
+			require.NotNil(t, got)
+			assert.Equal(t, tc.want, *got)
 		})
 	}
 }
@@ -412,6 +444,6 @@ func TestGatewayIPAMDecoders_RefuseMalformedPayloads(t *testing.T) {
 func TestErrDurationClearNotSupported_Message(t *testing.T) {
 	err := ErrDurationClearNotSupported{Field: "inactivity_timeout_nanos"}
 	assert.Equal(t,
-		"REST cannot set inactivity_timeout_nanos to zero: the REST pool update keeps a zero duration (send -1 to keep it)",
+		"REST cannot set inactivity_timeout_nanos to a negative duration (send 0 to clear it, -1 to keep it)",
 		err.Error())
 }

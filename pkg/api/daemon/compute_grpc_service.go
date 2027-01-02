@@ -275,7 +275,7 @@ func (s *ComputeGRPCService) GetVM(ctx context.Context, req *platformv1.GetVMReq
 	instance, err := s.orchestrator.Get(ctx, vmID)
 	if err != nil {
 		s.logger.Error(err, "Failed to get VM", "vm_id", vmID)
-		return nil, status.Error(codes.NotFound, "VM not found: "+vmID)
+		return nil, vmOpsErrToStatus(err)
 	}
 
 	return &platformv1.GetVMResponse{

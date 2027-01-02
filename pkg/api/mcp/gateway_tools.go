@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
@@ -381,7 +382,7 @@ func (r *ToolRegistry) registerGatewayTools() {
 				},
 				"lease_duration_seconds": map[string]interface{}{
 					"type":        "integer",
-					"description": "Optional lease duration in seconds",
+					"description": "Optional lease duration in seconds (0 or omitted = never expire)",
 				},
 				"reserved": map[string]interface{}{
 					"type":        "array",
@@ -428,8 +429,8 @@ func (r *ToolRegistry) registerGatewayTools() {
 					"description": "Updated description",
 				},
 				"lease_duration_seconds": map[string]interface{}{
-					"type":        "integer",
-					"description": "Updated lease duration in seconds (0 = never expire), omitted keeps it",
+					"type":        []string{"integer", "null"},
+					"description": "Updated lease duration in seconds (0 = never expire), null or omitted keeps it",
 				},
 				"reserved": map[string]interface{}{
 					"type":        "array",
@@ -1191,8 +1192,8 @@ func gatewayWholeNumber(args map[string]interface{}, key string) (int64, error) 
 		}
 		return int64(v), nil
 	case json.Number:
-		n, err := strconv.ParseInt(v.String(), 10, 64)
-		if err != nil && !errors.Is(err, strconv.ErrRange) {
+		n, whole := wholeJSONNumber(v)
+		if !whole {
 			return 0, refused
 		}
 		return n, nil
@@ -1205,6 +1206,40 @@ func gatewayWholeNumber(args map[string]interface{}, key string) (int64, error) 
 	default:
 		return 0, refused
 	}
+}
+
+// maxInt64Digits is more decimal digits than any 64-bit integer has.
+const maxInt64Digits = 20
+
+// wholeJSONNumber returns the whole number n stands for, which 60, 60.0 and
+// 6e1 all do, and false when n has a fraction. It reads the digits themselves,
+// so no fraction is rounded away. A whole number outside 64 bits is returned as
+// the nearest one inside.
+func wholeJSONNumber(n json.Number) (int64, bool) {
+	mantissa, exponent, hasExponent := strings.Cut(strings.ToLower(n.String()), "e")
+	var shift int64
+	if hasExponent {
+		var err error
+		// An exponent outside 32 bits is read as the nearest one inside, far
+		// beyond what the digits of a request can make up for.
+		if shift, err = strconv.ParseInt(exponent, 10, 32); err != nil && !errors.Is(err, strconv.ErrRange) {
+			return 0, false
+		}
+	}
+	integer, fraction, _ := strings.Cut(mantissa, ".")
+	shift -= int64(len(fraction))
+
+	digits := integer + fraction
+	significant := strings.TrimRight(digits, "0")
+	shift += int64(len(digits) - len(significant))
+	switch {
+	case significant == "" || significant == "-":
+		return 0, len(digits) > len(significant)
+	case shift < 0:
+		return 0, false
+	}
+	whole, err := strconv.ParseInt(significant+strings.Repeat("0", int(min(shift, maxInt64Digits))), 10, 64)
+	return whole, err == nil || errors.Is(err, strconv.ErrRange)
 }
 
 // gatewayArgText renders an argument for an error message: a string quoted, a

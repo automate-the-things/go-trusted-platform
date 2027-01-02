@@ -3,9 +3,12 @@ package nexus
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -146,7 +149,7 @@ func TestDriver_TransportByName(t *testing.T) {
 	}
 	want := []string{
 		"show running-config interface Ethernet1/3",
-		"configure terminal", "interface Ethernet1/3", "  shutdown", "end",
+		"configure terminal ; interface Ethernet1/3 ;   shutdown ; end",
 	}
 	if !slices.Equal(sess.ran, want) {
 		t.Fatalf("the switch was sent %q, want %q", sess.ran, want)
@@ -169,8 +172,8 @@ func TestNewDriver_UnknownTransportRefused(t *testing.T) {
 }
 
 // TestDriver_UsesTheTransport runs the driver against a switch behind the SSH
-// transport: every command reaches the switch, and they are the commands the
-// driver sent when it had an SSH session of its own.
+// transport: every command reaches the switch, and the commands of one
+// configuration operation reach it as one line in one channel.
 func TestDriver_UsesTheTransport(t *testing.T) {
 	sw := transporttest.NewSSHSwitch(t, map[string]transporttest.Answer{
 		"show version | head 1": {Stdout: "Cisco Nexus Operating System (NX-OS) Software"},
@@ -209,19 +212,19 @@ func TestDriver_UsesTheTransport(t *testing.T) {
 	want := []string{
 		"show version | head 1",
 		"show vlan id 200",
-		"configure terminal", "vlan 200", "  name storage", "end",
+		"configure terminal ; vlan 200 ;   name storage ; end",
 		"show port-channel summary",
-		"configure terminal", "interface port-channel10", "  switchport", "  vpc 10",
-		"interface Ethernet1/1", "  channel-group 10 mode active", "end",
+		"configure terminal ; interface port-channel10 ;   switchport ;   vpc 10" +
+			" ; interface Ethernet1/1 ;   channel-group 10 mode active ; end",
 		"show running-config interface Ethernet1/3",
-		"configure terminal", "interface Ethernet1/3", "  switchport", "  switchport mode access",
-		"  switchport access vlan 200", "  mtu 9000", "  no shutdown", "end",
+		"configure terminal ; interface Ethernet1/3 ;   switchport ;   switchport mode access" +
+			" ;   switchport access vlan 200 ;   mtu 9000 ;   no shutdown ; end",
 		"show running-config interface Ethernet1/3",
-		"configure terminal", "interface Ethernet1/3", "  switchport", "  switchport mode trunk",
-		"  switchport trunk allowed vlan 100,200", "  switchport trunk native vlan 100",
-		"  mtu 9000", "  no shutdown", "end",
+		"configure terminal ; interface Ethernet1/3 ;   switchport ;   switchport mode trunk" +
+			" ;   switchport trunk allowed vlan 100,200 ;   switchport trunk native vlan 100" +
+			" ;   mtu 9000 ;   no shutdown ; end",
 		"show running-config interface Ethernet1/3",
-		"configure terminal", "interface Ethernet1/3", "  shutdown", "end",
+		"configure terminal ; interface Ethernet1/3 ;   shutdown ; end",
 	}
 	seen := sw.Observe()
 	if !slices.Equal(seen.Commands, want) {
@@ -434,24 +437,32 @@ func TestSessionExecutor_Execute(t *testing.T) {
 
 func TestSessionExecutor_ExecuteBatch(t *testing.T) {
 	commands := []string{"configure terminal", "vlan 200", "name storage", "end"}
+	const line = "configure terminal ; vlan 200 ; name storage ; end"
 	sess := &fakeSession{answers: map[string]transport.Result{
-		"vlan 200":     {Stdout: []byte("ok")},
-		"name storage": {Stderr: []byte("refused"), Err: errCommand},
+		line: {Stdout: []byte("ok"), Stderr: []byte("refused"), Err: errCommand},
 	}}
 	results, err := newSessionExecutor(sess).ExecuteBatch(context.Background(), commands)
 	if err != nil {
 		t.Fatalf("ExecuteBatch: %v", err)
 	}
-	// A command that fails is reported in its own result, and the batch
-	// carries on.
-	want := []Result{
-		{Command: "configure terminal"},
-		{Command: "vlan 200", Stdout: "ok"},
-		{Command: "name storage", Stderr: "refused", Err: errCommand},
-		{Command: "end"},
-	}
+	// The operation is one line, and a failure in it is reported in its one
+	// result.
+	want := []Result{{Command: line, Stdout: "ok", Stderr: "refused", Err: errCommand}}
 	if !slices.Equal(results, want) {
 		t.Errorf("results = %+v, want %+v", results, want)
+	}
+	if !slices.Equal(sess.ran, []string{line}) {
+		t.Errorf("the session was sent %q, want the one line", sess.ran)
+	}
+}
+
+// TestSessionExecutor_EmptyBatch sends nothing for an operation without a
+// command.
+func TestSessionExecutor_EmptyBatch(t *testing.T) {
+	sess := &fakeSession{}
+	results, err := newSessionExecutor(sess).ExecuteBatch(context.Background(), nil)
+	if err != nil || len(results) != 0 || len(sess.ran) != 0 {
+		t.Errorf("ExecuteBatch = (%+v, %v), sent %q, want nothing", results, err, sess.ran)
 	}
 }
 
@@ -463,8 +474,8 @@ func TestSessionExecutor_Cancelled(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("ExecuteBatch = %v, want context.Canceled", err)
 	}
-	if len(results) != 1 || results[0].Command != "configure terminal" {
-		t.Errorf("results = %+v, want only the command sent before the end", results)
+	if len(results) != 1 || results[0].Command != "configure terminal ; vlan 300 ; end" {
+		t.Errorf("results = %+v, want only the line sent before the end", results)
 	}
 }
 
@@ -477,6 +488,234 @@ func TestSessionExecutor_MissingResult(t *testing.T) {
 	}
 	if _, err := exec.ExecuteBatch(context.Background(), []string{"a", "b"}); !errors.Is(err, errNoResult) {
 		t.Errorf("ExecuteBatch = %v, want errNoResult", err)
+	}
+}
+
+const nxosInvalidOutput = "% Invalid command at '^' marker."
+
+// nxosSession is a transport's session that, like the switch, starts every
+// command line it is given in exec mode: configuration mode and the selected
+// interface or VLAN last until the end of the line. A configuration command
+// outside its mode, and one named in refuse, answers nxosInvalidOutput, and
+// the rest of the line is still run.
+type nxosSession struct {
+	refuse string
+	lines  []string
+	// config holds the commands that took effect, by what was selected.
+	config map[string][]string
+}
+
+func (s *nxosSession) Execute(_ context.Context, lines []string) ([]transport.Result, error) {
+	results := make([]transport.Result, 0, len(lines))
+	for _, line := range lines {
+		s.lines = append(s.lines, line)
+		results = append(results, transport.Result{Command: line, Stdout: []byte(s.run(line))})
+	}
+	return results, nil
+}
+
+func (s *nxosSession) Close() error { return nil }
+
+func (s *nxosSession) run(line string) string {
+	var out strings.Builder
+	configuring, selected := false, ""
+	for command := range strings.SplitSeq(line, ";") {
+		command = strings.TrimSpace(command)
+		switch {
+		case command == s.refuse:
+			out.WriteString(nxosInvalidOutput + "\n")
+		case strings.HasPrefix(command, "show "):
+		case command == "configure terminal" && !configuring:
+			configuring = true
+		case command == "end" && configuring:
+			configuring, selected = false, ""
+		case configuring && (strings.HasPrefix(command, "interface ") || strings.HasPrefix(command, "vlan ")):
+			selected = command
+			s.config[selected] = append(s.config[selected], "")
+		case selected != "":
+			s.config[selected] = append(s.config[selected], command)
+		default:
+			out.WriteString(nxosInvalidOutput + "\n")
+		}
+	}
+	return out.String()
+}
+
+// driverOnNXOS returns a driver connected to sess.
+func driverOnNXOS(t *testing.T, sess *nxosSession) *nexusDriver {
+	t.Helper()
+	sess.config = make(map[string][]string)
+	d := driverOver(testSwitchConfig(), nil)
+	d.executor = newSessionExecutor(sess)
+	d.connected.Store(true)
+	return d
+}
+
+// TestSessionExecutorKeepsConfigurationMode configures a switch that forgets
+// its mode at the end of every command line: each operation takes effect, and
+// takes one line.
+func TestSessionExecutorKeepsConfigurationMode(t *testing.T) {
+	ctx := context.Background()
+	port := fabric.PortRef{SwitchID: "nexus-01", Port: "Ethernet1/3"}
+	tests := []struct {
+		name string
+		run  func(*nexusDriver) error
+		want map[string][]string
+	}{
+		{
+			name: "EnsureVLAN",
+			run:  func(d *nexusDriver) error { return d.EnsureVLAN(ctx, 200, "storage") },
+			want: map[string][]string{"vlan 200": {"", "name storage"}},
+		},
+		{
+			name: "EnsureLAG",
+			run: func(d *nexusDriver) error {
+				return d.EnsureLAG(ctx, fabric.LAGConfig{
+					ID: "lag-1", PortChannelID: 10, LACPMode: "active", LACPRate: "fast",
+					Members: []fabric.PortRef{port},
+				})
+			},
+			want: map[string][]string{
+				"interface port-channel10": {"", "switchport"},
+				"interface Ethernet1/3":    {"", "lacp rate fast", "channel-group 10 mode active"},
+			},
+		},
+		{
+			name: "SetPortAccess",
+			run:  func(d *nexusDriver) error { return d.SetPortAccess(ctx, port, 200, 9000) },
+			want: map[string][]string{"interface Ethernet1/3": {
+				"", "switchport", "switchport mode access", "switchport access vlan 200", "mtu 9000", "no shutdown",
+			}},
+		},
+		{
+			name: "SetPortTrunk",
+			run:  func(d *nexusDriver) error { return d.SetPortTrunk(ctx, port, []uint16{200, 100}, 100, 0) },
+			want: map[string][]string{"interface Ethernet1/3": {
+				"", "switchport", "switchport mode trunk", "switchport trunk allowed vlan 100,200",
+				"switchport trunk native vlan 100", "no shutdown",
+			}},
+		},
+		{
+			name: "DisablePort",
+			run:  func(d *nexusDriver) error { return d.DisablePort(ctx, port) },
+			want: map[string][]string{"interface Ethernet1/3": {"", "shutdown"}},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			sess := &nxosSession{}
+			if err := tc.run(driverOnNXOS(t, sess)); err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			if !maps.EqualFunc(sess.config, tc.want, slices.Equal) {
+				t.Errorf("configured = %q, want %q", sess.config, tc.want)
+			}
+			// The first line asks for the present state.
+			if len(sess.lines) != 2 {
+				t.Errorf("lines = %q, want one question and one operation", sess.lines)
+			}
+		})
+	}
+}
+
+// TestDriver_ErrorInTheLineIsReported refuses one command in the middle of an
+// operation: the answer to the line is searched as a whole.
+func TestDriver_ErrorInTheLineIsReported(t *testing.T) {
+	sess := &nxosSession{refuse: "switchport access vlan 200"}
+	d := driverOnNXOS(t, sess)
+	err := d.SetPortAccess(context.Background(), fabric.PortRef{SwitchID: "nexus-01", Port: "Ethernet1/3"}, 200, 0)
+	var exec ErrCommandExec
+	if !errors.As(err, &exec) {
+		t.Fatalf("SetPortAccess = %v, want ErrCommandExec", err)
+	}
+	const line = "configure terminal ; interface Ethernet1/3 ;   switchport ;   switchport mode access" +
+		" ;   switchport access vlan 200 ;   no shutdown ; end"
+	if exec.Command != line || !strings.Contains(exec.Output, nxosInvalidOutput) {
+		t.Errorf("error = %+v, want the line and the switch's output", exec)
+	}
+	var parse ErrParseOutput
+	if !errors.As(err, &parse) {
+		t.Errorf("cause = %v, want ErrParseOutput", exec.Cause)
+	}
+}
+
+// TestDriver_FailedLineShowsTheOutput keeps what the switch printed when the
+// line itself failed, on whichever stream it came.
+func TestDriver_FailedLineShowsTheOutput(t *testing.T) {
+	const line = "configure terminal ; interface Ethernet1/3 ;   shutdown ; end"
+	for _, answer := range []transport.Result{
+		{Stdout: []byte(nxosInvalidOutput), Err: errCommand},
+		{Stderr: []byte(nxosInvalidOutput), Err: errCommand},
+	} {
+		d := driverOver(testSwitchConfig(), &fakeTransport{sess: &fakeSession{
+			answers: map[string]transport.Result{line: answer},
+		}})
+		if err := d.Connect(context.Background()); err != nil {
+			t.Fatalf("Connect: %v", err)
+		}
+		err := d.DisablePort(context.Background(), fabric.PortRef{SwitchID: "nexus-01", Port: "Ethernet1/3"})
+		var exec ErrCommandExec
+		if !errors.As(err, &exec) || !errors.Is(err, errCommand) {
+			t.Fatalf("DisablePort = %v, want ErrCommandExec with the command's error", err)
+		}
+		if exec.Command != line || exec.Output != nxosInvalidOutput {
+			t.Errorf("error = %+v, want the line and the switch's output", exec)
+		}
+	}
+}
+
+// TestDriver_RefusesTextThatEndsItsCommand gives every text of the caller that
+// gets into a command a separator or a line break: the value is refused with
+// the name of its field, and the switch is sent nothing.
+func TestDriver_RefusesTextThatEndsItsCommand(t *testing.T) {
+	ctx := context.Background()
+	lag := func(change func(*fabric.LAGConfig)) fabric.LAGConfig {
+		l := fabric.LAGConfig{
+			ID: "lag-1", PortChannelID: 10, LACPMode: "active", LACPRate: "fast",
+			Members: []fabric.PortRef{{SwitchID: "nexus-01", Port: "Ethernet1/1"}},
+		}
+		change(&l)
+		return l
+	}
+	fields := []struct {
+		name  string
+		field string
+		run   func(d *nexusDriver, text string) error
+	}{
+		{"EnsureVLAN", "vlan name", func(d *nexusDriver, text string) error { return d.EnsureVLAN(ctx, 200, text) }},
+		{"EnsureLAG member", "port", func(d *nexusDriver, text string) error {
+			return d.EnsureLAG(ctx, lag(func(l *fabric.LAGConfig) { l.Members[0].Port = text }))
+		}},
+		{"EnsureLAG mode", "lacp-mode", func(d *nexusDriver, text string) error {
+			return d.EnsureLAG(ctx, lag(func(l *fabric.LAGConfig) { l.LACPMode = text }))
+		}},
+		{"EnsureLAG rate", "lacp-rate", func(d *nexusDriver, text string) error {
+			return d.EnsureLAG(ctx, lag(func(l *fabric.LAGConfig) { l.LACPRate = text }))
+		}},
+		{"SetPortAccess", "port", func(d *nexusDriver, text string) error {
+			return d.SetPortAccess(ctx, fabric.PortRef{SwitchID: "nexus-01", Port: text}, 200, 0)
+		}},
+		{"SetPortTrunk", "port", func(d *nexusDriver, text string) error {
+			return d.SetPortTrunk(ctx, fabric.PortRef{SwitchID: "nexus-01", Port: text}, []uint16{200}, 0, 0)
+		}},
+		{"DisablePort", "port", func(d *nexusDriver, text string) error {
+			return d.DisablePort(ctx, fabric.PortRef{SwitchID: "nexus-01", Port: text})
+		}},
+	}
+	for _, f := range fields {
+		for _, text := range []string{"x;reload", "x ; reload", "x\nreload", "x\rreload", "x\x1a"} {
+			t.Run(f.name+" "+strconv.Quote(text), func(t *testing.T) {
+				sess := &nxosSession{}
+				err := f.run(driverOnNXOS(t, sess), text)
+				var invalid ErrInvalidConfig
+				if !errors.As(err, &invalid) || !strings.HasPrefix(invalid.Reason, f.field+": ") {
+					t.Errorf("error = %v, want ErrInvalidConfig for %q", err, f.field)
+				}
+				if len(sess.lines) != 0 {
+					t.Errorf("the switch was sent %q, want nothing", sess.lines)
+				}
+			})
+		}
 	}
 }
 
