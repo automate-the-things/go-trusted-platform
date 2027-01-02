@@ -204,11 +204,13 @@ Some files are selected by the **absence** of a tag (`!iam`,
 `make build-check` compiles every package with the tag set and again with no
 tags, so they are still compiled.
 
-Three targets run the unit tests of a build without one default tag.
+Two targets run the unit tests of a build without one default tag, and one runs
+those of the policy engine with no tag at all.
 `make test` runs each of them once:
 
 | Target | Tag dropped | Tests |
 |---|---|---|
+| `make test-noopa` | every tag | The policy engine and the packages that ask it, which judge as in the default build |
 | `make test-nokubernetes` | `kubernetes` | The `platformctl kube` stub |
 | `make test-nonbd` | `nbd` | The packages that split on the tag; it also compiles `platformctl`, `pxeboot`, `platformd` and `deploy-agent` without it |
 
