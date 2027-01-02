@@ -22,7 +22,9 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -208,6 +210,125 @@ func parseICMPError(from netip.Addr, msg []byte) (icmpError, error) {
 			Dst:   netip.AddrPortFrom(netip.AddrFrom4([4]byte(quoted[16:20])), binary.BigEndian.Uint16(ports[2:])),
 		},
 	}, nil
+}
+
+// conntrackEntry is one line of ovs-appctl dpctl/dump-conntrack.
+type conntrackEntry struct {
+	// Proto is the protocol's name, or its number when it has none.
+	Proto string
+
+	// Orig and Reply are the two tuples as the dump writes them, without
+	// their counters.
+	Orig, Reply string
+
+	// Zone is the conntrack zone; the dump leaves out zone 0.
+	Zone uint16
+
+	// Marks are the fields that are a part of the entry and change only
+	// when a flow sets them: mark, labels, helper and parent.
+	Marks string
+
+	// State is the TCP state, "" for another protocol.
+	State string
+}
+
+// identity is what two dumps of one entry have in common. It leaves out the
+// state, which moves with the connection's packets.
+func (e conntrackEntry) identity() string {
+	return fmt.Sprintf("%s orig=(%s) reply=(%s) zone=%d %s", e.Proto, e.Orig, e.Reply, e.Zone, e.Marks)
+}
+
+// isICMP reports whether the entry is an ICMP one, of either family.
+func (e conntrackEntry) isICMP() bool {
+	return e.Proto == "icmp" || e.Proto == "icmpv6"
+}
+
+// hasField reports whether a tuple has the given field, such as
+// "src=192.0.2.1".
+func hasField(tuple, field string) bool {
+	return slices.Contains(strings.Split(tuple, ","), field)
+}
+
+// splitFields splits a dump line at the commas outside parentheses.
+func splitFields(line string) []string {
+	var fields []string
+	depth, start := 0, 0
+	for i, c := range line {
+		switch c {
+		case '(':
+			depth++
+		case ')':
+			depth--
+		case ',':
+			if depth == 0 {
+				fields = append(fields, line[start:i])
+				start = i + 1
+			}
+		}
+	}
+	return append(fields, line[start:])
+}
+
+// parseConntrackEntry reads one line of the dump. The counters, timeouts,
+// timestamps and status bits that the dump's options add are left out: they
+// differ between two dumps of one entry. A field it does not know is an
+// error, so that no difference stays unseen.
+func parseConntrackEntry(line string) (conntrackEntry, error) {
+	fields := splitFields(strings.TrimSpace(line))
+	entry := conntrackEntry{Proto: fields[0]}
+	var marks []string
+	for _, field := range fields[1:] {
+		name, value, _ := strings.Cut(field, "=")
+		inner := strings.TrimSuffix(strings.TrimPrefix(value, "("), ")")
+		switch name {
+		case "orig", "reply":
+			kept := slices.DeleteFunc(strings.Split(inner, ","), func(f string) bool {
+				return strings.HasPrefix(f, "packets=") || strings.HasPrefix(f, "bytes=")
+			})
+			if name == "orig" {
+				entry.Orig = strings.Join(kept, ",")
+			} else {
+				entry.Reply = strings.Join(kept, ",")
+			}
+		case "zone":
+			zone, err := strconv.ParseUint(value, 10, 16)
+			if err != nil {
+				return conntrackEntry{}, fmt.Errorf("zone of conntrack entry %q: %w", line, err)
+			}
+			entry.Zone = uint16(zone)
+		case "protoinfo":
+			entry.State = strings.TrimPrefix(inner, "state=")
+		case "mark", "labels", "helper", "parent":
+			marks = append(marks, field)
+		case "timeout", "status", "start", "stop", "id":
+		default:
+			return conntrackEntry{}, fmt.Errorf("conntrack entry %q has the unknown field %q", line, field)
+		}
+	}
+	if entry.Orig == "" || entry.Reply == "" {
+		return conntrackEntry{}, fmt.Errorf("conntrack entry %q has not both tuples", line)
+	}
+	entry.Marks = strings.Join(marks, ",")
+	return entry, nil
+}
+
+// zoneEntries returns the entries of the given zones in a dump, in the
+// dump's order. The entries of other zones are not the test's.
+func zoneEntries(dump string, zones []uint16) ([]conntrackEntry, error) {
+	var entries []conntrackEntry
+	for _, line := range strings.Split(dump, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		entry, err := parseConntrackEntry(line)
+		if err != nil {
+			return nil, err
+		}
+		if slices.Contains(zones, entry.Zone) {
+			entries = append(entries, entry)
+		}
+	}
+	return entries, nil
 }
 
 // icmpSocket sends and receives raw ICMP messages in one namespace.
