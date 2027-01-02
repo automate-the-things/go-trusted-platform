@@ -19,7 +19,6 @@ import (
 	"strings"
 
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
-	"github.com/jeremyhahn/go-trusted-platform/internal/platformpolicy"
 )
 
 // KeyConfig is a YAML/JSON-serializable configuration for cryptographic keys.
@@ -77,8 +76,12 @@ func (kc *KeyConfig) ToKeyAttributes() (*xkmssdk.KeyAttributes, error) {
 	attrs := &xkmssdk.KeyAttributes{
 		CN:         kc.CN,
 		Debug:      kc.Debug,
-		TPMPolicy:  platformpolicy.Name(kc.PlatformPolicy),
 		Exportable: kc.Exportable,
+	}
+	// The mapping of internal/platformpolicy, written out: gatewayd reaches
+	// this package, and its import closure does not hold that one.
+	if kc.PlatformPolicy {
+		attrs.TPMPolicy = xkmssdk.TPMPolicyPlatform
 	}
 
 	// Parse hash algorithm
@@ -169,7 +172,7 @@ func NewKeyConfigFromAttributes(attrs *xkmssdk.KeyAttributes) *KeyConfig {
 		Debug:          attrs.Debug,
 		Hash:           attrs.Hash.String(),
 		KeyAlgorithm:   attrs.KeyAlgorithm.String(),
-		PlatformPolicy: platformpolicy.Enabled(attrs),
+		PlatformPolicy: attrs.TPMPolicy == xkmssdk.TPMPolicyPlatform,
 		StoreType:      attrs.StoreType.String(),
 		Exportable:     attrs.Exportable,
 	}
