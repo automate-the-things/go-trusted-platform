@@ -16,6 +16,8 @@ package device
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -244,6 +246,21 @@ func (s *tenantTemplateService) lookup(ctx context.Context, caller string, id ui
 	return nil, &device.WrappedError{Msg: msg, Err: quicbaas.ErrNotFound{EntityType: entityDeviceTemplate, ID: id}}
 }
 
+// templateKeyFloor is the lowest random storage key. Every ID the platform
+// mints is below it.
+const templateKeyFloor = uint64(1) << 63
+
+// newTemplateKey returns a random storage key for a template whose picked ID
+// is another tenant's. It takes nothing from device.NewID: a gap in the IDs
+// that function hands out would tell a caller that its pick was in use.
+func newTemplateKey() (uint64, error) {
+	var random [8]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return 0, &device.WrappedError{Msg: "failed to generate a template storage key", Err: err}
+	}
+	return templateKeyFloor | binary.BigEndian.Uint64(random[:]), nil
+}
+
 // place gives a new template its storage key: its ID when nothing is stored
 // there, else a random one, with the ID kept as its AliasID.
 func (s *tenantTemplateService) place(ctx context.Context, template *entities.DeviceTemplate) error {
@@ -256,7 +273,10 @@ func (s *tenantTemplateService) place(ctx context.Context, template *entities.De
 		if found == quicbaas.TenantLookupMissing {
 			return nil
 		}
-		template.ID, template.AliasID = device.NewID(), id
+		if template.ID, err = newTemplateKey(); err != nil {
+			return err
+		}
+		template.AliasID = id
 	}
 	return ErrTemplateIDTaken{ID: id}
 }
