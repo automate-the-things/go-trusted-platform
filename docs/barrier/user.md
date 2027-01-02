@@ -82,12 +82,13 @@ The request stays open while the node is built, and is then answered with the
 admin bundle. That also holds when the same start provisions the TPM: you are
 asked once.
 
-For an M-of-N ceremony on a separate quicbaasd, set `barrier.seal_strategy:
-shamir` with `shamir_threshold` and `shamir_shares`. Then add
-`"threshold": 3, "shares": 5` to the request, and the five Security Officers who will hold the shares, each with a CSR for their own key:
+For an M-of-N ceremony add `"threshold": 3, "shares": 5` and the five Security
+Officers who will hold the shares, each with a CSR for their own key:
 `"officers": [{"username":"alice","csr_pem":"-----BEGIN CERTIFICATE REQUEST-----..."}, ...]`.
 `platformctl init --officer alice=alice.csr ...` builds this for you. The full
-request is in [api.md §2](api.md#2-the-barrier-gate).
+request is in [api.md §2](api.md#2-the-barrier-gate). On the built-in node the
+officers' shares do not unseal the node: it opens only with the whole user PIN.
+On a separate quicbaasd with `barrier.seal_strategy: shamir`, they do.
 
 **Keep the user PIN.** It is the secret the node is sealed with, and you need it
 at every later start. Without it the store cannot be opened. With `shamir`, only

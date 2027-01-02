@@ -1,6 +1,6 @@
 # Barrier CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl barrier` (`pkg/cli/commands/barrier/`) · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: `platformctl barrier` (`pkg/cli/commands/barrier/`) · Last verified: 2027-01-02
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) ·
 > cli (this file) · [api.md](api.md) · [user.md](user.md).
@@ -68,6 +68,13 @@ Proceed? [y/N]:` and proceeds only on `y` or `yes`.
 **Every verb goes to quicbaasd, not to platformd.** The command opens the CLI's
 platform SDK client, takes its quicbaas client (`Client.QuicBaaS()`) and calls
 `Security().Barrier()` on it. platformd's `BarrierService` is not involved.
+
+**The verbs therefore do not reach the node built into platformd**
+(`quicbaas.transport: embedded`). That node is sealed at its first start with the
+strategy `barrier.seal_strategy` in the daemon's configuration resolves to, and
+it is opened through the gate ([user.md](user.md#first-start-on-a-new-node)).
+`--barrier-strategy` has no value `auto`, `tpm2` or `pkcs11`, and `shamir` is
+available on a separate quicbaasd only.
 
 **The root `--transport` flag does not select this connection.** It selects the
 platformd connection. The quicbaasd connection is resolved separately:
@@ -216,7 +223,9 @@ point without an SDK client refuses to start (`ErrServeStartup{Phase: "SDK
 backends"}`), so `ceremony: backend not configured` is never the answer of a
 running platformd. An embedded host, which platformctl starts in its own
 process for the `embedded` transport, wires the same
-backend and likewise refuses to start without an SDK client.
+backend and likewise refuses to start without an SDK client. It has no gate that
+asks for a secret, so it refuses to start a node that is sealed with a passphrase
+(`ErrSealSecretRequired`).
 
 The subcommands honor the [global flags](../daemon/cli.md) `--config`,
 `--context`, `--transport`, `--server`, `--output`. Every flag of a subcommand

@@ -1,6 +1,6 @@
 # Barrier Engineering
 
-> **Status: NORMATIVE** · Scope: `pkg/barrier/`, `pkg/app/barrier.go`, `pkg/daemon/commands/serve_barrier_gate.go`, `pkg/api/daemon/initonly.go`, `pkg/api/rest/init_handlers.go`, `pkg/api/daemon/barrier_grpc_service.go`, `pkg/cli/commands/barrier/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/barrier/`, `pkg/app/barrier.go`, `pkg/app/node_seal.go`, `pkg/storage/quicbaas/seal.go`, `pkg/daemon/commands/serve_node_gate.go`, `pkg/daemon/commands/serve_barrier_gate.go`, `pkg/api/daemon/initonly.go`, `pkg/api/rest/init_handlers.go`, `pkg/api/daemon/barrier_grpc_service.go`, `pkg/cli/commands/barrier/` · Last verified: 2027-01-02
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · engineering (this file) ·
 > [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
@@ -13,7 +13,10 @@
 | `pkg/barrier/config.go` | `Config`, the seal-strategy constants, the ceremony types |
 | `pkg/barrier/errors.go` | Sentinels, `ManagerError`, `ConfigError` |
 | `pkg/app/barrier.go` | `App.Barrier()`, `initBarrier` |
-| `pkg/daemon/commands/serve_barrier_gate.go` | The gate: `invokeBarrierGate`, `runInitOnlyMode`, `serveUntilUnsealed`, `waitForUnseal`, the gate's state, init and unseal services |
+| `pkg/storage/quicbaas/seal.go` | `Config.ResolveSeal`, the recorded strategy, `CompleteSealRecord`, the seal errors |
+| `pkg/app/node_seal.go` | `NodeGate`, the TPM check, the start of the built-in node with the operator's secret |
+| `pkg/daemon/commands/serve_node_gate.go` | `nodeGate`: the gate before the built-in node is built |
+| `pkg/daemon/commands/serve_barrier_gate.go` | The daemon gate and `nodeGateOnce`: `invokeBarrierGate`, `runInitOnlyMode`, `serveUntilUnsealed`, `waitForUnseal`, the gate's state, init and unseal services |
 | `pkg/api/daemon/initonly.go` | `InitOnlyServer`: the pre-unseal listeners |
 | `pkg/api/rest/init_handlers.go` | `InitHandlers`: `/healthz`, `/init`, `/unseal`, and their request and response types |
 | `pkg/api/daemon/barrier_grpc_service.go` | `BarrierGRPCService`, which implements `platform.v1.BarrierService` |
@@ -123,19 +126,19 @@ The daemon configuration key is `barrier` (`App.BarrierConfig`, `pkg/app/app.go`
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `barrier.seal_strategy` | string | `software` | One of `none`, `passphrase`, `software`, `shamir`, `tpm2`, `pkcs11`; empty is accepted |
-| `barrier.shamir_threshold` | int | `0` | M of M-of-N; with `shamir`, `0` leaves the embedded store's default of 2 |
-| `barrier.shamir_shares` | int | `0` | N of M-of-N; with `shamir`, `0` leaves the embedded store's default of 3 |
+| `barrier.seal_strategy` | string | `auto` | One of `auto`, `none`, `passphrase`, `software`, `shamir`, `tpm2`, `pkcs11`; empty means `auto` |
+| `barrier.shamir_threshold` | int | `0` | M of M-of-N, for a separate quicbaasd; a value above 0 is refused on the built-in node |
+| `barrier.shamir_shares` | int | `0` | N of M-of-N, for a separate quicbaasd; a value above 0 is refused on the built-in node |
 
-The strategy constants in `pkg/barrier/config.go` are `SealStrategyNone`,
+The strategy constants in `pkg/barrier/config.go` are `SealStrategyAuto`, `SealStrategyNone`,
 `SealStrategyPassphrase`, `SealStrategySoftware` (alias of passphrase),
 `SealStrategyShamir`, `SealStrategyTPM2` and `SealStrategyPKCS11`, with
-`DefaultSealStrategy = SealStrategySoftware`.
+`DefaultSealStrategy = SealStrategyAuto`.
 
 `Config.Validate` (called by `NewManager`) returns `*ConfigError{Field, Message}`
 when:
 
-- the strategy is not in the set (the message lists all six);
+- the strategy is not in the set (the message lists all seven);
 - either Shamir value is negative;
 - only one of threshold and shares is set; or
 - a set threshold breaks the Shamir split rule.
@@ -149,13 +152,48 @@ It is the only copy of the rule. `Config.Validate`, `Manager.InitializeShamir`,
 single-key mode.
 
 `IsShamir()` is true when both Shamir values are positive. `RequiresCeremony()`
-is true for `shamir`. It is also true for `passphrase`, `software` and the empty
-strategy when the threshold is at least `MinShamirThreshold`. These are the
-strategies that resolve to a passphrase seal.
+is true for `shamir`. It is also true for `passphrase`, `software`, `auto` and the
+empty strategy when the threshold is at least `MinShamirThreshold`. These are the
+strategies that can resolve to a passphrase seal.
+
+### The seal of the built-in node
+
+`App.startDAOFactory` settles the seal before it builds the node
+(`prepareNodeSeal`), for `quicbaas.transport: embedded` only. It copies the
+`barrier` and TPM settings into the store's configuration and calls
+`Config.ResolveSeal`, whose refusals all end the start:
+
+| Case | Result |
+|---|---|
+| `shamir`, or a Shamir value above 0 | `ErrSealStrategyUnavailable{Strategy, Threshold, Shares}` |
+| A store without a record | `ErrStoreNotSealed{DataDir}`: an earlier release made it |
+| A record that cannot be read or written | `ErrSealRecord` |
+| A record, and `auto` or the recorded strategy configured | The recorded strategy |
+| A record, and another strategy configured | `ErrSealStrategyChanged{Recorded, Configured}` |
+| No record, `auto` | `tpm2` if `checkSealTPM` passes, else `passphrase` with the reason logged |
+| No record, `tpm2`, and `checkSealTPM` fails | `ErrSealTPMUnusable{Cause}` |
+| No record, any other strategy | That strategy |
+
+The record is written before the node is built, and marked complete
+(`CompleteSealRecord`) when the node is set up: on opening for a node that opens
+by itself, after the `/init` ceremony for a passphrase. While the record is
+incomplete and no store exists yet, another strategy may still be configured.
+
+`checkSealTPM` returns `ErrSealTPMUnsuitable{Reason, Cause}` when
+`tpm.platform-pcr` is 0, no TPM is found, the TPM is the simulator, it does not
+open with its keys, its platform register holds no measurement (an empty
+`tpm.golden-pcrs`), or a random value does not seal and unseal under the
+platform policy. It never provisions or clears the TPM. The node's own TPM key
+files are in `<quicbaas.data-dir>/tpm2-keys`.
+
+`pkcs11` reaches the node by name only. The recovery key that go-quicbaas makes
+on request has no surface here. `none` starts an unsealed node with a warning,
+and the node refuses to store secrets.
 
 ### Start-up
 
-`App` builds the manager only when `barrier:` is present. `initBarrier`:
+`App` builds the manager when `barrier:` is present or the node is built in; a
+built-in node without the section gets the defaults. `initBarrier`:
 
 1. returns `ErrBarrierRequiresQuicBaaS` when the daemon has no quicbaas SDK
    client;
@@ -165,16 +203,66 @@ strategies that resolve to a passphrase seal.
    with the state unknown; the gate keeps reading it;
 4. logs whether the barrier is sealed or unsealed.
 
-There is no automatic unseal. A sealed barrier stays sealed until an operator
-unseals it.
+A built-in node is open by then: its hardware seal or the operator's secret
+opened it as it was built. A separate quicbaasd that is sealed stays sealed
+until an operator unseals it.
+
+The start order of `platformd serve` is: configuration, the strategy, the node
+gate if a passphrase is needed, the node, then the TPM, CA and keystores, the
+barrier manager, the ceremony of a waiting `/init`, the daemon gate, and the
+daemon's transports.
 
 ## 4. The barrier gate
+
+### The node gate
+
+`nodeGate` implements `app.NodeGate` and runs before a built-in node that is
+sealed with a passphrase is built:
+
+```go
+type NodeGate interface {
+	Secret(setUp bool) (*secure.Secret, error)
+	Started(err error)
+}
+```
+
+- `Secret` binds the listeners and waits for the operator. `setUp` is the
+  record's completeness: false serves `/init` in state `uninitialized`, true
+  serves `/unseal` in state `sealed`. The wait is outside the node's startup
+  timeout and ends with the daemon's context.
+- The app builds the node with the secret, destroys it, and reports the outcome
+  to `Started`. An error that `quicbaas.IsSealRefused` names answers the request
+  with 403 and `Secret` is called again. Any other error answers 500 and ends
+  the start.
+- `/unseal` is answered when the node is open. `/init` stays open until the app is
+  complete; `finishNodeGate` then runs the gate's init service (below) on the open
+  node, answers with the bundle and completes the record. If an earlier start
+  ran the ceremony but ended before recording it, no bundle is issued again
+  (409) and the record is completed.
+- A repeated `/init` or `/unseal` is compared with the secret that opened the node by
+  an HMAC under a key that is random for each process.
+- `/init` runs `planBarrierInit` first, so a request the ceremony would refuse
+  does not seal the node.
+
+`runServe` initializes the app a second time when it provisions the TPM, which
+can build the node again. `nodeGateOnce` wraps the gate for both: it keeps a
+copy of the secret in protected memory once that secret opened the node, answers
+the second build with it, and destroys it when the app is complete. If the node
+refuses the kept secret, the operator is asked.
+
+An app without a `NodeGate` and without a secret does not start a node sealed with
+a passphrase: `ErrSealSecretRequired`. `daemon.StartEmbeddedHost`, which
+`platformctl` uses for its embedded transport, is such an app. No command of
+`platformd` calls it.
+
+### The daemon gate
 
 `invokeBarrierGate(ctx, app, logger)` is called from both daemon entry points in
 `pkg/daemon/commands/serve.go` before `daemon.New`. It runs `initOnlyGate`, a
 package variable that points at `runInitOnlyMode` and that tests replace.
 
-`runInitOnlyMode`:
+`runInitOnlyMode` first ends the node gate (`finishNodeGate`) and returns for a
+built-in node with the strategy `none`. Then it:
 
 1. Returns `ErrBarrierGateRequiresApp` for a nil app.
 2. Builds the state provider, which reports `uninitialized`, `sealed`,
@@ -306,6 +394,10 @@ A non-empty `secret` goes to `Manager.Unseal`, and a non-empty `share` to
 `Manager.UnsealWithShare`. If both are present, `secret` wins. If neither is,
 the gate returns `ErrMissingRequiredField{Field: "secret or share"}`, a `400`.
 
+This is the daemon gate, for a separate quicbaasd. The node gate takes `secret`
+only: a body without it, a share included, is
+`ErrMissingRequiredField{Field: "secret"}`.
+
 ## 5. `BarrierGRPCService`
 
 | RPC | Behaviour |
@@ -341,7 +433,8 @@ failure in `ManagerError`, so a chain carries at most one sentinel and the
 table order cannot change the answer. Over the embedded transport the upstream
 seal errors (a wrong secret, for example) carry no code the platform can read —
 the quicbaas SDK does not re-export the qrdb seal sentinels — and come out as
-`Internal`.
+`Internal`. The node gate does not depend on this: it classifies the failed
+start with `quicbaas.IsSealRefused` and answers `PermissionDenied`.
 
 ## 6. Errors
 
@@ -369,6 +462,12 @@ The gate's REST handlers use `ErrInitNotPermitted{Current}`,
 `ErrBarrierShamirUnenforceable` and `ErrBarrierStatusUnavailable`. Request
 validation reuses the REST package's `ErrMissingRequiredField`.
 
+The node gate refuses with `*ErrNodeGate{Reason}`, whose code the handlers map: 403
+for a secret that does not open the node, 409 for a second `/init` while one
+runs or after the ceremony ran, 503 while the daemon ends or starts over, 500
+when the node did not start. The seal errors of a built-in node are in
+[§3](#the-seal-of-the-built-in-node).
+
 The CLI's typed errors are listed in [cli.md §4](cli.md#4-validation).
 
 ## 7. Invariants
@@ -381,6 +480,12 @@ The CLI's typed errors are listed in [cli.md §4](cli.md#4-validation).
 3. **Share material is not returned by init, rekey or recovery generation** on
    any platform surface.
 4. **No barrier crypto in this repository.** Every operation is an SDK call.
+5. **A built-in node is never built before its seal is settled and recorded**, and
+   one sealed with a passphrase not before the operator's secret is there.
+6. **A recorded strategy never changes.** A node sealed to the TPM does not fall
+   back to a passphrase.
+7. **The operator's secret is not kept.** It is destroyed once the node has
+   opened, and by the end of `App.Init` if the start provisions the TPM.
 
 ## 8. Concurrency
 
@@ -404,9 +509,9 @@ generation: a waiter blocks until the next signal (the gate's one-second
 
 | Kind | Where |
 |---|---|
-| Unit | `pkg/barrier/{manager,config,errors,error_codes}_test.go`, `pkg/app/barrier_cov2_test.go`, `pkg/daemon/commands/serve_barrier_gate{,_unseal}_test.go`, `pkg/api/rest/init_handlers_test.go`, `pkg/app/backends/ceremony_test.go`, `pkg/api/daemon/initonly_test.go`, `pkg/api/daemon/barrier_grpc_service_test.go`, `pkg/cli/commands/barrier/barrier_test.go`, `pkg/tenant/barrier_test.go` |
+| Unit | `pkg/barrier/{manager,config,errors,error_codes}_test.go`, `pkg/app/barrier_cov2_test.go`, `pkg/app/node_seal_test.go`, `pkg/storage/quicbaas/seal_test.go`, `pkg/daemon/commands/serve_node_gate_test.go`, `pkg/daemon/commands/serve_barrier_gate{,_unseal}_test.go`, `pkg/api/rest/init_handlers_test.go`, `pkg/app/backends/ceremony_test.go`, `pkg/api/daemon/initonly_test.go`, `pkg/api/daemon/barrier_grpc_service_test.go`, `pkg/cli/commands/barrier/barrier_test.go`, `pkg/tenant/barrier_test.go` |
 | Route golden | `pkg/api/daemon/initonly_routes_test.go` — `TestInitOnlyServer_EveryRouteStillExists` (public surface guard `rest-init-route-golden`): the pre-unseal routes must match `pkg/api/daemon/testdata/initonly_routes.golden`, each listed method and path must answer 200 from its own handler on both listeners, and an unlisted method must answer 405 |
-| Integration | `test/integration/barrier_gate/` — `TestM6_WarmBoot_UnsealThenTransitions`: a real daemon and TPM restart sealed, the gate reports `sealed`, and `POST /unseal` releases it. The gate's serve-until-unsealed contract itself is unit-tested by `pkg/daemon/commands/serve_barrier_gate_unseal_test.go` |
+| Integration | `test/integration/barrier_gate/` — `TestM6_WarmBoot_UnsealThenTransitions`: a real daemon and TPM restart sealed, the gate reports `sealed`, and `POST /unseal` releases it. `TestNodeSeal_TPMAsksNobody`: a node sealed to its TPM starts without the gate. `TestNodeSeal_KeylessTPMWaitsForTheOperator`: with a TPM that is not provisioned, `auto` waits for the operator. The gate's serve-until-unsealed contract itself is unit-tested by `pkg/daemon/commands/serve_barrier_gate_unseal_test.go` |
 
 Run one package with `make test-pkg PKG=./pkg/barrier/`.
 

@@ -1,6 +1,6 @@
 # Barrier API
 
-> **Status: NORMATIVE** · Scope: the barrier gate routes, `platform.v1.BarrierService`, and the per-tenant barrier rows · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: the barrier gate routes, `platform.v1.BarrierService`, and the per-tenant barrier rows · Last verified: 2027-01-02
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) ·
 > [cli.md](cli.md) · api (this file) · [user.md](user.md).
@@ -28,7 +28,9 @@ time**:
 
 ## 2. The barrier gate
 
-Handlers: `pkg/api/rest/init_handlers.go`. Services: `pkg/daemon/commands/serve_barrier_gate.go`.
+Handlers: `pkg/api/rest/init_handlers.go`. Services: `pkg/daemon/commands/serve_node_gate.go` for a built-in node that is sealed
+with a passphrase, before the node is built; `pkg/daemon/commands/serve_barrier_gate.go` for a
+separate quicbaasd. A built-in node that opens by itself serves no gate.
 Request bodies are JSON, capped at 64 KiB. Every error body is `{"error": "<message>"}`.
 **No route authenticates**; see [architecture.md](architecture.md#trust-assumptions).
 
@@ -43,8 +45,12 @@ Request bodies are JSON, capped at 64 KiB. Every error body is `{"error": "<mess
 `state` is one of `uninitialized`, `sealed`, `unsealing` or `unsealed`. The
 platform's state provider derives it from the manager's cached flags. It reports
 `unsealing` once a Shamir share has been accepted and the barrier is still
-sealed. With no `barrier:` configuration it reports
+sealed. With a separate quicbaasd and no `barrier:` configuration it reports
 `uninitialized`, but the gate has already released.
+
+Before a built-in node is built there is no manager. The state is then
+`uninitialized` until a start has finished setting the node up, and `sealed`
+after that.
 
 While the barrier state cannot be read, there is no `state`: all three routes
 answer 503 with `{"error": "barrier state cannot be read"}`
@@ -75,14 +81,17 @@ Accepted only in `uninitialized`, or as an identical retry (below).
 | `credential_seal_strategy` | string | Passed to the ceremony |
 
 The barrier's seal strategy comes from `barrier.seal_strategy` in the
-configuration (default `software`), not from the request. A body with any
-other field, `barrier_strategy` included, is refused with 400. The strategy
-selects the barrier operation:
+configuration (default `auto`), not from the request. A body with any
+other field, `barrier_strategy` included, is refused with 400. On the built-in
+node, `/init` is served only when the strategy is or resolves to `passphrase`:
+the node is built and sealed with `user_pin`, the ceremony runs on it, and no
+further barrier operation is needed. On a separate quicbaasd the strategy selects
+the barrier operation:
 
 | `barrier.seal_strategy` | Barrier operation |
 |---|---|
 | `shamir` | `Manager.RegisterOfficer` for each `officers` entry not yet enrolled (`Security().Barrier()` `OfficerRegister`, after `OfficerList`), then `Manager.InitializeShamir(user_pin, threshold, shares)`. The shares go to those Security Officers, who claim them ([`docs/cli/cli.md`](cli.md#platformctl-ceremony)); none is returned |
-| `software`, `passphrase`, `tpm2`, `pkcs11` | `Manager.Initialize(user_pin)`; the node seals the key with its registered strategy |
+| `auto`, `software`, `passphrase`, `tpm2`, `pkcs11` | `Manager.Initialize(user_pin)`; the node seals the key with its registered strategy |
 | `none`, anything else | refused with 500 (`ErrBarrierStrategyUnsupported`): the SDK's system-barrier initialize cannot select an unencrypted barrier |
 
 These are refused **before the ceremony runs**, so no admin bundle is minted:
@@ -112,16 +121,15 @@ These are refused **before the ceremony runs**, so no admin bundle is minted:
 | Sealed by any other strategy, or the daemon has no barrier manager | 409 (`ErrInitBarrierConflict` wrapping `ErrBarrierShamirUnenforceable`); nothing is initialized |
 | The state is known, but this status read fails | 500 (`ErrBarrierStatusUnavailable`); the quorum is never assumed |
 
-The daemon passes `barrier.seal_strategy: shamir`, with
-`barrier.shamir_threshold` / `barrier.shamir_shares` when set (2-of-3
-otherwise), to the embedded SDK as `seal.strategy: shamir`. The strategy is
-fixed when the barrier is initialized: set `barrier.seal_strategy` before
-`/init`. Switching it on a node whose barrier is already initialized is not
-supported.
+The built-in node does not offer `shamir`: the daemon refuses to start with it,
+and with any `barrier.shamir_threshold` or `barrier.shamir_shares` above 0. The
+strategy of the built-in node is recorded at the first start, and a start with
+another one is refused ([architecture.md](architecture.md#seal-strategies)).
 
 The gate then runs the upstream ceremony initialize. If that fails, the gate
 returns 500 and the platform stays `uninitialized`, so the request can simply be
-repeated. If it succeeds, the gate keeps the response (below) and initializes
+repeated. On the built-in node the repeated request must carry the same
+`user_pin`, which by then seals the node; another one answers 403. If it succeeds, the gate keeps the response (below) and initializes
 the barrier with `user_pin` as the secret. If that fails, the gate returns 500
 (`ErrBarrierInitFailed`), including when enrolling an officer with the barrier
 fails; an identical retry enrolls only the officers still missing. Last, it
@@ -170,7 +178,7 @@ socket gets the same answer whether its PINs are right or wrong, so the gate
 confirms the PINs to nobody but the operator who already holds them.
 
 The replay window closes when the barrier unseals and the gate shuts down. With
-the software strategy that happens as part of the same `/init` call, so the
+a single secret that happens as part of the same `/init` call, so the
 response is the only copy — which is why `platformctl init` creates its
 `--admin-bundle` file *before* it sends `/init`, and sends nothing when the
 file cannot be created.
@@ -188,8 +196,8 @@ Accepted only in `sealed` or `unsealing`.
 
 | Request field | Meaning |
 |---|---|
-| `secret` | Single-secret unseal. Takes priority when both fields are set. |
-| `share` | One Shamir share toward the threshold |
+| `secret` | Single-secret unseal. Takes priority when both fields are set. On the built-in node it is the `user_pin` of the first start |
+| `share` | One Shamir share toward the threshold. Separate quicbaasd only: the built-in node needs `secret` |
 
 | Response field | Meaning |
 |---|---|
@@ -197,17 +205,22 @@ Accepted only in `sealed` or `unsealing`.
 | `sealed` | Whether the barrier is still sealed |
 | `shares_provided`, `required` | Share progress (share path only) |
 
+A wrong `secret` for the built-in node answers 403 and the gate keeps waiting. A
+separate quicbaasd gives the wrong secret no code the platform can read, so it
+answers 500.
+
 ### Status codes
 
 | Code | `/init` | `/unseal` |
 |---|---|---|
 | 200 | Ceremony initialized | Secret or share accepted |
-| 400 | Body not valid JSON, over 64 KiB, or with an unknown field; an empty `user_pin` (`ErrInitInvalidRequest`, unwrapping to `ErrMissingRequiredField`); a `shamir` quorum outside `2 <= threshold <= shares`, or an officer set that fails its check (`ErrInitInvalidRequest`) | Body not valid JSON, over 64 KiB, or with an unknown field; neither `secret` nor `share` (`ErrMissingRequiredField`) |
+| 400 | Body not valid JSON, over 64 KiB, or with an unknown field; an empty `user_pin` (`ErrInitInvalidRequest`, unwrapping to `ErrMissingRequiredField`); a `shamir` quorum outside `2 <= threshold <= shares`, or an officer set that fails its check (`ErrInitInvalidRequest`) | Body not valid JSON, over 64 KiB, or with an unknown field; neither `secret` nor `share`, or on the built-in node no `secret` (`ErrMissingRequiredField`) |
+| 403 | Built-in node: `user_pin` is not the secret that already seals the node (`ErrNodeGate`) | Built-in node: wrong secret (`ErrNodeGate`) |
 | 405 | Not `POST` | Not `POST` |
-| 409 | State not `uninitialized` and not an identical retry (`ErrInitNotPermitted`); a different init already issued (`ErrInitAlreadyIssued`); `shamir` on a barrier that cannot enforce the quorum (`ErrInitBarrierConflict`) | State not `sealed`/`unsealing` (`ErrUnsealNotPermitted`) |
+| 409 | State not `uninitialized` and not an identical retry (`ErrInitNotPermitted`); a different init already issued (`ErrInitAlreadyIssued`); `shamir` on a barrier that cannot enforce the quorum (`ErrInitBarrierConflict`); built-in node: another `/init` is running, or an earlier start issued the bundle (`ErrNodeGate`) | State not `sealed`/`unsealing` (`ErrUnsealNotPermitted`) |
 | 429 | Attempt budget spent (`ErrInitRateLimited`) | — |
-| 500 | An unclassified ceremony or barrier failure, including admin-bundle minting; an unsupported `barrier.seal_strategy` (`ErrBarrierStrategyUnsupported`); unreadable barrier status (`ErrBarrierStatusUnavailable`) | An unclassified service error |
-| 503 | No quicbaas SDK client (`ErrBarrierInitServiceUnavailable`); the barrier state cannot be read (`ErrPlatformStateUnavailable`) | No barrier manager (`ErrBarrierUnsealServiceUnavailable`); the barrier state cannot be read (`ErrPlatformStateUnavailable`) |
+| 500 | An unclassified ceremony or barrier failure, including admin-bundle minting; an unsupported `barrier.seal_strategy` (`ErrBarrierStrategyUnsupported`); unreadable barrier status (`ErrBarrierStatusUnavailable`); the built-in node did not start (`ErrNodeGate`) | An unclassified service error; the built-in node did not start (`ErrNodeGate`) |
+| 503 | No quicbaas SDK client (`ErrBarrierInitServiceUnavailable`); the barrier state cannot be read (`ErrPlatformStateUnavailable`); the daemon ends, or started over and the same request is to be sent again (`ErrNodeGate`) | No barrier manager (`ErrBarrierUnsealServiceUnavailable`); the barrier state cannot be read (`ErrPlatformStateUnavailable`); the daemon ends (`ErrNodeGate`) |
 
 Any other service error takes its code from `barrier.Code`, which the gRPC
 service uses too ([gRPC codes](#grpc-codes)). `ErrBarrierInitFailed` unwraps
@@ -303,7 +316,8 @@ wrapped error keeps its code.
 
 Over the embedded transport the upstream barrier errors (a wrong secret, for
 example) carry no code the platform can read: the quicbaas SDK does not
-re-export the qrdb seal sentinels. They are reported as `Internal`.
+re-export the qrdb seal sentinels. They are reported as `Internal`. The gate of a
+built-in node does classify a wrong secret ([§2](#post-unseal)).
 
 ## 4. Per-tenant barrier
 
