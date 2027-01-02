@@ -47,30 +47,31 @@ func boundConnOf(ctx context.Context) *boundConn {
 // registerProducer registers producer with owner on the connection ctx came
 // on, and tells the owner that the producer is lost when that connection ends.
 // A producer that has registered on a newer connection by then is not lost.
-func (s *Server) registerProducer(ctx context.Context, owner RouteOwner, producer rib.Producer) error {
+func (s *Server) registerProducer(ctx context.Context, owner RouteOwner, producer rib.Producer) (rib.Session, error) {
 	conn := boundConnOf(ctx)
 	if conn == nil {
-		return status.Error(codes.PermissionDenied, "a route producer registers on a connection bound to its process")
+		return rib.Session{}, status.Error(codes.PermissionDenied, "a route producer registers on a connection bound to its process")
 	}
 	s.routes.mu.Lock()
 	defer s.routes.mu.Unlock()
 	select {
 	case <-conn.ended:
-		return status.Error(codes.Unavailable, "the connection has ended")
+		return rib.Session{}, status.Error(codes.Unavailable, "the connection has ended")
 	default:
 	}
-	if err := owner.Register(producer); err != nil {
-		return routeError(err)
+	session, err := owner.StartSession(producer)
+	if err != nil {
+		return rib.Session{}, routeError(err)
 	}
 	if s.routes.conns[producer] == conn {
-		return nil
+		return session, nil
 	}
 	if s.routes.conns == nil {
 		s.routes.conns = make(map[rib.Producer]*boundConn)
 	}
 	s.routes.conns[producer] = conn
 	go s.awaitProducerEnd(producer, conn)
-	return nil
+	return session, nil
 }
 
 // awaitProducerEnd reports producer as lost once conn has ended.

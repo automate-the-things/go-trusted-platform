@@ -51,9 +51,13 @@ var (
 
 // kernelNotice is what rib reads from one notification.
 type kernelNotice struct {
-	// linkLost: a link or an address went, with any number of routes. No
-	// other field is set.
+	// linkLost: a link or an address went, with any number of routes. Of the
+	// other fields only link and source are set.
 	linkLost bool
+	// link is the index of that link, 0 if the notification does not say.
+	link int
+	// source is the address that went.
+	source netip.Addr
 	// deleted tells a deleted route from an added or a replaced one.
 	deleted  bool
 	key      kernelKey
@@ -152,19 +156,52 @@ func noticesOf(datagram []byte) ([]kernelNotice, error) {
 
 func noticeOf(msg *syscall.NetlinkMessage) (notice kernelNotice, relevant bool, err error) {
 	switch msg.Header.Type {
-	case unix.RTM_DELLINK, unix.RTM_DELADDR:
-		return kernelNotice{linkLost: true}, true, nil
+	case unix.RTM_DELLINK:
+		notice = kernelNotice{linkLost: true}
+		if len(msg.Data) >= unix.SizeofIfInfomsg {
+			notice.link = int(nl.DeserializeIfInfomsg(msg.Data).Index)
+		}
+		return notice, true, nil
+	case unix.RTM_DELADDR:
+		return addressNoticeOf(msg), true, nil
 	case unix.RTM_NEWLINK:
 		if len(msg.Data) < unix.SizeofIfInfomsg {
 			return kernelNotice{}, false, errors.New("notification: a short link message")
 		}
-		down := nl.DeserializeIfInfomsg(msg.Data).Flags&unix.IFF_UP == 0
-		return kernelNotice{linkLost: down}, down, nil
+		info := nl.DeserializeIfInfomsg(msg.Data)
+		if info.Flags&unix.IFF_UP != 0 {
+			return kernelNotice{}, false, nil
+		}
+		return kernelNotice{linkLost: true, link: int(info.Index)}, true, nil
 	case unix.RTM_NEWROUTE, unix.RTM_DELROUTE:
 		return routeNoticeOf(msg)
 	default:
 		return kernelNotice{}, false, nil
 	}
+}
+
+// addressNoticeOf names the link and the address, or neither if the message
+// cannot be read.
+func addressNoticeOf(msg *syscall.NetlinkMessage) kernelNotice {
+	unknown := kernelNotice{linkLost: true}
+	if len(msg.Data) < unix.SizeofIfAddrmsg {
+		return unknown
+	}
+	attrs, err := syscall.ParseNetlinkRouteAttr(msg)
+	if err != nil {
+		return unknown
+	}
+	notice := kernelNotice{linkLost: true, link: int(nl.DeserializeIfAddrmsg(msg.Data).Index)}
+	for _, attr := range attrs {
+		if attr.Attr.Type == unix.IFA_LOCAL {
+			source, ok := netip.AddrFromSlice(attr.Value)
+			if !ok {
+				return unknown
+			}
+			notice.source = source
+		}
+	}
+	return notice
 }
 
 func routeNoticeOf(msg *syscall.NetlinkMessage) (notice kernelNotice, relevant bool, err error) {
@@ -229,11 +266,15 @@ func (r *RIB) watchKernel(watch kernelWatch) {
 			compare, linkLost = false, false
 		case err != nil:
 			r.logger.Warn("rib: kernel notifications lost, comparing the routes", slog.Any("error", err))
+			r.witnessGap()
 			compare, linkLost = true, true
-		case !linkLost:
-			// With linkLost set, the comparison to come covers the rest.
-			lost, link := r.suspect(notices)
-			compare, linkLost = compare || lost, link
+		default:
+			r.witness(notices)
+			if !linkLost {
+				// With linkLost set, the comparison to come covers the rest.
+				lost, link := r.suspect(notices)
+				compare, linkLost = compare || lost, link
+			}
 		}
 	}
 }
@@ -311,6 +352,7 @@ func (r *RIB) compareLocked() error {
 				slog.String("prefix", key.Prefix.String()), slog.Int("table", key.Table))
 		}
 		if len(held) != before {
+			r.changedLocked(key)
 			touched = append(touched, key)
 		}
 	}

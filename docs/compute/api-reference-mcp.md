@@ -303,6 +303,10 @@ Some container arguments are accepted and have no effect:
 - `container_remove` ignores `force`;
 - `container_list` ignores `filters`.
 
+The `timeout` of `container_stop` and the `limit` of `container_list` are still
+checked: a negative number, a fraction, text or a number above the int32 range
+is refused by an error that names the argument. 0 is the default.
+
 `container_create` returns the container fields plus `status` (`{"success", "message"}`), the same status gRPC `CreateContainerResponse` carries. With `attest_on_create` true the daemon attests the container right after creating it: an orchestrator that cannot attest refuses the create (nothing is created), and a failed attestation still answers the created container with `status.success` false and the cause in `status.message`.
 
 ## Log tools

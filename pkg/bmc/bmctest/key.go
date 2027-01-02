@@ -11,7 +11,10 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package app
+// Package bmctest holds the helpers the tests of the BMC packages and of their
+// callers share. It imports nothing of this module, because pkg/bmc may import
+// only its own packages.
+package bmctest
 
 import (
 	"crypto/ecdsa"
@@ -19,18 +22,20 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
+	"testing"
 )
 
-// genTestKeyPEM returns a fresh P-256 PKCS#8 private key in PEM, made at test
-// time so the repository carries no key material. Each call is a new key.
-func genTestKeyPEM() string {
+// GenerateTestKeyPEM returns a fresh P-256 PKCS#8 private key in PEM, made at
+// test time so the repository carries no key material. Each call is a new key.
+func GenerateTestKeyPEM(t testing.TB) string {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		panic(err)
+		t.Fatalf("bmctest: failed to generate a key: %v", err)
 	}
 	der, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
-		panic(err)
+		t.Fatalf("bmctest: failed to encode the key: %v", err)
 	}
 	return string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
 }
