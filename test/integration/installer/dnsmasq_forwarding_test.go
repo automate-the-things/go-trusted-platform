@@ -13,6 +13,9 @@ package installer
 import (
 	"bufio"
 	"context"
+	"errors"
+	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -20,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -44,6 +48,14 @@ const (
 	// suiteTimeout bounds every wait: dnsmasq start-up, each query and
 	// each stub receive.
 	suiteTimeout = 30 * time.Second
+
+	// listenHost is the listen-address of the generated configuration.
+	listenHost = "127.0.0.1"
+
+	// startAttempts bounds the starts of dnsmasq on ports that another
+	// process took first; portTakenLog is what dnsmasq logs for one.
+	startAttempts = 5
+	portTakenLog  = "Address already in use"
 )
 
 // stubAnswer is the address the stub upstream answers every A query with.
@@ -218,10 +230,61 @@ func (s *upstreamStub) nextQuery(t *testing.T, ctx context.Context) string {
 // its log is printed if the test failed.
 func startDNSMasq(t *testing.T, ctx context.Context, conf string) string {
 	t.Helper()
+	addr, err := startDNSMasqOn(t, ctx, conf, func() string { return freePort(t, ctx) })
+	require.NoError(t, err)
+	return addr
+}
+
+// startDNSMasqOn starts dnsmasq on a port of nextPort. dnsmasq opens its
+// sockets itself, so another process can take the port first: dnsmasq then
+// starts again on another port, up to startAttempts times. Every other exit
+// before it started is an error at once.
+func startDNSMasqOn(t *testing.T, ctx context.Context, conf string, nextPort func() string) (string, error) {
+	t.Helper()
 
 	confPath := filepath.Join(t.TempDir(), "dnsmasq.conf")
 	require.NoError(t, os.WriteFile(confPath, []byte(conf), 0o600))
-	port := freePort(t)
+
+	for attempt := 1; ; attempt++ {
+		port := nextPort()
+		proc := launchDNSMasq(t, confPath, conf, port)
+		select {
+		case <-proc.started:
+			return net.JoinHostPort(listenHost, port), nil
+		case <-proc.exited:
+			log := proc.log()
+			if attempt < startAttempts && strings.Contains(log, portTakenLog) {
+				continue
+			}
+			return "", fmt.Errorf("dnsmasq exited before it started (attempt %d of at most %d): %w\n%s",
+				attempt, startAttempts, proc.waitErr, log)
+		case <-ctx.Done():
+			return "", fmt.Errorf("dnsmasq did not start: %w\n%s", ctx.Err(), proc.log())
+		}
+	}
+}
+
+// dnsmasqProcess is one running dnsmasq.
+type dnsmasqProcess struct {
+	started chan struct{} // closed when dnsmasq logs that it started
+	exited  chan struct{} // closed when the process ended
+	waitErr error         // set before exited is closed
+
+	mu    sync.Mutex
+	lines []string
+}
+
+// log returns what dnsmasq logged so far.
+func (p *dnsmasqProcess) log() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return strings.Join(p.lines, "\n")
+}
+
+// launchDNSMasq starts one dnsmasq process on port and follows its log. The
+// process is stopped when the test ends.
+func launchDNSMasq(t *testing.T, confPath, conf, port string) *dnsmasqProcess {
+	t.Helper()
 
 	procCtx, stop := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(procCtx, "dnsmasq",
@@ -231,64 +294,146 @@ func startDNSMasq(t *testing.T, ctx context.Context, conf string) string {
 		"--log-facility=-",
 		"--log-queries",
 	)
+	// portTakenLog is the untranslated text of the error.
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	stderr, err := cmd.StderrPipe()
-	require.NoError(t, err)
-	require.NoError(t, cmd.Start(), "start dnsmasq (installed in the devcontainer image)")
+	if err == nil {
+		err = cmd.Start()
+	}
+	if err != nil {
+		stop()
+		require.NoError(t, err, "start dnsmasq (installed in the devcontainer image)")
+	}
 
-	var logMu sync.Mutex
-	var logLines []string
-	started := make(chan struct{})
-	exited := make(chan struct{})
-	var waitErr error
+	proc := &dnsmasqProcess{started: make(chan struct{}), exited: make(chan struct{})}
 	go func() {
 		scanner := bufio.NewScanner(stderr)
 		signalled := false
 		for scanner.Scan() {
 			line := scanner.Text()
-			logMu.Lock()
-			logLines = append(logLines, line)
-			logMu.Unlock()
+			proc.mu.Lock()
+			proc.lines = append(proc.lines, line)
+			proc.mu.Unlock()
 			if !signalled && strings.Contains(line, "started, version") {
-				close(started)
+				close(proc.started)
 				signalled = true
 			}
 		}
-		waitErr = cmd.Wait()
-		close(exited)
+		proc.waitErr = cmd.Wait()
+		close(proc.exited)
 	}()
-
-	dnsmasqLog := func() string {
-		logMu.Lock()
-		defer logMu.Unlock()
-		return strings.Join(logLines, "\n")
-	}
 	t.Cleanup(func() {
 		stop()
-		<-exited
+		<-proc.exited
 		if t.Failed() {
-			t.Logf("dnsmasq.conf:\n%s\ndnsmasq log:\n%s", conf, dnsmasqLog())
+			t.Logf("dnsmasq.conf:\n%s\ndnsmasq log (port %s):\n%s", conf, port, proc.log())
 		}
 	})
-
-	select {
-	case <-started:
-	case <-exited:
-		t.Fatalf("dnsmasq exited before it started: %v\n%s", waitErr, dnsmasqLog())
-	case <-ctx.Done():
-		t.Fatalf("dnsmasq did not start: %v\n%s", ctx.Err(), dnsmasqLog())
-	}
-	return net.JoinHostPort("127.0.0.1", port)
+	return proc
 }
 
-// freePort returns a port of 127.0.0.1 that is free for UDP at the time of
-// the call.
-func freePort(t *testing.T) string {
+// freePort returns a port of 127.0.0.1 that is free for both UDP and TCP at
+// the time of the call: dnsmasq listens on both.
+func freePort(t *testing.T, ctx context.Context) string {
 	t.Helper()
-	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	for {
+		port, err := probePort(ctx, "0")
+		if errors.Is(err, syscall.EADDRINUSE) && ctx.Err() == nil {
+			continue
+		}
+		require.NoError(t, err, "find a free port of %s", listenHost)
+		return port
+	}
+}
+
+// probePort listens on port of 127.0.0.1 over TCP and UDP at the same time,
+// closes both and returns the port. Port "0" is one the kernel chooses for
+// TCP. A port taken for either protocol is syscall.EADDRINUSE.
+func probePort(ctx context.Context, port string) (string, error) {
+	var config net.ListenConfig
+	tcp, err := config.Listen(ctx, "tcp", net.JoinHostPort(listenHost, port))
+	if err != nil {
+		return "", err
+	}
+	port = strconv.Itoa(tcp.Addr().(*net.TCPAddr).Port)
+	udp, err := config.ListenPacket(ctx, "udp", net.JoinHostPort(listenHost, port))
+	if err != nil {
+		return "", errors.Join(err, tcp.Close())
+	}
+	return port, errors.Join(udp.Close(), tcp.Close())
+}
+
+// holdPort listens on a port of 127.0.0.1 over network ("tcp" or "udp")
+// until the test ends and returns the port.
+func holdPort(t *testing.T, network string) string {
+	t.Helper()
+	var config net.ListenConfig
+	var holder io.Closer
+	var addr net.Addr
+	if network == "tcp" {
+		listener, err := config.Listen(t.Context(), network, net.JoinHostPort(listenHost, "0"))
+		require.NoError(t, err)
+		holder, addr = listener, listener.Addr()
+	} else {
+		conn, err := config.ListenPacket(t.Context(), network, net.JoinHostPort(listenHost, "0"))
+		require.NoError(t, err)
+		holder, addr = conn, conn.LocalAddr()
+	}
+	t.Cleanup(func() { require.NoError(t, holder.Close()) })
+	_, port, err := net.SplitHostPort(addr.String())
 	require.NoError(t, err)
-	port := conn.LocalAddr().(*net.UDPAddr).Port
-	require.NoError(t, conn.Close())
-	return strconv.Itoa(port)
+	return port
+}
+
+// TestProbePortRefusesAPortTakenForOneProtocol proves that a port held over
+// TCP only, or over UDP only, is not a free one.
+func TestProbePortRefusesAPortTakenForOneProtocol(t *testing.T) {
+	for _, network := range []string{"tcp", "udp"} {
+		t.Run(network, func(t *testing.T) {
+			_, err := probePort(t.Context(), holdPort(t, network))
+			require.ErrorIs(t, err, syscall.EADDRINUSE)
+		})
+	}
+}
+
+// TestStartDNSMasqTriesAnotherPortOnlyWhenThePortIsTaken covers the start on
+// a port that another process took after it was found free.
+func TestStartDNSMasqTriesAnotherPortOnlyWhenThePortIsTaken(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), suiteTimeout)
+	defer cancel()
+	stub := startUpstreamStub(t, listenHost)
+	conf := renderInstallerConf(stub.addr)
+	taken := holdPort(t, "tcp")
+
+	t.Run("NextPortIsFree", func(t *testing.T) {
+		calls := 0
+		resolver, err := startDNSMasqOn(t, ctx, conf, func() string {
+			calls++
+			if calls == 1 {
+				return taken
+			}
+			return freePort(t, ctx)
+		})
+		require.NoError(t, err)
+		assert.Greater(t, calls, 1, "dnsmasq started on a port that is taken")
+		resp := queryA(t, ctx, resolver, internalName)
+		assert.Equal(t, dns.RcodeSuccess, resp.Rcode)
+	})
+	t.Run("EveryPortIsTaken", func(t *testing.T) {
+		calls := 0
+		_, err := startDNSMasqOn(t, ctx, conf, func() string { calls++; return taken })
+		require.ErrorContains(t, err, portTakenLog)
+		assert.Equal(t, startAttempts, calls)
+	})
+	t.Run("AnotherErrorEndsAtOnce", func(t *testing.T) {
+		calls := 0
+		_, err := startDNSMasqOn(t, ctx, conf+"no-such-option\n", func() string {
+			calls++
+			return freePort(t, ctx)
+		})
+		require.ErrorContains(t, err, "bad option")
+		assert.Equal(t, 1, calls)
+	})
 }
 
 // queryA sends an A query for name to server over UDP.

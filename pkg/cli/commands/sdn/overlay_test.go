@@ -82,3 +82,48 @@ func TestOverlayStatusCommand(t *testing.T) {
 		t.Error("RunE should not be nil")
 	}
 }
+
+func TestRunOverlayStatus_NoContext(t *testing.T) {
+	cmd := newOverlayStatusCommand(noContextFlags)
+	assertNoContextError(t, cmd.RunE(cmd, nil))
+}
+
+func TestRunVTEPList_NoContext(t *testing.T) {
+	err := runVTEPList(noContextFlags())
+	assertNoContextError(t, err)
+}
+
+func TestRunVTEPGet_NoContext(t *testing.T) {
+	err := runVTEPGet(noContextFlags(), "node-1")
+	assertNoContextError(t, err)
+}
+
+func TestRunVNIList_NoContext(t *testing.T) {
+	err := runVNIList(noContextFlags())
+	assertNoContextError(t, err)
+}
+
+func TestRunVNICreate_NoContext(t *testing.T) {
+	err := runVNICreate(noContextFlags(), 100, 10, "test-vni")
+	assertNoContextError(t, err)
+}
+
+func TestRunVNIDelete_NoContext(t *testing.T) {
+	err := runVNIDelete(noContextFlags(), 100)
+	assertNoContextError(t, err)
+}
+
+func TestRunTunnelList_NoContext(t *testing.T) {
+	err := runTunnelList(noContextFlags(), 100)
+	assertNoContextError(t, err)
+}
+
+func TestRunMACList_NoContext(t *testing.T) {
+	err := runMACList(noContextFlags(), 100)
+	assertNoContextError(t, err)
+}
+
+func TestRunMACForget_NoContext(t *testing.T) {
+	err := runMACForget(noContextFlags(), "aa:bb:cc:dd:ee:ff", 100)
+	assertNoContextError(t, err)
+}

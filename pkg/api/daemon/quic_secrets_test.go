@@ -122,7 +122,7 @@ func newSecretsTestHandler() (*QUICServiceHandler, *mockSecretsQUICService) {
 
 func TestHandleSecretsCategoryStoreGetDelete(t *testing.T) {
 	handler, svc := newSecretsTestHandler()
-	ctx := context.Background()
+	ctx := tokenCallerContext("tenant-a")
 
 	t.Run("StoreSuccess", func(t *testing.T) {
 		req := kmsExtendedRequest(t, quicwire.OpSecretsCategory, quicwire.SecretsSubStore,
@@ -193,7 +193,7 @@ func TestHandleSecretsCategoryStoreGetDelete(t *testing.T) {
 
 func TestHandleSecretsCategoryRotationPolicy(t *testing.T) {
 	handler, svc := newSecretsTestHandler()
-	ctx := context.Background()
+	ctx := tokenCallerContext("tenant-a")
 
 	t.Run("SetSuccess", func(t *testing.T) {
 		req := kmsExtendedRequest(t, quicwire.OpSecretsCategory, quicwire.SecretsSubSetRotationPolicy,
@@ -249,7 +249,7 @@ func TestHandleSecretsCategoryRotationPolicy(t *testing.T) {
 
 func TestHandleSecretsCategoryDispatch(t *testing.T) {
 	handler, svc := newSecretsTestHandler()
-	ctx := context.Background()
+	ctx := tokenCallerContext("tenant-a")
 
 	t.Run("UnknownSubOpcode", func(t *testing.T) {
 		// The authorization guard refuses an unclassified sub-opcode before
@@ -293,7 +293,7 @@ func secretsVersionsRequest(t *testing.T, sub byte, msg interface{}) *quicwire.R
 
 func TestHandleSecretsCategoryVersions(t *testing.T) {
 	handler, svc := newSecretsTestHandler()
-	ctx := context.Background()
+	ctx := tokenCallerContext("tenant-a")
 
 	t.Run("GetVersion", func(t *testing.T) {
 		resp := handler.HandleRequest(ctx, secretsVersionsRequest(t, quicwire.SecretsSubGetVersion,
@@ -350,7 +350,7 @@ func TestHandleSecretsCategoryVersions(t *testing.T) {
 // TestHandleSecretsCategoryVersionsErrors holds each QUIC sub-operation to
 // the class the gRPC method answers for the same input.
 func TestHandleSecretsCategoryVersionsErrors(t *testing.T) {
-	ctx := context.Background()
+	ctx := tokenCallerContext("tenant-a")
 	requests := map[string]struct {
 		sub     byte
 		valid   interface{}

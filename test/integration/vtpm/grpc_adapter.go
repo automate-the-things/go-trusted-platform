@@ -497,7 +497,7 @@ func (a *GRPCAdapter) ValidateBundle(
 	}
 
 	// The gRPC server returns a successful response with Valid=false
-	// when validation fails (including nonexistent bundles). Translate
+	// for a bundle that it read and found invalid. Translate
 	// this into an error so callers can distinguish success from failure.
 	if !resp.GetValid() {
 		return nil, ErrGRPCValidationFailed{Errors: resp.GetErrors()}

@@ -46,16 +46,13 @@ import (
 // path the gRPC transport uses). Create/Start/Stop/Remove/Get/List plus the
 // operational Exec and Metrics verbs are all unary and converge here.
 //
-// AttachContainer and GetContainerLogs are server-streaming RPCs that the QUIC
-// adapter does not carry (the QUIC request/response transport has no NewStream
-// primitive for a fanned console/log stream); both remain daemon-native and
-// are forwarded to the flat ContainerHandler exercised by the local CLI and the
-// integration harness only. OpContainerAttest (TPM attestation) has no SDK QUIC
-// client and is likewise daemon-native.
+// AttachContainer and GetContainerLogs are server-streaming RPCs that QUIC does
+// not carry. A container's log is read in pages: OpContainerLogs carries
+// ReadContainerLogs. OpContainerAttest (TPM attestation) has no SDK QUIC client
+// and is forwarded to the flat ContainerHandler.
 
 // handleContainerOperation routes the direct container opcodes reachable at
-// the top-level dispatcher (Get, List, Logs). The unary operations converge
-// to pb and delegate; Logs is forwarded to the flat handler.
+// the top-level dispatcher (List, Logs), which converge to pb and delegate.
 func (h *QUICServiceHandler) handleContainerOperation(ctx context.Context, req *quicwire.Request) *quicwire.Response {
 	if resp, handled := h.handleContainerPB(ctx, req.Opcode, req.Payload); handled {
 		return resp
@@ -69,9 +66,8 @@ func (h *QUICServiceHandler) handleContainerOperation(ctx context.Context, req *
 
 // handleContainerPB decodes the pb request for a converged unary container
 // opcode and delegates to the shared *ComputeGRPCService, returning
-// handled=true. For daemon-native opcodes (GetContainerLogs streaming,
-// AttachContainer streaming, OpContainerAttest) it returns (nil, false) so the
-// caller forwards the request to the flat ContainerHandler. payload carries the
+// handled=true. For OpContainerAttest it returns (nil, false) so the caller
+// forwards the request to the flat ContainerHandler. payload carries the
 // marshalled pb request body (already stripped of any category sub-opcode
 // prefix).
 func (h *QUICServiceHandler) handleContainerPB(ctx context.Context, opcode byte, payload []byte) (*quicwire.Response, bool) {
@@ -190,10 +186,23 @@ func (h *QUICServiceHandler) handleContainerPB(ctx context.Context, opcode byte,
 		}
 		return h.encodeQUICOK(resp), true
 
+	case quicwire.OpContainerLogs:
+		if h.computeGRPC == nil {
+			return h.errorResponse(quicwire.StatusUnavailable, ErrQUICServiceUnavailable{Service: "container"}), true
+		}
+		var logsReq platformv1.ReadContainerLogsRequest
+		if err := quicwire.DecodePayload(payload, &logsReq); err != nil {
+			return h.errorResponse(quicwire.StatusInvalidRequest, ErrQUICDecodingFailed{Cause: err}), true
+		}
+		resp, err := h.computeGRPC.ReadContainerLogs(ctx, &logsReq)
+		if err != nil {
+			return vmPBClassFailure(h, "ContainerLogs", err), true
+		}
+		return h.encodeQUICOK(resp), true
+
 	default:
-		// GetContainerLogs and AttachContainer (server-streaming, not carried
-		// over the unary QUIC transport) and OpContainerAttest are
-		// daemon-native; the caller forwards them to the flat ContainerHandler.
+		// OpContainerAttest has no converged pb path; the caller forwards it
+		// to the flat ContainerHandler.
 		return nil, false
 	}
 }

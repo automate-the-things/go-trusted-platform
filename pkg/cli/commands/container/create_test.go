@@ -14,6 +14,7 @@
 package container
 
 import (
+	"bytes"
 	"errors"
 	computesvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/compute"
 	"testing"
@@ -275,5 +276,164 @@ func TestCreateFailed_WithoutAContainerNamesTheRequestedName(t *testing.T) {
 	}
 	if !errors.Is(err, cause) {
 		t.Errorf("error %v does not wrap the cause", err)
+	}
+}
+
+// Tests for printContainerDetails edge cases
+func TestPrintContainerDetails_WithEmptyCommand(t *testing.T) {
+	var buf bytes.Buffer
+	printer := cli.NewPrinterWithWriter(cli.OutputFormatTable, true, &buf)
+
+	container := &computesvc.Container{
+		ID:    "container-1",
+		State: computesvc.ContainerStateCreated,
+		Config: &computesvc.ContainerConfig{
+			Name:       "app",
+			Image:      "myimage:latest",
+			WorkingDir: "",
+			Command:    []string{}, // Empty command
+			Privileged: false,
+			TpmAccess:  false,
+			Network:    "", // No network mode
+		},
+	}
+
+	printContainerDetails(printer, container)
+}
+
+func TestPrintContainerDetails_WithNoHostID(t *testing.T) {
+	var buf bytes.Buffer
+	printer := cli.NewPrinterWithWriter(cli.OutputFormatTable, true, &buf)
+
+	container := &computesvc.Container{
+		ID:     "container-1",
+		State:  computesvc.ContainerStateRunning,
+		HostID: "", // No host ID
+		Config: &computesvc.ContainerConfig{
+			Name:  "app",
+			Image: "myimage:latest",
+		},
+	}
+
+	printContainerDetails(printer, container)
+}
+
+// Tests for parseCPUCount edge cases
+func TestParseCPUCount_EdgeCases(t *testing.T) {
+	tests := []struct {
+		input       string
+		expected    uint32
+		expectError bool
+	}{
+		{"", 0, false},
+		{"0", 0, false},
+		{"1", 1, false},
+		{"10", 10, false},
+		{"100", 100, false},
+		{"2.5", 2, false},
+		{"-1", 0, true},
+		{"abc", 0, true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.input, func(t *testing.T) {
+			result, err := parseCPUCount(tt.input)
+			if tt.expectError {
+				if err == nil {
+					t.Error("expected error, got nil")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if result != tt.expected {
+				t.Errorf("parseCPUCount(%q) = %d, want %d", tt.input, result, tt.expected)
+			}
+		})
+	}
+}
+
+// Tests for newCreateCommand edge cases
+func TestNewCreateCommand_RunEHandler(t *testing.T) {
+	getFlags := func() *cli.CommonFlags {
+		return &cli.CommonFlags{
+			OutputFormat: cli.OutputFormatTable,
+		}
+	}
+
+	cmd := newCreateCommand(getFlags)
+
+	// Verify RunE is set
+	if cmd.RunE == nil {
+		t.Error("RunE should be set on create command")
+	}
+}
+
+func TestNewCreateCommand_FlagUsage(t *testing.T) {
+	getFlags := func() *cli.CommonFlags {
+		return &cli.CommonFlags{}
+	}
+
+	cmd := newCreateCommand(getFlags)
+
+	// Test that all expected flags have usage strings
+	expectedFlags := []string{
+		"name", "image", "env", "label", "port", "mount",
+		"privileged", "network-mode", "memory", "cpu",
+		"cmd", "workdir", "tpm-access", "start",
+	}
+
+	for _, flagName := range expectedFlags {
+		flag := cmd.Flags().Lookup(flagName)
+		if flag == nil {
+			t.Errorf("flag %q not found", flagName)
+			continue
+		}
+		if flag.Usage == "" {
+			t.Errorf("flag %q has no usage string", flagName)
+		}
+	}
+}
+
+// Test for runCreate with missing name validation
+func TestRunCreate_MissingName(t *testing.T) {
+	flags := &cli.CommonFlags{
+		OutputFormat: cli.OutputFormatTable,
+	}
+
+	opts := &createOptions{
+		name:  "",
+		image: "nginx:latest",
+	}
+
+	err := runCreate(flags, opts)
+	if err == nil {
+		t.Error("expected error for missing name")
+	}
+
+	if _, ok := err.(ErrInvalidContainerConfig); !ok {
+		t.Errorf("expected ErrInvalidContainerConfig, got %T", err)
+	}
+}
+
+// Test for runCreate with missing image validation
+func TestRunCreate_MissingImage(t *testing.T) {
+	flags := &cli.CommonFlags{
+		OutputFormat: cli.OutputFormatTable,
+	}
+
+	opts := &createOptions{
+		name:  "mycontainer",
+		image: "",
+	}
+
+	err := runCreate(flags, opts)
+	if err == nil {
+		t.Error("expected error for missing image")
+	}
+
+	if _, ok := err.(ErrInvalidContainerConfig); !ok {
+		t.Errorf("expected ErrInvalidContainerConfig, got %T", err)
 	}
 }

@@ -260,7 +260,7 @@ func (i *Identity) track(conn net.Conn, pidfd *os.File, id peercred.PidfdIdentit
 		_ = unix.Close(watched)
 		return nil, peercred.ErrSyscallFailed{Operation: "pipe2", Err: err}
 	}
-	c := &boundConn{Conn: conn, identity: i, id: id, wake: os.NewFile(uintptr(pipe[1]), "bound-conn-wake")}
+	c := &boundConn{Conn: conn, identity: i, id: id, wake: os.NewFile(uintptr(pipe[1]), "bound-conn-wake"), ended: make(chan struct{})}
 
 	i.mu.Lock()
 	c.caller = i.matchLocked(id)
@@ -292,6 +292,8 @@ type boundConn struct {
 	// wake is the write end of the pipe whose read end the watcher polls
 	// beside the pidfd; closing it ends the watcher.
 	wake *os.File
+	// ended is closed with the connection.
+	ended chan struct{}
 }
 
 // Close forgets the connection, ends its watcher and closes it.
@@ -301,6 +303,7 @@ func (c *boundConn) Close() error {
 		c.identity.forget(c)
 		_ = c.wake.Close()
 		err = c.Conn.Close()
+		close(c.ended)
 	})
 	return err
 }
@@ -334,6 +337,7 @@ func (c *boundConn) watch(pidfd, wake int) {
 type boundAuthInfo struct {
 	peercred.CredentialsAuthInfo
 	caller Caller
+	conn   *boundConn
 }
 
 // callerOf is the binding of the connection info describes; false when the
@@ -379,7 +383,7 @@ func (c *identityCredentials) ServerHandshake(raw net.Conn) (net.Conn, credentia
 		_ = conn.Close()
 		return nil, nil, err
 	}
-	return bound, boundAuthInfo{CredentialsAuthInfo: creds, caller: bound.caller}, nil
+	return bound, boundAuthInfo{CredentialsAuthInfo: creds, caller: bound.caller, conn: bound}, nil
 }
 
 // Clone keeps the registry: a clone binds against the same registrations.

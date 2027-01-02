@@ -18,6 +18,8 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -332,3 +334,60 @@ func TestAllCommandsHaveHelp(t *testing.T) {
 }
 
 // TestTruncateID tests the truncateID helper function
+
+// TestCommands_RunEWiring executes each cobra command against the in-process
+// server and asserts the RunE wrapper hands the argument and flags through.
+func TestCommands_RunEWiring(t *testing.T) {
+	_, flags := startTenantServer(t)
+	getFlags := func() *cli.CommonFlags { return flags(cli.OutputFormatJSON) }
+	require.NoError(t, runTenantCreate(getFlags(), &createTenantOptions{Name: "wired"}))
+
+	notFound := []struct {
+		name string
+		cmd  *cobra.Command
+		args []string
+	}{
+		{name: "show", cmd: NewShowCommand(getFlags), args: []string{"ghost"}},
+		{name: "suspend", cmd: NewSuspendCommand(getFlags), args: []string{"ghost"}},
+		{name: "resume", cmd: NewResumeCommand(getFlags), args: []string{"ghost"}},
+		{name: "usage", cmd: NewUsageCommand(getFlags), args: []string{"ghost"}},
+		{name: "delete", cmd: NewDeleteCommand(getFlags), args: []string{"ghost", "--force"}},
+		{name: "quotas get", cmd: newQuotasGetCommand(getFlags), args: []string{"ghost"}},
+		{name: "barrier seal", cmd: newBarrierSealCommand(getFlags), args: []string{"ghost"}},
+		{name: "barrier status", cmd: newBarrierStatusCommand(getFlags), args: []string{"ghost"}},
+	}
+	for _, tc := range notFound {
+		t.Run(tc.name+" unknown tenant", func(t *testing.T) {
+			tc.cmd.SetArgs(tc.args)
+			tc.cmd.SilenceUsage = true
+			tc.cmd.SilenceErrors = true
+			var want ErrTenantNotFound
+			require.ErrorAs(t, tc.cmd.Execute(), &want)
+			assert.Equal(t, "ghost", want.Name)
+		})
+	}
+
+	found := []struct {
+		name string
+		cmd  *cobra.Command
+		args []string
+	}{
+		{name: "show", cmd: NewShowCommand(getFlags), args: []string{"wired"}},
+		{name: "usage", cmd: NewUsageCommand(getFlags), args: []string{"wired"}},
+		{name: "quotas get", cmd: newQuotasGetCommand(getFlags), args: []string{"wired"}},
+		{name: "list", cmd: NewListCommand(getFlags), args: []string{}},
+		{name: "sync", cmd: NewSyncCommand(getFlags), args: []string{}},
+		{name: "suspend", cmd: NewSuspendCommand(getFlags), args: []string{"wired"}},
+		{name: "resume", cmd: NewResumeCommand(getFlags), args: []string{"wired"}},
+		{name: "barrier status", cmd: newBarrierStatusCommand(getFlags), args: []string{"wired"}},
+		{name: "delete", cmd: NewDeleteCommand(getFlags), args: []string{"wired", "--force"}},
+	}
+	for _, tc := range found {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.cmd.SetArgs(tc.args)
+			tc.cmd.SilenceUsage = true
+			tc.cmd.SilenceErrors = true
+			require.NoError(t, tc.cmd.Execute())
+		})
+	}
+}

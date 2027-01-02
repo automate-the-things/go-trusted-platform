@@ -34,6 +34,7 @@ var sdnTopologyAddressPaths = []string{
 // files to carry no RFC 1918 address: the repository is public, and the
 // topology uses RFC 5737 or 198.18/15 networks.
 func TestSDNTopologyFilesCarryNoPrivateAddresses(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	var findings []string
 	for _, rel := range sdnTopologyAddressPaths {
@@ -310,6 +311,7 @@ func setupPresetNetworks(t *testing.T) map[string]networkSubnets {
 // the networks the Go preset has, by name, and the networks of one preset to
 // be disjoint: Docker refuses networks that overlap.
 func TestSDNTopologySubnetsAgree(t *testing.T) {
+	t.Parallel()
 	src, err := os.ReadFile(filepath.Join(repoRoot(t), sdnPresetsSource))
 	require.NoError(t, err)
 	presets := goPresetNetworks(t, string(src))
@@ -385,7 +387,7 @@ func newSDNSetup(t *testing.T) *sdnSetup {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bin")
 	require.NoError(t, os.Mkdir(bin, 0o750))
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "docker-compose"), []byte(composeStub), 0o700)) // #nosec G306 -- an executable stub
+	require.NoError(t, writeExecutable(filepath.Join(bin, "docker-compose"), []byte(composeStub), 0o700)) // #nosec G306 -- an executable stub
 	s := &sdnSetup{workDir: filepath.Join(dir, "work"), log: filepath.Join(dir, "compose.log")}
 	s.env = append(os.Environ(),
 		"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),

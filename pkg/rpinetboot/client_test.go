@@ -30,6 +30,8 @@ import (
 	"github.com/pin/tftp/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/util"
 )
 
 // fakeDHCPServer answers on a loopback UDP socket the way the platform's
@@ -391,6 +393,75 @@ func TestProbe_ContextCancellation(t *testing.T) {
 	assert.ErrorIs(t, err, context.Canceled)
 }
 
+// probeCancelled runs a probe whose own limits are far away, cancels it once
+// waiting says it waits for an answer, and returns how it ended.
+func probeCancelled(t *testing.T, opts Options, waiting func()) error {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ended := make(chan error, 1)
+	go func() {
+		_, err := Probe(ctx, opts)
+		ended <- err
+	}()
+	waiting()
+	cancel()
+	select {
+	case err := <-ended:
+		return err
+	case <-time.After(10 * time.Second):
+		t.Fatal("the probe outlived its context")
+		return nil
+	}
+}
+
+// A cancelled probe does not wait for the next DHCP retry.
+func TestProbe_CancelEndsTheWaitForAReply(t *testing.T) {
+	server := newFakeDHCPServer(t, func(s *fakeDHCPServer) { s.silent = true })
+	opts := loopbackOptions(t, server, 0)
+	opts.DHCPTimeout = time.Hour
+	opts.DHCPRequestTimeout = time.Hour
+
+	err := probeCancelled(t, opts, func() { server.waitSeen(t, 1, 5*time.Second) })
+	require.ErrorIs(t, err, context.Canceled)
+	var dhcpErr *DHCPError
+	require.ErrorAs(t, err, &dhcpErr)
+	assert.Equal(t, "offer", dhcpErr.Stage)
+}
+
+// A cancelled probe does not wait for the file it is fetching.
+func TestProbe_CancelEndsTheTransfer(t *testing.T) {
+	stalled, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { stalled.Close() })
+	opts := loopbackOptions(t, newFakeDHCPServer(t), stalled.LocalAddr().(*net.UDPAddr).Port)
+	opts.TFTPFileTimeout = time.Hour
+	opts.TFTPRetryInterval = time.Minute
+
+	err = probeCancelled(t, opts, func() {
+		require.NoError(t, stalled.SetReadDeadline(time.Now().Add(5*time.Second)))
+		_, _, err := stalled.ReadFrom(make([]byte, 1500))
+		require.NoError(t, err)
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	var tftpErr *TFTPError
+	require.ErrorAs(t, err, &tftpErr)
+	assert.Equal(t, "a1b2c3d4/start4.elf", tftpErr.File)
+}
+
+// A transfer that is given up takes no further block.
+func TestCountingBuffer_EndsWithItsContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	sink := countingBuffer{ctx: ctx}
+	n, err := sink.Write([]byte("block"))
+	require.NoError(t, err)
+	assert.Equal(t, 5, n)
+	cancel()
+	_, err = sink.Write([]byte("block"))
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, "block", string(sink.data))
+}
+
 func TestProbe_MissingRequiredFile(t *testing.T) {
 	server := newFakeDHCPServer(t)
 	tree := stageTree(t)
@@ -570,9 +641,9 @@ func TestFirstIP(t *testing.T) {
 // A read deadline surfaces as a net.Error timeout that need not wrap
 // os.ErrDeadlineExceeded; both end the wait, other errors do not.
 func TestIsTimeout(t *testing.T) {
-	assert.True(t, isTimeout(&net.OpError{Op: "read", Err: timeoutError{}}))
-	assert.False(t, isTimeout(&net.OpError{Op: "read", Err: errors.New("connection refused")}))
-	assert.False(t, isTimeout(errors.New("closed")))
+	assert.True(t, util.IsTimeout(&net.OpError{Op: "read", Err: timeoutError{}}))
+	assert.False(t, util.IsTimeout(&net.OpError{Op: "read", Err: errors.New("connection refused")}))
+	assert.False(t, util.IsTimeout(errors.New("closed")))
 }
 
 type timeoutError struct{}

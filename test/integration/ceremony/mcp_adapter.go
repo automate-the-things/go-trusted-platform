@@ -39,7 +39,7 @@ const (
 	mcpClientVersion   = "1.0.0"
 )
 
-// MCP ceremony tool names per pkg/api/mcp/phase35_tools.go.
+// MCP ceremony tool names per pkg/api/mcp/ceremony_piv_luks_fido2_tools.go.
 const (
 	mcpToolInit               = "platform_ceremony_init"
 	mcpToolStatus             = "platform_ceremony_status"

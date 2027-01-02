@@ -13,19 +13,17 @@
 
 //go:build integration
 
-// Package authenticode provides multi-protocol integration tests for Authenticode services.
-// These tests verify that Authenticode signing and verification operations work consistently
-// across all protocol adapters (CLI, REST, gRPC, QUIC, MCP, Unix) using a unified
-// AuthenticodeCommands interface.
+// Package authenticode provides integration tests for Authenticode services.
+// These tests verify the Authenticode signing and verification operations of platformctl
+// through the CLI adapter of the AuthenticodeCommands interface.
 //
 // Run tests via:
 //
 //	make integration-test-authenticode
 //
-// The multiprotocol pattern enables:
-//   - Testing all protocols against the same test scenarios
-//   - Ensuring API consistency across transport layers
-//   - Easy addition of new protocol adapters
+// The scenarios are written against the AuthenticodeCommands interface, so an adapter for
+// another protocol runs them unchanged. Only the CLI adapter exists: no adapter
+// for REST, gRPC, QUIC, MCP or Unix does, and no scenario here covers them.
 package authenticode
 
 import (
@@ -55,21 +53,15 @@ import (
 // Multi-Protocol Test Entry Point
 // =============================================================================
 
-// TestAuthenticodeMultiProtocol runs the complete Authenticode test suite against all
-// protocol adapters. Each adapter implements the AuthenticodeCommands interface, enabling
-// unified testing across CLI, REST, gRPC, QUIC, MCP, and Unix protocols.
+// TestAuthenticodeMultiProtocol runs the Authenticode test suite against each adapter
+// of the AuthenticodeCommands interface. The CLI adapter is the only one.
 func TestAuthenticodeMultiProtocol(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 
-	// Get all protocol adapters that implement AuthenticodeCommands
+	// The protocol adapters that implement AuthenticodeCommands
 	adapters := []AuthenticodeCommands{
 		NewCLIAdapter(),
-		// NewRESTAdapter(),  // TODO: Implement
-		// NewGRPCAdapter(),  // TODO: Implement
-		// NewQUICAdapter(),  // TODO: Implement
-		// NewMCPAdapter(),   // TODO: Implement
-		// NewUnixAdapter(),  // TODO: Implement
 	}
 
 	gate := helpers.NewAdapterGate(t, "authenticode", helpers.AdapterNames(adapters)...)

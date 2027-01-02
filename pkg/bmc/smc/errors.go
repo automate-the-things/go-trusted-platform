@@ -88,6 +88,18 @@ func (e ErrTransport) Error() string {
 
 func (e ErrTransport) Unwrap() error { return e.Cause }
 
+// HTTPStatus returns the status the controller answered the login with.
+func (e ErrLoginFailed) HTTPStatus() int { return e.StatusCode }
+
+// HTTPStatus returns the status the controller answered the upload with.
+func (e ErrUploadFailed) HTTPStatus() int { return e.StatusCode }
+
+// HTTPStatus returns the status the controller answered the validation with.
+func (e ErrValidateFailed) HTTPStatus() int { return e.StatusCode }
+
+// HTTPStatus returns the status the controller answered the reset with.
+func (e ErrResetFailed) HTTPStatus() int { return e.StatusCode }
+
 func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s

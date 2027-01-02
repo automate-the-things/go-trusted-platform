@@ -62,7 +62,7 @@ the quicbaas KMS store.
    choice is a privacy and integrity decision.
 4. **Zone transfer (AXFR).** A zone transfer discloses the full zone. It is
    refused unless `dns.transfer` is enabled and the request comes over TCP,
-   signed with one of its configured TSIG keys
+   signed with one of its configured TSIG keys and that key's own algorithm
    ([Zone transfer](engineering.md#zone-transfer-axfr)).
 
 ## What this feature deliberately does not do

@@ -260,3 +260,13 @@ func TestErrBMCRestorerNotAvailable_Message(t *testing.T) {
 		t.Error("empty error message")
 	}
 }
+
+func TestFactoryCertMetaZero_964(t *testing.T) {
+	meta := FactoryCertMetaZero()
+	if !meta.NotBefore.IsZero() || !meta.NotAfter.IsZero() || !meta.CapturedAt.IsZero() {
+		t.Errorf("FactoryCertMetaZero times = %v %v %v, want all zero", meta.NotBefore, meta.NotAfter, meta.CapturedAt)
+	}
+	if meta != (FactoryCertMeta{}) {
+		t.Errorf("FactoryCertMetaZero = %+v, want the zero value", meta)
+	}
+}

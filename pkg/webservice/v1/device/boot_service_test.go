@@ -183,7 +183,7 @@ func (f *bootFixture) conn() context.Context {
 	return channelbind.WithBootConn(context.Background(), channelbind.NewBootConn(time.Now()))
 }
 
-// Owner ruling 369 d: at most one boot delivery per TLS connection.
+// At most one boot delivery per TLS connection.
 func TestBootService_Deliver_SecondOnOneConnectionIsRefused(t *testing.T) {
 	f := newBootFixture(t)
 	ctx := f.conn()
@@ -200,8 +200,8 @@ func TestBootService_Deliver_SecondOnOneConnectionIsRefused(t *testing.T) {
 	assert.Nil(t, f.attestor.gotEvidence, "a second delivery must not reach the verifier")
 }
 
-// Owner ruling 369 d: a time limit from handshake completion to quote
-// verification.
+// A boot connection has a time limit from handshake completion to quote
+// verification; a delivery after it is refused.
 func TestBootService_Deliver_AfterTheWindowIsRefused(t *testing.T) {
 	f := newBootFixture(t)
 	ctx := channelbind.WithBootConn(context.Background(), channelbind.NewBootConn(time.Now().Add(-2*time.Minute)))

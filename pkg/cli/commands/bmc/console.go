@@ -165,8 +165,7 @@ func runConsole(
 		}
 	}
 
-	stdinFd := int(os.Stdin.Fd())
-	interactive := term.IsTerminal(stdinFd) && logFile == ""
+	interactive := isTerminal() && logFile == ""
 	if !interactive {
 		return runConsoleLogMode(ctx, sol, logFile)
 	}

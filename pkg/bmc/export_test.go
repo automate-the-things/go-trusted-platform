@@ -15,7 +15,10 @@ package bmc
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"net"
+	"time"
 )
 
 // TestRMCPSession is a test-only wrapper exposing a minimal view over
@@ -61,6 +64,11 @@ func (t *TestRMCPSession) BMCSessionID() uint32 { return t.inner.bmcSessionID }
 func HoldUserLock(s *Service, profileID uint64) (release func()) {
 	release, _ = s.lockUsers(context.Background(), profileID)
 	return release
+}
+
+// SocketClosed reports that Open had a UDP socket and that it is closed.
+func (t *TestRMCPSession) SocketClosed() bool {
+	return t.inner.conn != nil && errors.Is(t.inner.conn.SetDeadline(time.Time{}), net.ErrClosed)
 }
 
 // UserLockCount returns the number of user lock stripes currently held.

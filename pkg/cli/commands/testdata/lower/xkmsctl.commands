@@ -1,0 +1,2309 @@
+# github.com/jeremyhahn/go-xkms v0.70.194-alpha
+# Every command of the program, read from the cobra tree the released source builds (dump.go.txt).
+# The output lines are read from the released source by the test of pkg/cli/commands that compares them.
+# build tags: codec_cbor codec_json codec_msgpack qrdb_vlog pkcs8 tpm2 awskms gcpkms azurekv vault frost awss3 gcpstorage azureblob glacier azurearchive gms_pure_go
+
+command xkmsctl
+  flag --backend string default="software" persistent
+  flag --config string default="" persistent
+  flag --help -h bool default="false"
+  flag --key-dir string default="xkms-data/keys" persistent
+  flag --output -o string default="text" persistent
+  flag --pkcs11-module string default="" persistent
+  flag --pkcs11-pin string default="" persistent
+  flag --pkcs11-slot int default="0" persistent
+  flag --server -s string default="" persistent
+  flag --so-pin string default="" persistent
+  flag --spki-pin string default="" persistent
+  flag --tls-ca string default="" persistent
+  flag --tls-cert string default="" persistent
+  flag --tls-key string default="" persistent
+  flag --token string default="" persistent
+  flag --transport string default="unix" persistent
+  flag --verbose -v bool default="false" persistent
+
+command xkmsctl acme
+  flag --acme-server string default="" persistent
+  flag --acme-transport string default="" persistent
+  flag --help -h bool default="false"
+
+command xkmsctl acme account
+  flag --help -h bool default="false"
+
+command xkmsctl acme account disable
+  args "[account-id]" accepts=1
+  output error message status
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl acme account get
+  args "[account-id]" accepts=1
+  output contact[] created_at error id order_count orders_url status terms_of_service_agreed
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl acme account list
+  args "" accepts=0+
+  output accounts accounts[].contact[] accounts[].created_at accounts[].id accounts[].order_count accounts[].orders_url accounts[].status accounts[].terms_of_service_agreed error pagination pagination.page pagination.per_page pagination.total status
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --page int default="1"
+  flag --per-page int default="20"
+  flag --status string default=""
+
+command xkmsctl acme cert
+  flag --help -h bool default="false"
+
+command xkmsctl acme cert get
+  args "[serial]" accepts=1
+  output cert_url error issued_at issuer not_after not_before serial_number status subject
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl acme cert list
+  args "" accepts=0+
+  output certificates certificates[].cert_url certificates[].issued_at certificates[].issuer certificates[].not_after certificates[].not_before certificates[].serial_number certificates[].status certificates[].subject error pagination pagination.page pagination.per_page pagination.total status
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --page int default="1"
+  flag --per-page int default="20"
+  flag --status string default=""
+
+command xkmsctl acme cert revoke
+  args "[serial]" accepts=1
+  output error message status
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --reason string default="unspecified"
+
+command xkmsctl acme eab
+  flag --help -h bool default="false"
+  flag --tenant string default="" persistent
+
+command xkmsctl acme eab create
+  args "" accepts=0+
+  output algorithm error expires_at id mac_key status
+  exit 0 1
+  flag --contact stringSlice default="[]"
+  flag --expires-in-days int default="0"
+  flag --external-account-id string default=""
+  flag --help -h bool default="false"
+  flag --purpose string default=""
+
+command xkmsctl acme eab delete
+  args "[kid]" accepts=1
+  output error message status
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl acme eab get
+  args "[kid]" accepts=1
+  output account_id contact[] created_at created_by device_info.device_id device_info.ek_public_key_hash device_info.hardware_id device_info.manufacturer device_info.metadata{} device_info.model device_info.tpm_firmware_version device_info.tpm_manufacturer error expires_at external_account_id id metadata{} purpose status tenant_id used_at
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl acme eab list
+  args "" accepts=0+
+  output eabs eabs[].account_id eabs[].contact[] eabs[].created_at eabs[].created_by eabs[].device_info.device_id eabs[].device_info.ek_public_key_hash eabs[].device_info.hardware_id eabs[].device_info.manufacturer eabs[].device_info.metadata{} eabs[].device_info.model eabs[].device_info.tpm_firmware_version eabs[].device_info.tpm_manufacturer eabs[].expires_at eabs[].external_account_id eabs[].id eabs[].metadata{} eabs[].purpose eabs[].status eabs[].tenant_id eabs[].used_at error pagination pagination.page pagination.per_page pagination.total status
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --page int default="1"
+  flag --per-page int default="20"
+  flag --purpose string default=""
+  flag --status string default=""
+
+command xkmsctl acme stats
+  args "" accepts=0+
+  output active_accounts completed_orders error expired_certificates pending_orders revoked_certificates status total_accounts total_certificates total_orders valid_certificates
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl acme status
+  args "" accepts=0+
+  output error identity initialized intermediate_ca key_algorithm root_ca signature_algorithm started_at status version
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl admin
+  flag --help -h bool default="false"
+  flag --storage-path string default="" persistent
+
+command xkmsctl admin create
+  args "<username>" accepts=1
+  output error status
+  exit 0 1
+  flag --cert-file string default=""
+  flag --display-name string default=""
+  flag --email string default=""
+  flag --help -h bool default="false"
+  flag --method string default="fido2"
+
+command xkmsctl admin delete
+  args "<username>" accepts=1
+  output error message status success username
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl admin disable
+  args "<username>" accepts=1
+  output enabled error message status success username
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl admin enable
+  args "<username>" accepts=1
+  output enabled error message status success username
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl admin get
+  args "<username>" accepts=1
+  output created_at credentials display_name email enabled error last_login roles roles[] status username
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl admin list
+  args "" accepts=0+
+  output admins error message status total
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl admin status
+  args "" accepts=0+
+  output admin_count error message requires_setup status user_count
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl algorithms
+  args "" accepts=0+
+  output aeads[] allowed.tenant allowed.uses[].allowed[] allowed.uses[].default allowed.uses[].use error hashes[] key_encapsulation[].algorithm key_encapsulation[].backends[] key_encapsulation[].curves[] key_encapsulation[].key_sizes[] key_encapsulation[].post_quantum key_wraps[] luks2_ciphers[] luks2_integrity[] luks2_kdfs[] luks2_key_sizes[] ocicrypt_ciphers[] signatures[] signing[].algorithm signing[].backends[] signing[].curves[] signing[].key_sizes[] signing[].post_quantum status suites[]
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl attestation
+  flag --help -h bool default="false"
+
+command xkmsctl attestation appraise
+  args "" accepts=0
+  output error message status
+  output-unknown the fields of result are not named in the source
+  exit 0 1
+  flag --ak-cert string default=""
+  flag --event-log string default=""
+  flag --help -h bool default="false"
+  flag --ima-log string default=""
+  flag --nonce string default=""
+  flag --pcr index=hex default=""
+  flag --quote string default=""
+  flag --reference-values string default=""
+  flag --signature string default=""
+
+command xkmsctl attestation endorsement
+  flag --help -h bool default="false"
+
+command xkmsctl attestation endorsement delete
+  args "<name>" accepts=1
+  output deleted error message status
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl attestation endorsement list
+  args "" accepts=0
+  output error message status
+  output-unknown the fields of result are not named in the source
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --kind string default=""
+
+command xkmsctl attestation endorsement put
+  args "<name>" accepts=1
+  output error message status
+  output-unknown the fields of result are not named in the source
+  exit 0 1
+  flag --cert string default=""
+  flag --help -h bool default="false"
+  flag --kind string default=""
+  flag --public-key string default=""
+
+command xkmsctl attestation reference-values
+  flag --help -h bool default="false"
+
+command xkmsctl attestation reference-values delete
+  args "<name>" accepts=1
+  output deleted error message status
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl attestation reference-values get
+  args "<name>" accepts=1
+  output error message status
+  output-unknown the fields of result are not named in the source
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl attestation reference-values list
+  args "" accepts=0
+  output error message status
+  output-unknown the fields of result are not named in the source
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl attestation reference-values put
+  args "<name>" accepts=1
+  output error message status
+  output-unknown the fields of result are not named in the source
+  exit 0 1
+  flag --corim string default=""
+  flag --help -h bool default="false"
+  flag --repository string default=""
+
+command xkmsctl auth
+  flag --help -h bool default="false"
+
+command xkmsctl auth factor
+  flag --help -h bool default="false"
+
+command xkmsctl auth factor add
+  args "" accepts=0
+  exit 0 1
+  flag --cert string default=""
+  flag --created-by string default="self"
+  flag --credential-hex string default=""
+  flag --device string default=""
+  flag --help -h bool default="false"
+  flag --label string default=""
+  flag --pkcs11-label string default=""
+  flag --pkcs11-slot string default=""
+  flag --reader string default=""
+  flag --slot string default="9a"
+  flag --type string default=""
+  flag --user string default=""
+
+command xkmsctl auth factor list
+  args "" accepts=0
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --user string default=""
+
+command xkmsctl auth factor relabel
+  args "<factor-id>" accepts=0-1
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --label string default=""
+
+command xkmsctl auth factor remove
+  args "<factor-id>" accepts=0-1
+  exit 0 1
+  flag --force bool default="false"
+  flag --help -h bool default="false"
+
+command xkmsctl auth factor rotate
+  args "<factor-id>" accepts=0-1
+  exit 0 1
+  flag --cert string default=""
+  flag --created-by string default="self"
+  flag --credential-hex string default=""
+  flag --device string default=""
+  flag --help -h bool default="false"
+  flag --label string default=""
+  flag --pkcs11-label string default=""
+  flag --pkcs11-slot string default=""
+  flag --reader string default=""
+  flag --slot string default="9a"
+  flag --type string default=""
+  flag --user string default=""
+
+command xkmsctl auth login
+  args "" accepts=0
+  exit 0 1
+  flag --cert string default=""
+  flag --credential-hex string default=""
+  flag --help -h bool default="false"
+  flag --method string default=""
+
+command xkmsctl backends
+  flag --help -h bool default="false"
+
+command xkmsctl backends info
+  args "<backend>" accepts=1
+  output backend capabilities capabilities.decryption capabilities.hardware_backed capabilities.key_rotation capabilities.keys capabilities.signing error status
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl backends list
+  args "" accepts=0+
+  output backends backends[] error status
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl bootstrap
+  flag --help -h bool default="false"
+
+command xkmsctl bootstrap auto
+  args "" accepts=0+
+  exit 0 1
+  flag --bundle-output string default=""
+  flag --bundle-path string default=""
+  flag --config string default=""
+  flag --dane-dns-server string default=""
+  flag --dane-hostname string default=""
+  flag --direct bool default="false"
+  flag --help -h bool default="false"
+  flag --noise-addr string default=""
+  flag --noise-key string default=""
+  flag --p256-key string default=""
+  flag --server-url string default=""
+  flag --spki-pin string default=""
+
+command xkmsctl bootstrap dane
+  flag --help -h bool default="false"
+
+command xkmsctl bootstrap dane generate-tlsa
+  args "" accepts=0+
+  output error status
+  exit 0 1
+  flag --all bool default="false"
+  flag --cert-file string default=""
+  flag --help -h bool default="false"
+  flag --hostname string default=""
+  flag --matching-type int default="1"
+  flag --port int default="443"
+  flag --selector int default="1"
+  flag --usage int default="2"
+
+command xkmsctl bootstrap dane show-tlsa
+  args "" accepts=0+
+  output error status
+  exit 0 1
+  flag --dns-server string default=""
+  flag --help -h bool default="false"
+  flag --hostname string default=""
+  flag --port int default="443"
+
+command xkmsctl bootstrap dane verify-tlsa
+  args "" accepts=0+
+  output error status
+  exit 0 1
+  flag --cert-file string default=""
+  flag --dns-server string default=""
+  flag --help -h bool default="false"
+  flag --hostname string default=""
+  flag --port int default="443"
+
+command xkmsctl bootstrap direct
+  args "" accepts=0
+  exit 0 1
+  flag --bundle string default=""
+  flag --help -h bool default="false"
+
+command xkmsctl bootstrap noise
+  flag --help -h bool default="false"
+
+command xkmsctl bootstrap noise generate-key
+  args "" accepts=0+
+  output error status
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --output -o string default=""
+
+command xkmsctl bootstrap noise generate-p256-key
+  args "" accepts=0+
+  output error status
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --output -o string default=""
+
+command xkmsctl bootstrap noise show-key
+  args "" accepts=0+
+  output error status
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --key-file string default=""
+  flag --key-hex string default=""
+
+command xkmsctl bootstrap noise show-p256-key
+  args "" accepts=0+
+  output error status
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --key-file string default=""
+  flag --key-hex string default=""
+
+command xkmsctl bootstrap noise show-spki-pin
+  args "" accepts=0+
+  output error status
+  exit 0 1
+  flag --cert-file string default=""
+  flag --help -h bool default="false"
+
+command xkmsctl bootstrap show-keys
+  args "" accepts=0+
+  output noise_public_key p256_public_key
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl bootstrap spki
+  flag --help -h bool default="false"
+
+command xkmsctl bootstrap spki show-pin
+  args "" accepts=0+
+  output error status
+  exit 0 1
+  flag --cert-file string default=""
+  flag --help -h bool default="false"
+
+command xkmsctl ca
+  flag --help -h bool default="false"
+
+command xkmsctl ca bundle
+  args "" accepts=0+
+  output error status
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl ca certificate
+  args "" accepts=0+
+  output error is_ca issuer not_after not_before serial_number status subject
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --identity string default=""
+
+command xkmsctl ca crl
+  args "" accepts=0+
+  output error status
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --output string default=""
+
+command xkmsctl ca import
+  args "" accepts=0+
+  output awaiting[] common_name error status
+  exit 0 1
+  flag --cert string default="" required
+  flag --help -h bool default="false"
+
+command xkmsctl ca issue
+  args "" accepts=0+
+  output cert_file certificate_pem chain_pem error key_file private_key_pem serial_number status
+  exit 0 1
+  flag --algorithm string default=""
+  flag --cn string default="" required
+  flag --help -h bool default="false"
+  flag --org string default=""
+  flag --output string default=""
+  flag --profile string default=""
+  flag --sans string default=""
+  flag --validity int default="0"
+
+command xkmsctl ca requests
+  args "" accepts=0+
+  output awaiting[] error requests[].common_name requests[].csr_pem status
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl ca revoke
+  args "" accepts=0+
+  output error message status
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --reason int default="0"
+  flag --serial string default="" required
+
+command xkmsctl ca sign-csr
+  args "" accepts=0+
+  output cert_file certificate_pem chain_pem error serial_number status
+  exit 0 1
+  flag --csr string default="" required
+  flag --help -h bool default="false"
+  flag --output string default=""
+  flag --profile string default=""
+  flag --validity int default="0"
+
+command xkmsctl ca status
+  args "" accepts=0+
+  output error message reason revoked serial_number status
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --serial string default="" required
+
+command xkmsctl ca tcg
+  args "" accepts=0
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl ca tcg enroll
+  args "" accepts=0+
+  output credential_blob_size encrypted_secret_size enrollment_id error output_dir status
+  exit 0 1
+  flag --cn string default="" required
+  flag --help -h bool default="false"
+  flag --org string default=""
+  flag --output string default=""
+  flag --packed-csr string default="" required
+
+command xkmsctl ca tcg enroll-complete
+  args "" accepts=0+
+  output error iak_cert_size idevid_cert_size output_dir status
+  exit 0 1
+  flag --activated-secret string default="" required
+  flag --enrollment-id string default="" required
+  flag --help -h bool default="false"
+  flag --output string default=""
+
+command xkmsctl ca tcg issue-lak
+  args "" accepts=0+
+  output cert_file certificate_pem error serial_number status
+  exit 0 1
+  flag --certify-info string default="" required
+  flag --help -h bool default="false"
+  flag --iak-cert string default="" required
+  flag --lak-public-area string default="" required
+  flag --nonce string default=""
+  flag --output string default=""
+  flag --signature string default="" required
+  flag --signature-algorithm string default="" required
+  flag --tpm-firmware string default="" required
+  flag --tpm-manufacturer string default="" required
+  flag --tpm-model string default="" required
+
+command xkmsctl ca tcg sign-csr
+  args "" accepts=0+
+  output error iak_cert_file iak_cert_size idevid_cert_file idevid_cert_size status
+  exit 0 1
+  flag --cn string default="" required
+  flag --csr string default="" required
+  flag --help -h bool default="false"
+  flag --org string default=""
+  flag --output string default=""
+
+command xkmsctl can-seal
+  args "" accepts=0+
+  output backend can_seal error status
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl cert
+  flag --help -h bool default="false"
+
+command xkmsctl cert delete
+  args "<key-id>" accepts=1
+  output error message status
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl cert exists
+  args "<key-id>" accepts=1
+  output error exists key_id status
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl cert generate-ca
+  args "" accepts=0+
+  output cert_file certificate error is_ca issuer key_algorithm key_file message not_after not_before private_key serial status subject success
+  exit 0 1
+  flag --cn string default="" required
+  flag --country string default=""
+  flag --help -h bool default="false"
+  flag --key-algorithm string default="ecdsa"
+  flag --key-output string default=""
+  flag --key-size int default="256"
+  flag --locality string default=""
+  flag --org string default="Go xKMS"
+  flag --ou string default=""
+  flag --output string default=""
+  flag --province string default=""
+  flag --validity int default="3650"
+
+command xkmsctl cert get
+  args "<key-id>" accepts=1
+  output dns_names dns_names[] error issuer not_after not_before serial_number status subject
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl cert get-chain
+  args "<key-id>" accepts=1
+  output chain error status
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl cert issue
+  args "" accepts=0+
+  output cert_file certificate dns_names dns_names[] email_addresses email_addresses[] error ip_addresses ip_addresses[] issuer key_algorithm key_file message not_after not_before private_key serial status subject success type
+  exit 0 1
+  flag --ca-cert string default="" required
+  flag --ca-key string default="" required
+  flag --cn string default="" required
+  flag --country string default=""
+  flag --dns string default=""
+  flag --email string default=""
+  flag --help -h bool default="false"
+  flag --ip string default=""
+  flag --key-algorithm string default="ecdsa"
+  flag --key-output string default=""
+  flag --key-size int default="256"
+  flag --locality string default=""
+  flag --org string default=""
+  flag --ou string default=""
+  flag --output string default=""
+  flag --province string default=""
+  flag --type string default="server"
+  flag --validity int default="365"
+
+command xkmsctl cert list
+  args "" accepts=0+
+  output certificates certificates[] error status
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl cert save
+  args "<key-id> <cert-file>" accepts=2
+  output error message status
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl cert save-chain
+  args "<key-id> <cert-file>..." accepts=2+
+  output error message status
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl cluster
+  flag --help -h bool default="false"
+
+command xkmsctl cluster add
+  args "" accepts=0+
+  output message status
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --identity string default=""
+  flag --raft-address string default="" required
+  flag --replica-id uint64 default="0" required
+  flag --shard uint64 default="1"
+
+command xkmsctl cluster members
+  args "" accepts=0+
+  output members members[].address members[].api_endpoints{} members[].is_leader members[].replica_id
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --shard uint64 default="1"
+
+command xkmsctl cluster remove
+  args "" accepts=0+
+  output message status
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --replica-id uint64 default="0" required
+  flag --shard uint64 default="1"
+
+command xkmsctl cluster status
+  args "" accepts=0+
+  output has_leader leader_id member_count members members[].address members[].api_endpoints{} members[].is_leader members[].replica_id shard_id
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --shard uint64 default="1"
+
+command xkmsctl completion
+  flag --help -h bool default="false"
+
+command xkmsctl completion bash
+  args "" accepts=0
+  flag --help -h bool default="false"
+  flag --no-descriptions bool default="false"
+
+command xkmsctl completion fish
+  args "" accepts=0
+  flag --help -h bool default="false"
+  flag --no-descriptions bool default="false"
+
+command xkmsctl completion powershell
+  args "" accepts=0
+  flag --help -h bool default="false"
+  flag --no-descriptions bool default="false"
+
+command xkmsctl completion zsh
+  args "" accepts=0
+  flag --help -h bool default="false"
+  flag --no-descriptions bool default="false"
+
+command xkmsctl credential
+  flag --help -h bool default="false"
+
+command xkmsctl credential list aliases=ls
+  args "" accepts=0+
+  output names names[]
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl credential rotate
+  args "" accepts=0+
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl credential strategy
+  args "" accepts=0+
+  output auto_unseal strategy
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl credential submit
+  args "" accepts=0+
+  output message name status
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --name string default=""
+  flag --value string default=""
+
+command xkmsctl crypto-policy
+  flag --help -h bool default="false"
+
+command xkmsctl crypto-policy get
+  args "" accepts=0
+  output error message status
+  output-unknown the fields of result are not named in the source
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --scope string default="tenant"
+  flag --tenant string default=""
+
+command xkmsctl crypto-policy set
+  args "" accepts=0
+  output error message status
+  output-unknown the fields of result are not named in the source
+  exit 0 1
+  flag --file string default=""
+  flag --help -h bool default="false"
+  flag --revision uint64 default="0"
+  flag --scope string default="tenant"
+  flag --tenant string default=""
+
+command xkmsctl fido2
+  flag --help -h bool default="false"
+
+command xkmsctl fido2 authenticate
+  args "" accepts=0+
+  output derived_key error key_length message status success
+  exit 0 1
+  flag --credential-id string default="" required
+  flag --device string default=""
+  flag --help -h bool default="false"
+  flag --hex bool default="false"
+  flag --rp-id string default="go-xkms"
+  flag --salt string default="" required
+  flag --timeout duration default="30s"
+  flag --user-verification bool default="false"
+
+command xkmsctl fido2 info
+  args "" accepts=0+
+  output error manufacturer path product product_id serial_number status transport vendor_id
+  exit 0 1
+  flag --device string default=""
+  flag --help -h bool default="false"
+
+command xkmsctl fido2 list-devices
+  args "" accepts=0+
+  output devices error message status
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl fido2 register
+  args "<username>" accepts=1
+  output aaguid created credential_id error public_key relying_party salt status user_display user_name
+  exit 0 1
+  flag --device string default=""
+  flag --display-name string default=""
+  flag --help -h bool default="false"
+  flag --rp-id string default="go-xkms"
+  flag --rp-name string default="Go xKMS"
+  flag --timeout duration default="30s"
+  flag --user-verification bool default="false"
+
+command xkmsctl fido2 wait-device
+  args "" accepts=0+
+  output error message status
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --timeout duration default="1m0s"
+
+command xkmsctl frost
+  flag --help -h bool default="false"
+
+command xkmsctl frost aggregate
+  args "" accepts=0+
+  output error format signature_file size_bytes status verified
+  exit 0 1
+  flag --commitments -c string default="" required
+  flag --format string default="raw"
+  flag --help -h bool default="false"
+  flag --key-id -k string default="" required
+  flag --message -m string default=""
+  flag --message-file string default=""
+  flag --message-hex string default=""
+  flag --output -o string default="" required
+  flag --shares string default="" required
+  flag --verify bool default="true"
+
+command xkmsctl frost delete
+  args "<key-id>" accepts=1
+  output error message status
+  exit 0 1
+  flag --force -f bool default="false"
+  flag --help -h bool default="false"
+
+command xkmsctl frost import
+  args "" accepts=0+
+  output algorithm error group_public_key imported_from key_id participant_id participant_name status threshold total
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --package string default="" required
+  flag --passphrase-file string default=""
+  flag --passphrase-stdin bool default="false"
+
+command xkmsctl frost info
+  args "<key-id>" accepts=1
+  output algorithm error group_public_key key_id participant_id status
+  exit 0 1
+  flag --format -f string default="table"
+  flag --help -h bool default="false"
+  flag --show-public-key bool default="false"
+
+command xkmsctl frost keygen
+  args "" accepts=0+
+  output algorithm error exported_files exported_files[] group_public_key key_id mode package participant_id participant_name participants participants[] status threshold total
+  exit 0 1
+  flag --algorithm -a string default="FROST-Ed25519-SHA512"
+  flag --export-dir string default=""
+  flag --help -h bool default="false"
+  flag --key-id string default=""
+  flag --participant-id uint32 default="0"
+  flag --participants -p string default=""
+  flag --passphrase-file string default=""
+  flag --passphrase-stdin bool default="false"
+  flag --recipient stringSlice default="[]"
+  flag --threshold -t int default="2"
+  flag --total -n int default="3"
+
+command xkmsctl frost list
+  args "" accepts=0+
+  output [].AEADOptions.BytesTracking [].AEADOptions.BytesTrackingLimit [].AEADOptions.NonceSize [].AEADOptions.NonceTracking [].CN [].Debug [].ECCAttributes [].Exportable [].FrostAttributes.Algorithm [].FrostAttributes.GroupPublicKey [].FrostAttributes.ParticipantID [].FrostAttributes.Participants[] [].FrostAttributes.Threshold [].FrostAttributes.Total [].Hash [].KeyAlgorithm [].KeyType [].Parent [].Partition [].Password [].PasswordCache.Enabled [].PasswordCache.TTL [].QuantumAttributes.Algorithm [].RSAAttributes.KeySize [].SealData [].Sensitive [].SignatureAlgorithm [].StoreType [].SymmetricAlgorithm [].TPMAttributes.CertHandle [].TPMAttributes.CertifyInfo [].TPMAttributes.CreationTicketDigest [].TPMAttributes.Handle [].TPMAttributes.HandleType [].TPMAttributes.HashAlg [].TPMAttributes.Hierarchy [].TPMAttributes.HierarchyAuth [].TPMAttributes.Name.Buffer [].TPMAttributes.PCRSelection.PCRSelections[].Hash [].TPMAttributes.PCRSelection.PCRSelections[].PCRSelect [].TPMAttributes.PersistentHandle [].TPMAttributes.PrivateKeyBlob [].TPMAttributes.Public.AuthPolicy.Buffer [].TPMAttributes.Public.NameAlg [].TPMAttributes.Public.ObjectAttributes [].TPMAttributes.Public.ObjectAttributes.AdminWithPolicy [].TPMAttributes.Public.ObjectAttributes.Decrypt [].TPMAttributes.Public.ObjectAttributes.EncryptedDuplication [].TPMAttributes.Public.ObjectAttributes.FirmwareLimited [].TPMAttributes.Public.ObjectAttributes.FixedParent [].TPMAttributes.Public.ObjectAttributes.FixedTPM [].TPMAttributes.Public.ObjectAttributes.NoDA [].TPMAttributes.Public.ObjectAttributes.Restricted [].TPMAttributes.Public.ObjectAttributes.STClear [].TPMAttributes.Public.ObjectAttributes.SensitiveDataOrigin [].TPMAttributes.Public.ObjectAttributes.SignEncrypt [].TPMAttributes.Public.ObjectAttributes.UserWithAuth [].TPMAttributes.Public.ObjectAttributes.X509Sign [].TPMAttributes.Public.Type [].TPMAttributes.PublicKeyBytes [].TPMAttributes.Signature [].TPMAttributes.Template.AuthPolicy.Buffer [].TPMAttributes.Template.NameAlg [].TPMAttributes.Template.ObjectAttributes [].TPMAttributes.Template.ObjectAttributes.AdminWithPolicy [].TPMAttributes.Template.ObjectAttributes.Decrypt [].TPMAttributes.Template.ObjectAttributes.EncryptedDuplication [].TPMAttributes.Template.ObjectAttributes.FirmwareLimited [].TPMAttributes.Template.ObjectAttributes.FixedParent [].TPMAttributes.Template.ObjectAttributes.FixedTPM [].TPMAttributes.Template.ObjectAttributes.NoDA [].TPMAttributes.Template.ObjectAttributes.Restricted [].TPMAttributes.Template.ObjectAttributes.STClear [].TPMAttributes.Template.ObjectAttributes.SensitiveDataOrigin [].TPMAttributes.Template.ObjectAttributes.SignEncrypt [].TPMAttributes.Template.ObjectAttributes.UserWithAuth [].TPMAttributes.Template.ObjectAttributes.X509Sign [].TPMAttributes.Template.Type [].TPMPolicy [].TenantID [].WrapAttributes [].attest_level [].backend [].custody [].key_origin [].piv_slot error message status
+  exit 0 1
+  flag --format -f string default="table"
+  flag --help -h bool default="false"
+
+command xkmsctl frost recipient
+  args "" accepts=0+
+  output error public_key public_key_file recipient_id status
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --passphrase-file string default=""
+  flag --passphrase-stdin bool default="false"
+  flag --public-key-file string default=""
+
+command xkmsctl frost round1
+  args "" accepts=0+
+  output commitment_file commitments.BindingCommitment commitments.HidingCommitment commitments.ParticipantID error nonce_file nonces.BindingNonce nonces.HidingNonce participant_id session_id status
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --key-id -k string default="" required
+  flag --output -o string default="" required
+  flag --passphrase-file string default=""
+  flag --passphrase-stdin bool default="false"
+
+command xkmsctl frost round2
+  args "" accepts=0+
+  output error participant_id session_id share_file signature_share status
+  exit 0 1
+  flag --commitments -c string default="" required
+  flag --help -h bool default="false"
+  flag --key-id -k string default="" required
+  flag --message -m string default=""
+  flag --message-file string default=""
+  flag --message-hex string default=""
+  flag --nonces string default="" required
+  flag --output -o string default="" required
+  flag --passphrase-file string default=""
+  flag --passphrase-stdin bool default="false"
+
+command xkmsctl frost verify
+  args "" accepts=0+
+  output error key_id message status
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --key-id -k string default=""
+  flag --message -m string default=""
+  flag --message-file string default=""
+  flag --message-hex string default=""
+  flag --signature string default=""
+  flag --signature-hex string default=""
+
+command xkmsctl help
+  args "[command]" accepts=0+
+  flag --help -h bool default="false"
+
+command xkmsctl key
+  flag --help -h bool default="false"
+
+command xkmsctl key attest
+  args "<key-id>" accepts=1
+  output attestation_data backend certificate_chain[] error format message nonce signature signature_algorithm status
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --nonce string default=""
+  flag --output string default=""
+
+command xkmsctl key copy
+  args "<key-id> <dest-key-id>" accepts=1+
+  output error message status
+  exit 0 1
+  flag --algorithm string default="RSAES_OAEP_SHA_256"
+  flag --dest-backend string default="software"
+  flag --dest-keydir string default=""
+  flag --help -h bool default="false"
+
+command xkmsctl key decrypt
+  args "<key-id> <ciphertext>" accepts=2
+  output error plaintext status
+  exit 0 1
+  flag --aad string default=""
+  flag --hash string default="sha256"
+  flag --help -h bool default="false"
+  flag --key-version uint32 default="0"
+  flag --nonce string default=""
+  flag --padding string default="oaep"
+  flag --tag string default=""
+
+command xkmsctl key delete
+  args "<key-id>" accepts=1
+  output error message status
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --key-type string default="tls"
+
+command xkmsctl key derive-ecdh
+  args "<key-id>" accepts=1
+  output derived_key error length message status
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --info string default=""
+  flag --kdf string default="HKDF"
+  flag --kdf-hash string default="SHA-256"
+  flag --label string default=""
+  flag --length int default="32"
+  flag --output string default=""
+  flag --peer-key string default=""
+  flag --salt string default=""
+
+command xkmsctl key encrypt
+  args "<key-id> <plaintext>" accepts=2
+  output algorithm ciphertext error nonce status tag
+  exit 0 1
+  flag --aad string default=""
+  flag --help -h bool default="false"
+
+command xkmsctl key encrypt-asym
+  args "<key-id> <plaintext>" accepts=2
+  output ciphertext error status
+  exit 0 1
+  flag --hash string default="sha256"
+  flag --help -h bool default="false"
+
+command xkmsctl key export
+  args "<key-id> <output-file>" accepts=2
+  output Algorithm ImportToken Metadata{} WrappedKey error message status
+  exit 0 1
+  flag --algorithm string default="RSAES_OAEP_SHA_256"
+  flag --help -h bool default="false"
+
+command xkmsctl key export-material
+  args "<key-id>" accepts=1
+  output error key_material key_size key_type message status
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --output string default=""
+
+command xkmsctl key generate
+  args "<key-id>" accepts=1
+  output error message status
+  exit 0 1
+  flag --algorithm string default=""
+  flag --curve string default="P-256"
+  flag --exportable bool default="false"
+  flag --help -h bool default="false"
+  flag --key-algorithm string default="rsa"
+  flag --key-size int default="2048"
+  flag --key-type string default="tls"
+  flag --sensitive bool default="false"
+  flag --tpm-policy string default=""
+
+command xkmsctl key get
+  args "<key-id>" accepts=1
+  output algorithm cn ecc_curve error hash partition rsa_key_size status store type
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --key-type string default="tls"
+
+command xkmsctl key get-import-params
+  args "<key-id>" accepts=1
+  output Algorithm ExpiresAt ImportToken KeySpec WrappingPublicKey algorithm error expires_at import_token key_spec message status
+  exit 0 1
+  flag --algorithm string default="RSAES_OAEP_SHA_256"
+  flag --curve string default="P-256"
+  flag --help -h bool default="false"
+  flag --key-algorithm string default="rsa"
+  flag --key-size int default="2048"
+  flag --key-type string default="tls"
+  flag --output string default=""
+
+command xkmsctl key import
+  args "<key-id> <wrapped-key-file>" accepts=2
+  output error message status
+  exit 0 1
+  flag --aes-key-size int default="0"
+  flag --curve string default=""
+  flag --exportable bool default="true"
+  flag --hash string default=""
+  flag --help -h bool default="false"
+  flag --key-size int default="0"
+  flag --key-type string default=""
+  flag --partition string default=""
+  flag --sensitive bool default="false"
+
+command xkmsctl key list
+  args "" accepts=0+
+  output error keys status
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl key ota-image
+  flag --help -h bool default="false"
+
+command xkmsctl key ota-image create
+  args "<board-id>" accepts=1
+  output error message status
+  output-unknown the fields of result are not named in the source
+  exit 0 1
+  flag --algorithm string default="ES256"
+  flag --help -h bool default="false"
+
+command xkmsctl key ota-image export
+  args "<board-id>" accepts=1
+  output error status
+  output-unknown the fields of result are not named in the source
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl key ota-image rotate
+  args "<board-id>" accepts=1
+  output error message status
+  output-unknown the fields of result are not named in the source
+  exit 0 1
+  flag --algorithm string default="ES256"
+  flag --help -h bool default="false"
+
+command xkmsctl key ota-image sign
+  args "<board-id> <image-file>" accepts=2
+  output error signature status
+  exit 0 1
+  flag --digest bool default="false"
+  flag --help -h bool default="false"
+
+command xkmsctl key policy
+  args "<key-id>" accepts=1
+  output error status
+  output-unknown the fields of result are not named in the source
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --sealed bool default="false"
+  flag --tenant string default=""
+
+command xkmsctl key rotate
+  args "<key-id>" accepts=1
+  output error message status
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --key-type string default="tls"
+
+command xkmsctl key rotate-all
+  args "" accepts=0
+  output error status
+  output-unknown the fields of result are not named in the source
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl key sign
+  args "<key-id> <data>" accepts=2
+  output error signature status
+  exit 0 1
+  flag --hash string default="sha256"
+  flag --help -h bool default="false"
+
+command xkmsctl key signing-key
+  flag --help -h bool default="false"
+
+command xkmsctl key signing-key delete
+  args "<repository>" accepts=1
+  output error message status
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl key signing-key get
+  args "<repository>" accepts=1
+  output backend error key_id message repository status updated_at
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl key signing-key list
+  args "" accepts=0
+  output bindings[].backend bindings[].key_id bindings[].repository bindings[].updated_at error message status
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl key signing-key resolve
+  args "<repository>" accepts=1
+  output backend default error key_id message repository status
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl key signing-key set
+  args "<repository> <key-id>" accepts=2
+  output backend error key_id message repository status updated_at
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --key-backend string default=""
+
+command xkmsctl key signing-key sign
+  args "<repository> <corim-file>" accepts=2
+  output backend error key_id message signature signed_corim status
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl key state-provider
+  args "<key-id>" accepts=1
+  output error status
+  exit 0 1
+  flag --data-key string default=""
+  flag --help -h bool default="false"
+
+command xkmsctl key unwrap
+  args "<wrapped-key-file> <params-file> <output-file>" accepts=3
+  output error message status
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl key unwrap-by-id
+  args "<new-key-id>" accepts=1
+  output error message status
+  exit 0 1
+  flag --algorithm string default="AES_KEY_WRAP"
+  flag --curve string default=""
+  flag --exportable bool default="false"
+  flag --help -h bool default="false"
+  flag --key-size int default="256"
+  flag --key-type string default="symmetric"
+  flag --target-backend string default=""
+  flag --unwrapping-backend string default=""
+  flag --unwrapping-key string default=""
+  flag --wrapped-file string default=""
+
+command xkmsctl key verify
+  args "<key-id> <data> <signature>" accepts=3
+  output error message status
+  exit 0 1
+  flag --hash string default="sha256"
+  flag --help -h bool default="false"
+  flag --key-version uint32 default="0"
+
+command xkmsctl key version
+  flag --help -h bool default="false"
+
+command xkmsctl key version disable
+  args "<key-id> <version>" accepts=2
+  output error message status
+  output-unknown the fields of result are not named in the source
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl key version disable-all
+  args "<key-id>" accepts=1
+  output error message status
+  output-unknown the fields of result are not named in the source
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl key version enable
+  args "<key-id> <version>" accepts=2
+  output error message status
+  output-unknown the fields of result are not named in the source
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl key version enable-all
+  args "<key-id>" accepts=1
+  output error message status
+  output-unknown the fields of result are not named in the source
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl key version retire
+  args "<key-id> <version>" accepts=2
+  output error message status
+  output-unknown the fields of result are not named in the source
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl key versions
+  args "<key-id>" accepts=1
+  output error status
+  output-unknown the fields of result are not named in the source
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl key wrap
+  args "<key-material-file> <params-file> <output-file>" accepts=3
+  output Algorithm ImportToken Metadata{} WrappedKey error message status
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl key wrap-by-id
+  args "<target-key-id>" accepts=1
+  output algorithm error message status wrapped_key
+  exit 0 1
+  flag --algorithm string default="AES_KEY_WRAP"
+  flag --help -h bool default="false"
+  flag --output string default=""
+  flag --target-backend string default=""
+  flag --wrapping-backend string default=""
+  flag --wrapping-key string default=""
+
+command xkmsctl oidc
+  flag --help -h bool default="false"
+
+command xkmsctl oidc create
+  args "<name>" accepts=1
+  output error status
+  output-unknown the fields of result are not named in the source
+  exit 0 1
+  flag --authorization-endpoint string default=""
+  flag --client-id string default=""
+  flag --client-secret string default=""
+  flag --device-endpoint string default=""
+  flag --device-style string default=""
+  flag --help -h bool default="false"
+  flag --issuer string default=""
+  flag --owner string default=""
+  flag --refresh-margin duration default="0s"
+  flag --scope string default="user"
+  flag --scopes stringSlice default="[]"
+  flag --template string default=""
+  flag --tenant string default=""
+  flag --token-encoding string default=""
+  flag --token-endpoint string default=""
+
+command xkmsctl oidc delete
+  args "<name>" accepts=1
+  output-unknown it runs a function that github.com/jeremyhahn/go-xkms/cmd/xkmsctl.newOIDCRefCmd makes for several commands
+  flag --help -h bool default="false"
+  flag --owner string default=""
+  flag --scope string default="user"
+  flag --tenant string default=""
+
+command xkmsctl oidc get
+  args "<name>" accepts=1
+  output-unknown it runs a function that github.com/jeremyhahn/go-xkms/cmd/xkmsctl.newOIDCRefCmd makes for several commands
+  flag --help -h bool default="false"
+  flag --owner string default=""
+  flag --scope string default="user"
+  flag --tenant string default=""
+
+command xkmsctl oidc import
+  args "<name>" accepts=1
+  output error status
+  output-unknown the fields of result are not named in the source
+  exit 0 1
+  flag --access-token string default=""
+  flag --authorization-endpoint string default=""
+  flag --client-id string default=""
+  flag --client-secret string default=""
+  flag --codex-auth string default=""
+  flag --create bool default="false"
+  flag --device-endpoint string default=""
+  flag --device-style string default=""
+  flag --expires-at string default=""
+  flag --help -h bool default="false"
+  flag --id-token string default=""
+  flag --issuer string default=""
+  flag --owner string default=""
+  flag --refresh-margin duration default="0s"
+  flag --refresh-token string default=""
+  flag --scope string default="user"
+  flag --scopes stringSlice default="[]"
+  flag --template string default=""
+  flag --tenant string default=""
+  flag --token-encoding string default=""
+  flag --token-endpoint string default=""
+
+command xkmsctl oidc list
+  args "" accepts=0
+  output error status
+  output-unknown the fields of result are not named in the source
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --tenant string default=""
+
+command xkmsctl oidc login
+  args "<name>" accepts=1
+  output error status
+  output-unknown the fields of result are not named in the source
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --owner string default=""
+  flag --scope string default="user"
+  flag --tenant string default=""
+
+command xkmsctl oidc refresh
+  args "<name>" accepts=1
+  output-unknown it runs a function that github.com/jeremyhahn/go-xkms/cmd/xkmsctl.newOIDCRefCmd makes for several commands
+  flag --help -h bool default="false"
+  flag --owner string default=""
+  flag --scope string default="user"
+  flag --tenant string default=""
+
+command xkmsctl oidc templates
+  args "" accepts=0
+  output [].description [].flows[] [].issuer [].name [].refreshable [].server_usable error status
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl oidc token
+  args "<name>" accepts=1
+  output access_token error expires_at id_token message scope status token_type
+  exit 0 1
+  flag --codex-auth-out string default=""
+  flag --help -h bool default="false"
+  flag --owner string default=""
+  flag --scope string default="user"
+  flag --tenant string default=""
+
+command xkmsctl password
+  flag --help -h bool default="false"
+
+command xkmsctl password access-mode
+  args "<mode>" accepts=0-1
+  output error message status
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl password add
+  args "<name>" accepts=1
+  output created_at error id name status
+  exit 0 1
+  flag --expires-at string default=""
+  flag --folder string default=""
+  flag --help -h bool default="false"
+  flag --notes string default=""
+  flag --password string default=""
+  flag --shared bool default="false"
+  flag --tenant-id string default=""
+  flag --url string default=""
+  flag --username string default=""
+
+command xkmsctl password delete
+  args "<id>" accepts=1
+  output error message status
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --tenant-id string default=""
+
+command xkmsctl password generate
+  args "" accepts=0+
+  output error password status
+  exit 0 1
+  flag --digits bool default="true"
+  flag --help -h bool default="false"
+  flag --length int default="0"
+  flag --lower bool default="true"
+  flag --symbols bool default="true"
+  flag --upper bool default="true"
+
+command xkmsctl password get
+  args "<id>" accepts=1
+  output backend_id created_at encrypted error expires_at folder_path id name notes owner_id password read_only shared status title updated_at url username
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --tenant-id string default=""
+
+command xkmsctl password list
+  args "" accepts=0+
+  output error passwords passwords[].backend_id passwords[].created_at passwords[].encrypted passwords[].expires_at passwords[].folder_path passwords[].id passwords[].name passwords[].notes passwords[].owner_id passwords[].password passwords[].read_only passwords[].shared passwords[].title passwords[].updated_at passwords[].url passwords[].username status total
+  exit 0 1
+  flag --folder string default=""
+  flag --help -h bool default="false"
+  flag --scope string default=""
+  flag --tenant-id string default=""
+
+command xkmsctl password lock
+  args "" accepts=0+
+  output error message status
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl password status
+  args "" accepts=0+
+  output access_mode auto_unsealed barrier_sealed error is_locked password_count status
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl password unlock
+  args "" accepts=0+
+  output error message status
+  exit 0 1
+  flag --cert-file string default=""
+  flag --device string default=""
+  flag --help -h bool default="false"
+  flag --key bool default="false"
+  flag --key-file string default=""
+  flag --key-id string default=""
+  flag --passkey bool default="false"
+  flag --passphrase string default=""
+  flag --pin string default=""
+  flag --pin-stdin bool default="false"
+  flag --tpm-data-dir string default=""
+  flag --tpm-device string default="/dev/tpmrm0"
+
+command xkmsctl password update
+  args "<id>" accepts=1
+  output error message status
+  exit 0 1
+  flag --expires-at string default=""
+  flag --folder string default=""
+  flag --help -h bool default="false"
+  flag --name string default=""
+  flag --notes string default=""
+  flag --password string default=""
+  flag --tenant-id string default=""
+  flag --url string default=""
+  flag --username string default=""
+
+command xkmsctl password vault
+  flag --help -h bool default="false"
+
+command xkmsctl password vault enroll
+  args "" accepts=0+
+  output error factor.certificate_subject factor.created_at factor.credential_id factor.factor factor.id factor.key_algorithm factor.key_challenge factor.key_check factor.key_fingerprint factor.key_ref.backend factor.key_ref.key_id factor.key_ref.tpm_policy factor.label factor.prf_salt factor.rp_id recovery_code status
+  exit 0 1
+  flag --cert-file string default=""
+  flag --device string default=""
+  flag --help -h bool default="false"
+  flag --key-factor string default=""
+  flag --key-file string default=""
+  flag --key-id string default=""
+  flag --label string default=""
+  flag --passkey bool default="false"
+  flag --passphrase string default=""
+  flag --pin string default=""
+  flag --pin-stdin bool default="false"
+  flag --tpm-create bool default="false"
+  flag --tpm-data-dir string default=""
+  flag --tpm-device string default="/dev/tpmrm0"
+  flag --tpm-policy string default=""
+
+command xkmsctl password vault recover
+  args "" accepts=0+
+  output error factor.certificate_subject factor.created_at factor.credential_id factor.factor factor.id factor.key_algorithm factor.key_challenge factor.key_check factor.key_fingerprint factor.key_ref.backend factor.key_ref.key_id factor.key_ref.tpm_policy factor.label factor.prf_salt factor.rp_id recovery_code status
+  exit 0 1
+  flag --cert-file string default=""
+  flag --device string default=""
+  flag --help -h bool default="false"
+  flag --key-factor string default=""
+  flag --key-file string default=""
+  flag --key-id string default=""
+  flag --label string default=""
+  flag --passkey bool default="false"
+  flag --passphrase string default=""
+  flag --pin string default=""
+  flag --pin-stdin bool default="false"
+  flag --recovery-code string default=""
+  flag --tpm-create bool default="false"
+  flag --tpm-data-dir string default=""
+  flag --tpm-device string default="/dev/tpmrm0"
+  flag --tpm-policy string default=""
+
+command xkmsctl password vault remove
+  args "" accepts=0+
+  output error message status
+  exit 0 1
+  flag --factor-id string default=""
+  flag --help -h bool default="false"
+
+command xkmsctl password vault rotate
+  args "" accepts=0+
+  output error factor.certificate_subject factor.created_at factor.credential_id factor.factor factor.id factor.key_algorithm factor.key_challenge factor.key_check factor.key_fingerprint factor.key_ref.backend factor.key_ref.key_id factor.key_ref.tpm_policy factor.label factor.prf_salt factor.rp_id recovery_code status
+  exit 0 1
+  flag --factor-id string default=""
+  flag --help -h bool default="false"
+  flag --label string default=""
+  flag --passphrase string default=""
+
+command xkmsctl password vault status
+  args "" accepts=0+
+  output error factors[].certificate_subject factors[].created_at factors[].credential_id factors[].factor factors[].id factors[].key_algorithm factors[].key_challenge factors[].key_check factors[].key_fingerprint factors[].key_ref.backend factors[].key_ref.key_id factors[].key_ref.tpm_policy factors[].label factors[].prf_salt factors[].rp_id initialized passkey_rp_id status unlocked
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl pin
+  flag --help -h bool default="false"
+
+command xkmsctl pin lockout
+  args "" accepts=0+
+  output error failed_attempts is_locked lockout_until max_attempts recovery_seconds status
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl pin lockout-reset
+  args "" accepts=0+
+  output error message status
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --so-pin string default=""
+
+command xkmsctl pin so-change
+  args "" accepts=0+
+  output error message status
+  exit 0 1
+  flag --current-pin string default=""
+  flag --help -h bool default="false"
+  flag --new-pin string default=""
+
+command xkmsctl pin so-set
+  args "" accepts=0+
+  output error message status
+  exit 0 1
+  flag --current-pin string default=""
+  flag --help -h bool default="false"
+  flag --new-pin string default=""
+
+command xkmsctl pin so-verify
+  args "" accepts=0+
+  output error message status
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --pin string default=""
+
+command xkmsctl pin user-change
+  args "" accepts=0+
+  output error message status
+  exit 0 1
+  flag --current-pin string default=""
+  flag --help -h bool default="false"
+  flag --new-pin string default=""
+
+command xkmsctl pin user-set
+  args "" accepts=0+
+  output error message status
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --new-pin string default=""
+  flag --so-pin string default=""
+
+command xkmsctl pin user-verify
+  args "" accepts=0+
+  output error message status
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --pin string default=""
+
+command xkmsctl piv
+  flag --help -h bool default="false"
+
+command xkmsctl piv csr
+  args "<slot>" accepts=1
+  output csr error slot status
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --subject string default=""
+
+command xkmsctl piv delete
+  args "<slot>" accepts=1
+  output error slot status
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl piv export
+  args "<slot>" accepts=1
+  output certificate error format slot status
+  exit 0 1
+  flag --format string default="pem"
+  flag --help -h bool default="false"
+
+command xkmsctl piv generate
+  args "<slot>" accepts=1
+  output certificate error public_key slot status
+  exit 0 1
+  flag --algorithm string default="ecdsap256"
+  flag --help -h bool default="false"
+  flag --subject string default=""
+
+command xkmsctl piv get
+  args "<slot>" accepts=1
+  output certificate error format slot status
+  exit 0 1
+  flag --format string default="pem"
+  flag --help -h bool default="false"
+
+command xkmsctl piv import
+  args "<slot>" accepts=1
+  output error slot status
+  exit 0 1
+  flag --cert-file string default=""
+  flag --format string default="pem"
+  flag --help -h bool default="false"
+
+command xkmsctl piv list
+  args "" accepts=0+
+  output error has_more page page_size slots[].algorithm slots[].backend slots[].description slots[].fingerprint slots[].has_cert slots[].has_key slots[].issuer slots[].key_size slots[].name slots[].not_after slots[].slot slots[].subject status total
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl piv store
+  args "<slot>" accepts=1
+  output error slot status
+  exit 0 1
+  flag --cert-file string default=""
+  flag --format string default="pem"
+  flag --help -h bool default="false"
+
+command xkmsctl pkcs11
+  flag --help -h bool default="false"
+
+command xkmsctl pkcs11 connect
+  args "" accepts=0+
+  output backend_type error hardware_backed module_id security_level slot_id status
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --module string default=""
+  flag --module-id string default=""
+  flag --pin string default=""
+  flag --slot uint default="0"
+
+command xkmsctl pkcs11 disconnect
+  args "" accepts=0+
+  output error module_id slot_id status
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --module-id string default=""
+  flag --slot uint default="0"
+
+command xkmsctl pkcs11 init-token
+  args "" accepts=0+
+  output error label module_id slot_id status
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --label string default=""
+  flag --module string default=""
+  flag --module-id string default=""
+  flag --slot uint default="0"
+  flag --so-pin string default=""
+  flag --user-pin string default=""
+
+command xkmsctl pkcs11 list-modules
+  args "" accepts=0+
+  output [].display_name [].error_msg [].id [].library_path [].slots[].firmware_version [].slots[].hardware_version [].slots[].initialized [].slots[].label [].slots[].manufacturer [].slots[].model [].slots[].serial [].slots[].slot_id [].slots[].token_present [].state error status
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl pkcs11 list-tokens
+  args "" accepts=0+
+  output [].connected [].initialized [].label [].manufacturer [].model [].module_id [].module_name [].serial [].slot_id error status
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl pkcs11 probe
+  args "" accepts=0+
+  output [].display_name [].library_path error status
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl pkcs11 register
+  args "" accepts=0+
+  output display_name error library_path module_id status
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --module string default=""
+  flag --name string default=""
+
+command xkmsctl platform
+  flag --help -h bool default="false"
+
+command xkmsctl platform delete
+  args "<name>" accepts=1
+  output error message status
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl platform get
+  args "<name>" accepts=1
+  output error message name secret status
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --output string default=""
+
+command xkmsctl platform list
+  args "" accepts=0+
+  output error names names[] status total
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl platform put
+  args "<name>" accepts=1
+  output error message status
+  exit 0 1
+  flag --file string default=""
+  flag --help -h bool default="false"
+  flag --value string default=""
+
+command xkmsctl platform reseal
+  args "<name>" accepts=1
+  output error message status
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl platform status
+  args "" accepts=0+
+  output available error sealer_id secret_count secret_names[] status
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl rebalance
+  flag --help -h bool default="false"
+
+command xkmsctl rebalance execute
+  args "" accepts=0+
+  output duration failures[].error failures[].from_node failures[].shard_id failures[].step failures[].to_node final_imbalance moves_completed moves_failed
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --max-moves int default="0"
+  flag --plan string default=""
+  flag --target-balance float64 default="0"
+
+command xkmsctl rebalance plan
+  args "" accepts=0+
+  output current_imbalance estimated_duration moves[].estimated_bytes moves[].from_node moves[].shard_id moves[].to_node
+  exit 0 1
+  flag --dry-run bool default="false"
+  flag --help -h bool default="false"
+  flag --max-moves int default="0"
+  flag --out string default=""
+  flag --target-balance float64 default="0"
+
+command xkmsctl rebalance report
+  args "" accepts=0+
+  output hotspots[] imbalance_score nodes[].address nodes[].leader_count nodes[].node_id nodes[].shard_count nodes[].total_bytes nodes[].total_keys
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl rebalance stats
+  args "" accepts=0+
+  output byte_count key_count leader_id replica_count shard_id
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --shard uint64 default="1"
+
+command xkmsctl seal
+  args "<data>" accepts=0-1
+  output backend ciphertext error key_id nonce status tag tpm_private tpm_public
+  exit 0 1
+  flag --aad string default=""
+  flag --data-file string default=""
+  flag --help -h bool default="false"
+  flag --key-id string default=""
+  flag --password string default=""
+  flag --tpm-policy string default=""
+
+command xkmsctl ssh
+  flag --help -h bool default="false"
+
+command xkmsctl ssh authorized-keys aliases=authorizedkeys
+  flag --help -h bool default="false"
+
+command xkmsctl ssh authorized-keys add
+  args "" accepts=0+
+  exit 0 1
+  flag --comment string default=""
+  flag --help -h bool default="false"
+  flag --line string default=""
+  flag --name string default=""
+  flag --option stringSlice default="[]"
+  flag --owner string default="default"
+  flag --scope string default="user"
+
+command xkmsctl ssh authorized-keys emit
+  args "" accepts=0+
+  exit 0 1
+  flag --comment string default=""
+  flag --help -h bool default="false"
+  flag --line string default=""
+  flag --option stringSlice default="[]"
+
+command xkmsctl ssh authorized-keys get
+  args "" accepts=0+
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --name string default=""
+  flag --owner string default="default"
+  flag --scope string default="user"
+
+command xkmsctl ssh authorized-keys list aliases=ls
+  args "" accepts=0+
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --owner string default="default"
+  flag --scope string default="user"
+
+command xkmsctl ssh authorized-keys remove aliases=delete,rm
+  args "" accepts=0+
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --name string default=""
+  flag --owner string default="default"
+  flag --scope string default="user"
+
+command xkmsctl ssh authorized-keys verify
+  args "" accepts=0+
+  exit 0 1
+  flag --file string default=""
+  flag --help -h bool default="false"
+  flag --key string default=""
+  flag --owner string default="default"
+  flag --scope string default="user"
+
+command xkmsctl ssh keys
+  flag --help -h bool default="false"
+
+command xkmsctl ssh keys delete aliases=remove,rm
+  args "" accepts=0+
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --name string default=""
+  flag --owner string default="default"
+  flag --scope string default="user"
+
+command xkmsctl ssh keys export
+  args "" accepts=0+
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --name string default=""
+  flag --owner string default="default"
+  flag --scope string default="user"
+
+command xkmsctl ssh keys generate
+  args "" accepts=0+
+  exit 0 1
+  flag --bits int default="0"
+  flag --comment string default=""
+  flag --help -h bool default="false"
+  flag --key-backend string default=""
+  flag --name string default=""
+  flag --owner string default="default"
+  flag --scope string default="user"
+  flag --type string default="ed25519"
+
+command xkmsctl ssh keys get
+  args "" accepts=0+
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --name string default=""
+  flag --owner string default="default"
+  flag --scope string default="user"
+
+command xkmsctl ssh keys import
+  args "" accepts=0+
+  exit 0 1
+  flag --comment string default=""
+  flag --file string default=""
+  flag --help -h bool default="false"
+  flag --name string default=""
+  flag --owner string default="default"
+  flag --scope string default="user"
+
+command xkmsctl ssh keys list aliases=ls
+  args "" accepts=0+
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --owner string default="default"
+  flag --scope string default="user"
+
+command xkmsctl ssh keys sign
+  args "" accepts=0+
+  exit 0 1
+  flag --data string default="xkmsctl-ssh-sign"
+  flag --help -h bool default="false"
+  flag --name string default=""
+  flag --owner string default="default"
+  flag --scope string default="user"
+
+command xkmsctl ssh known-hosts aliases=knownhosts
+  flag --help -h bool default="false"
+
+command xkmsctl ssh known-hosts add
+  args "" accepts=0+
+  exit 0 1
+  flag --file string default=""
+  flag --help -h bool default="false"
+  flag --host string default=""
+  flag --key string default=""
+  flag --owner string default="default"
+  flag --scope string default="user"
+  flag --source string default="xkmsctl"
+
+command xkmsctl ssh known-hosts list aliases=ls
+  args "" accepts=0+
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --owner string default="default"
+  flag --scope string default="user"
+
+command xkmsctl ssh known-hosts remove aliases=delete,rm
+  args "" accepts=0+
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --host string default=""
+  flag --owner string default="default"
+  flag --scope string default="user"
+
+command xkmsctl ssh known-hosts verify
+  args "" accepts=0+
+  exit 0 1
+  flag --file string default=""
+  flag --help -h bool default="false"
+  flag --host string default=""
+  flag --key string default=""
+  flag --owner string default="default"
+  flag --scope string default="user"
+
+command xkmsctl status
+  args "" accepts=0+
+  output error message status version
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl tenant
+  flag --help -h bool default="false"
+
+command xkmsctl tenant create
+  args "" accepts=0+
+  output created_at description entitlements.allow_dedicated_raft entitlements.allow_dedicated_wal entitlements.allow_sqlite_vfs entitlements.allow_system_managed_barrier entitlements.allow_volume_storage entitlements.allowed_barrier_modes[] entitlements.allowed_isolation_modes[] entitlements.allowed_volume_pools[] error id isolation_type metadata{} name quotas.max_backups quotas.max_certificates quotas.max_collections quotas.max_database_size_bytes quotas.max_databases quotas.max_dedicated_wal_groups quotas.max_keys quotas.max_raft_groups quotas.max_replicas_per_group quotas.max_roles quotas.max_sqlite_databases quotas.max_storage_bytes quotas.max_total_replicas quotas.max_ts_metrics quotas.max_users quotas.max_vector_dims quotas.system_barrier_quota refusal.code refusal.message status updated_at volume_pool
+  exit 0 1
+  flag --admin-cert string default=""
+  flag --admin-username string default=""
+  flag --barrier-auto-unseal bool default="false"
+  flag --help -h bool default="false"
+  flag --id string default=""
+  flag --isolation string default=""
+  flag --name string default=""
+
+command xkmsctl tenant delete
+  args "" accepts=0+
+  output error message status
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --id string default=""
+
+command xkmsctl tenant list
+  args "" accepts=0+
+  output error status tenants tenants[].created_at tenants[].description tenants[].entitlements.allow_dedicated_raft tenants[].entitlements.allow_dedicated_wal tenants[].entitlements.allow_sqlite_vfs tenants[].entitlements.allow_system_managed_barrier tenants[].entitlements.allow_volume_storage tenants[].entitlements.allowed_barrier_modes[] tenants[].entitlements.allowed_isolation_modes[] tenants[].entitlements.allowed_volume_pools[] tenants[].id tenants[].isolation_type tenants[].metadata{} tenants[].name tenants[].quotas.max_backups tenants[].quotas.max_certificates tenants[].quotas.max_collections tenants[].quotas.max_database_size_bytes tenants[].quotas.max_databases tenants[].quotas.max_dedicated_wal_groups tenants[].quotas.max_keys tenants[].quotas.max_raft_groups tenants[].quotas.max_replicas_per_group tenants[].quotas.max_roles tenants[].quotas.max_sqlite_databases tenants[].quotas.max_storage_bytes tenants[].quotas.max_total_replicas tenants[].quotas.max_ts_metrics tenants[].quotas.max_users tenants[].quotas.max_vector_dims tenants[].quotas.system_barrier_quota tenants[].refusal.code tenants[].refusal.message tenants[].status tenants[].updated_at tenants[].volume_pool total
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl tenant show
+  args "" accepts=0+
+  output created_at description entitlements.allow_dedicated_raft entitlements.allow_dedicated_wal entitlements.allow_sqlite_vfs entitlements.allow_system_managed_barrier entitlements.allow_volume_storage entitlements.allowed_barrier_modes[] entitlements.allowed_isolation_modes[] entitlements.allowed_volume_pools[] error id isolation_type metadata{} name quotas.max_backups quotas.max_certificates quotas.max_collections quotas.max_database_size_bytes quotas.max_databases quotas.max_dedicated_wal_groups quotas.max_keys quotas.max_raft_groups quotas.max_replicas_per_group quotas.max_roles quotas.max_sqlite_databases quotas.max_storage_bytes quotas.max_total_replicas quotas.max_ts_metrics quotas.max_users quotas.max_vector_dims quotas.system_barrier_quota refusal.code refusal.message status updated_at volume_pool
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --id string default=""
+
+command xkmsctl tenant tpm-mode
+  args "<tenant-id> [none|shared|vtpm]" accepts=1-2
+  output error status
+  output-unknown the fields of result are not named in the source
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --owner-auth string default=""
+
+command xkmsctl tenant update-entitlements
+  args "" accepts=0+
+  output created_at description entitlements.allow_dedicated_raft entitlements.allow_dedicated_wal entitlements.allow_sqlite_vfs entitlements.allow_system_managed_barrier entitlements.allow_volume_storage entitlements.allowed_barrier_modes[] entitlements.allowed_isolation_modes[] entitlements.allowed_volume_pools[] error id isolation_type metadata{} name quotas.max_backups quotas.max_certificates quotas.max_collections quotas.max_database_size_bytes quotas.max_databases quotas.max_dedicated_wal_groups quotas.max_keys quotas.max_raft_groups quotas.max_replicas_per_group quotas.max_roles quotas.max_sqlite_databases quotas.max_storage_bytes quotas.max_total_replicas quotas.max_ts_metrics quotas.max_users quotas.max_vector_dims quotas.system_barrier_quota refusal.code refusal.message status updated_at volume_pool
+  exit 0 1
+  flag --allow-raft bool default="false"
+  flag --allow-system-managed bool default="false"
+  flag --allow-volume bool default="false"
+  flag --help -h bool default="false"
+  flag --id string default=""
+  flag --isolation-modes stringSlice default="[]"
+
+command xkmsctl tenant update-quotas
+  args "" accepts=0+
+  output created_at description entitlements.allow_dedicated_raft entitlements.allow_dedicated_wal entitlements.allow_sqlite_vfs entitlements.allow_system_managed_barrier entitlements.allow_volume_storage entitlements.allowed_barrier_modes[] entitlements.allowed_isolation_modes[] entitlements.allowed_volume_pools[] error id isolation_type metadata{} name quotas.max_backups quotas.max_certificates quotas.max_collections quotas.max_database_size_bytes quotas.max_databases quotas.max_dedicated_wal_groups quotas.max_keys quotas.max_raft_groups quotas.max_replicas_per_group quotas.max_roles quotas.max_sqlite_databases quotas.max_storage_bytes quotas.max_total_replicas quotas.max_ts_metrics quotas.max_users quotas.max_vector_dims quotas.system_barrier_quota refusal.code refusal.message status updated_at volume_pool
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --id string default=""
+  flag --max-certificates int64 default="0"
+  flag --max-collections int64 default="0"
+  flag --max-databases int64 default="0"
+  flag --max-keys int64 default="0"
+  flag --max-roles int64 default="0"
+  flag --max-storage-bytes int64 default="0"
+  flag --max-users int64 default="0"
+
+command xkmsctl tenant vtpm
+  flag --help -h bool default="false"
+
+command xkmsctl tenant vtpm start
+  args "<tenant-id>" accepts=1
+  output error status
+  output-unknown the fields of result are not named in the source
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl tenant vtpm status
+  args "<tenant-id>" accepts=1
+  output error status
+  output-unknown the fields of result are not named in the source
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl tenant vtpm stop
+  args "<tenant-id>" accepts=1
+  output error status
+  output-unknown the fields of result are not named in the source
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl tls
+  flag --help -h bool default="false"
+
+command xkmsctl tls get
+  args "<key-id>" accepts=1
+  output certificate certificate.dns_names certificate.dns_names[] certificate.issuer certificate.not_after certificate.not_before certificate.serial_number certificate.subject chain chain_length error status
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl tpm
+  flag --help -h bool default="false"
+
+command xkmsctl tpm authority
+  flag --help -h bool default="false"
+
+command xkmsctl tpm authority rotate
+  args "" accepts=0
+  output error status
+  output-unknown the fields of result are not named in the source
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --tenant string default=""
+
+command xkmsctl tpm policy
+  flag --help -h bool default="false"
+
+command xkmsctl tpm policy auto-unseal
+  args "<name>" accepts=1
+  output error status
+  output-unknown the fields of result are not named in the source
+  exit 0 1
+  flag --disable bool default="false"
+  flag --help -h bool default="false"
+  flag --tenant string default=""
+
+command xkmsctl tpm policy create
+  args "<name>" accepts=1
+  output error status
+  output-unknown the fields of result are not named in the source
+  exit 0 1
+  flag --auto-unseal bool default="false"
+  flag --bank string default=""
+  flag --branch stringArray default="[]"
+  flag --description string default=""
+  flag --help -h bool default="false"
+  flag --owner-auth string default=""
+  flag --pcrs intSlice default="[]"
+  flag --tenant string default=""
+
+command xkmsctl tpm policy delete
+  args "<name>" accepts=1
+  output error message status
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --owner-auth string default=""
+  flag --tenant string default=""
+
+command xkmsctl tpm policy describe
+  args "<name> <text>" accepts=2
+  output error status
+  output-unknown the fields of result are not named in the source
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --tenant string default=""
+
+command xkmsctl tpm policy get
+  args "<name>" accepts=1
+  output-unknown it runs a function that github.com/jeremyhahn/go-xkms/cmd/xkmsctl.newTPMPolicyNameCmd makes for several commands
+  flag --help -h bool default="false"
+  flag --tenant string default=""
+
+command xkmsctl tpm policy list
+  args "" accepts=0
+  output error status
+  output-unknown the fields of result are not named in the source
+  exit 0 1
+  flag --help -h bool default="false"
+  flag --tenant string default=""
+
+command xkmsctl tpm policy objects
+  args "<name>" accepts=1
+  output-unknown it runs a function that github.com/jeremyhahn/go-xkms/cmd/xkmsctl.newTPMPolicyNameCmd makes for several commands
+  flag --help -h bool default="false"
+  flag --tenant string default=""
+
+command xkmsctl tpm policy revoke
+  args "<name>" accepts=1
+  output-unknown it runs a function that github.com/jeremyhahn/go-xkms/cmd/xkmsctl.newTPMPolicyNameCmd makes for several commands
+  flag --help -h bool default="false"
+  flag --tenant string default=""
+
+command xkmsctl tpm policy update
+  args "<name>" accepts=1
+  output error status
+  output-unknown the fields of result are not named in the source
+  exit 0 1
+  flag --branch string default=""
+  flag --help -h bool default="false"
+  flag --reference-values string default=""
+  flag --tenant string default=""
+
+command xkmsctl tpm policy verify
+  args "<name>" accepts=1
+  output-unknown it runs a function that github.com/jeremyhahn/go-xkms/cmd/xkmsctl.newTPMPolicyNameCmd makes for several commands
+  flag --help -h bool default="false"
+  flag --tenant string default=""
+
+command xkmsctl unseal
+  args "<ciphertext>" accepts=0-1
+  output error plaintext status
+  exit 0 1
+  flag --aad string default=""
+  flag --ciphertext string default=""
+  flag --ciphertext-file string default=""
+  flag --help -h bool default="false"
+  flag --key-id string default=""
+  flag --nonce string default=""
+  flag --password string default=""
+  flag --tag string default=""
+  flag --tpm-private string default=""
+  flag --tpm-public string default=""
+
+command xkmsctl user
+  flag --help -h bool default="false"
+  flag --storage-path string default="" persistent
+
+command xkmsctl user bind-cert
+  args "<username>" accepts=1
+  output error not_after status success thumbprint username
+  exit 0 1
+  flag --cert-file string default=""
+  flag --help -h bool default="false"
+  flag --not-after int64 default="0"
+  flag --thumbprint string default=""
+
+command xkmsctl user credentials
+  args "<username>" accepts=1
+  output credentials error status total username
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl user delete
+  args "<username>" accepts=1
+  output error message status success username
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl user disable
+  args "<username>" accepts=1
+  output enabled error message status success username
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl user enable
+  args "<username>" accepts=1
+  output enabled error message status success username
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl user get
+  args "<username>" accepts=1
+  output created_at credentials display_name email enabled error last_login roles roles[] status username
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl user invite
+  flag --help -h bool default="false"
+
+command xkmsctl user invite redeem
+  args "<invite-link-or-token>" accepts=1
+  output error message method status success user_id
+  exit 0 1
+  flag --device string default=""
+  flag --help -h bool default="false"
+  flag --method string default="fido2"
+  flag --origin string default=""
+  flag --pin string default=""
+  flag --pin-stdin bool default="false"
+  flag --piv-cert-file string default=""
+  flag --tenant-id string default=""
+  flag --timeout duration default="30s"
+  flag --user-verification bool default="false"
+
+command xkmsctl user list
+  args "" accepts=0+
+  output error message status total users
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl user login
+  args "<email>" accepts=1
+  output email error message status success token
+  exit 0 1
+  flag --device string default=""
+  flag --help -h bool default="false"
+  flag --origin string default=""
+  flag --pin string default=""
+  flag --pin-stdin bool default="false"
+  flag --tenant string default=""
+  flag --timeout duration default="30s"
+  flag --user-verification bool default="false"
+
+command xkmsctl user register
+  args "<username>" accepts=1
+  output display_name error first_user invite_expires_at invite_token invite_url message pending role status success username
+  exit 0 1
+  flag --display-name string default=""
+  flag --email string default=""
+  flag --help -h bool default="false"
+  flag --role string default=""
+
+command xkmsctl user status
+  args "" accepts=0+
+  output admin_count error message requires_setup status user_count
+  exit 0 1
+  flag --help -h bool default="false"
+
+command xkmsctl user update
+  args "<username>" accepts=1
+  output enabled error roles roles[] status success username
+  exit 0 1
+  flag --disable bool default="false"
+  flag --enable bool default="false"
+  flag --help -h bool default="false"
+
+command xkmsctl version
+  args "" accepts=0+
+  output arch build_date commit error go_version os status version
+  exit 0 1
+  flag --help -h bool default="false"

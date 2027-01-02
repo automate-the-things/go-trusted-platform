@@ -13,37 +13,17 @@
 
 package initrd
 
-import "fmt"
+import (
+	"fmt"
 
-// MessageError is a typed error carrying a fully formatted message with no
-// underlying cause. It replaces inline formatted-error constructions that do not wrap
-// another error.
-type MessageError struct {
-	Msg string
-}
+	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
+)
 
-// Error implements the error interface.
-func (e *MessageError) Error() string {
-	return e.Msg
-}
+// MessageError is the shared error that carries a message and no cause.
+type MessageError = common.MessageError
 
-// WrappedError wraps an underlying cause with a contextual message while
-// preserving errors.Is / errors.As matching through Unwrap. It replaces
-// inline formatted-error constructions that wrap another error.
-type WrappedError struct {
-	Msg string
-	Err error
-}
-
-// Error implements the error interface.
-func (e *WrappedError) Error() string {
-	return e.Msg + ": " + e.Err.Error()
-}
-
-// Unwrap returns the wrapped cause.
-func (e *WrappedError) Unwrap() error {
-	return e.Err
-}
+// WrappedError is the shared error that puts a message before its cause.
+type WrappedError = common.WrappedError
 
 // CommandError pairs a failed external command's underlying error with the
 // command's combined output.
@@ -113,6 +93,32 @@ type ResealStoreError struct {
 func (e *ResealStoreError) Error() string {
 	return fmt.Sprintf("reseal refused for TPM-PCR slot(s) %v: the resealed data cannot be stored, "+
 		"the initrd has no writer for %s and %s", e.Slots, pcrPublicFile, pcrPrivateFile)
+}
+
+// The steps of ACMEIdentityClient.EnrollIdentity, as IdentityEnrollError
+// names them.
+const (
+	IdentityEnrollStepSettings    = "check the enrollment settings"
+	IdentityEnrollStepOrder       = "order the IDevID certificate"
+	IdentityEnrollStepStoreIAK    = "store the IAK certificate"
+	IdentityEnrollStepStoreIDevID = "store the IDevID certificate"
+)
+
+// IdentityEnrollError reports the step at which a node in its initrd failed
+// to enroll.
+type IdentityEnrollError struct {
+	Step string
+	Err  error
+}
+
+// Error implements the error interface.
+func (e *IdentityEnrollError) Error() string {
+	return e.Step + ": " + e.Err.Error()
+}
+
+// Unwrap returns the wrapped cause.
+func (e *IdentityEnrollError) Unwrap() error {
+	return e.Err
 }
 
 // RootDiskMissingError reports that no disk with the serial number of one part

@@ -31,14 +31,14 @@ const minFIPSHMACKeyBytes = 112 / 8
 // RUNTIME one. That is deliberate and not an oversight: nothing needs removing
 // from the binary here, and crypto/hmac's own enforcement is keyed on the
 // GODEBUG setting, so a build-tag check would disagree with it in both
-// directions. Doc 04 ruling 1 is explicit that one artifact serves both markets
-// and FIPS activation is a deployment decision, so a binary built without the
-// tag can still be run under fips140=only — and would still panic.
+// directions. FIPS mode is turned on where the binary is deployed, not only
+// where it is built: a binary built without the tag can still be run under
+// fips140=only, and without this check it would panic there.
 //
-// Refusing here is what doc 04 ruling 7 requires of an interop surface under
-// FIPS activation: restrict to approved options, or disable with a clear typed
-// error. An IPMI password shorter than 14 bytes leaves the controller
-// unreachable over RMCP+ in a FIPS deployment; Redfish over TLS is unaffected.
+// Refusing here gives the operator a typed error that names the short key and
+// the minimum length, instead of a daemon that dies in a handshake. An IPMI
+// password shorter than 14 bytes leaves the controller unreachable over RMCP+
+// in a FIPS deployment; Redfish over TLS is unaffected.
 func rmcpValidateSessionSecret(password string, kg []byte) error {
 	return rmcpValidateSessionSecretForMode(password, kg, fips140.Enabled())
 }

@@ -234,14 +234,15 @@ func certGet(ctx context.Context, t *testing.T, c *tls12OnlyController) error {
 	return err
 }
 
-// discoverViaIPMIFallthrough configures IPMI on a closed UDP port, so the
-// OEM command fails and discovery falls through to Redfish on the
+// discoverViaIPMIFallthrough configures IPMI on its standard port with the
+// OEM command unsupported, so discovery falls through to Redfish on the
 // controller.
 func discoverViaIPMIFallthrough(ctx context.Context, t *testing.T, c *tls12OnlyController) error {
+	stubIPMIOEMHostMACUnsupported(t)
 	setRedfishProbePort(t, serverPort(t, c.server))
 	cfg := c.redfishConfig(t)
 	cfg.Protocol = ProtocolIPMI
-	cfg.Port = closedTCPPort(t)
+	cfg.Port = ipmiBMCPort
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	_, err := DiscoverMACs(ctx, cfg, discardLogger())

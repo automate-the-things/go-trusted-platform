@@ -489,6 +489,42 @@ func (e ErrDeviceSerialExists) Error() string {
 	return fmt.Sprintf("device already exists with serial: %s", e.Serial)
 }
 
+// ErrNetworkPortNotAssignable is returned when a create names a network port,
+// or an update names one other than the port the record holds. Activation on
+// the SDN fabric is the only writer of the binding, because quarantine,
+// suspend and readmit act on the port it names.
+type ErrNetworkPortNotAssignable struct {
+	NetworkPortID string
+}
+
+// Error returns the error message.
+func (e ErrNetworkPortNotAssignable) Error() string {
+	return fmt.Sprintf("device network_port_id %q is not the port recorded at activation and cannot be set by a request", e.NetworkPortID)
+}
+
+// boundIdentityError is returned when a create or an update would replace
+// the recorded identity of a device whose network port activation recorded. The
+// port was confirmed for that identity, so a machine with another one is a new
+// device. To a caller it is an ErrNetworkPortNotAssignable: the record's port
+// cannot be given to another identity by a request.
+type boundIdentityError struct {
+	deviceID uint64
+	// field is the device's JSON name of the value that differs.
+	field string
+	// networkPortID is the port the record holds.
+	networkPortID string
+}
+
+// Error returns the error message.
+func (e boundIdentityError) Error() string {
+	return fmt.Sprintf("device %d has a network port recorded at activation: its %s cannot be changed by a request", e.deviceID, e.field)
+}
+
+// Unwrap returns the exported error callers classify the refusal by.
+func (e boundIdentityError) Unwrap() error {
+	return ErrNetworkPortNotAssignable{NetworkPortID: e.networkPortID}
+}
+
 // ErrDeviceRequestConflict reports a device request that sets the same field
 // flat and inside the {device:{...}} envelope to different values.
 type ErrDeviceRequestConflict struct {

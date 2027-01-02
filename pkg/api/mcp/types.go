@@ -30,6 +30,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vtpm"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
 // AuthErrorType categorizes authorization errors.
@@ -106,6 +107,10 @@ type DeviceRegisterRequest struct {
 	AttestCert string `json:"attest_cert,omitempty"`
 	SigningPub string `json:"signing_pub,omitempty"`
 	HashAlgoID uint32 `json:"hash_algo_id,omitempty"`
+
+	// NetworkPortID is recorded by activation: the device service refuses a
+	// registration that names one.
+	NetworkPortID string `json:"network_port_id,omitempty"`
 }
 
 // IAMCreateUserRequest represents a user creation request for MCP.
@@ -518,11 +523,14 @@ type IPAMPoolCreateRequest struct {
 // IPAMPoolUpdateRequest represents an IPAM pool update request for MCP.
 // CIDR is immutable and must not be specified.
 type IPAMPoolUpdateRequest struct {
-	Name                 string `json:"name,omitempty"`
-	Gateway              string `json:"gateway,omitempty"`
-	Zone                 string `json:"zone,omitempty"`
-	Description          string `json:"description,omitempty"`
-	LeaseDurationSeconds int64  `json:"lease_duration_seconds,omitempty"`
+	Name        string `json:"name,omitempty"`
+	Gateway     string `json:"gateway,omitempty"`
+	Zone        string `json:"zone,omitempty"`
+	Description string `json:"description,omitempty"`
+	// LeaseDurationSeconds is the new default lease time; 0 means that
+	// allocations never expire, and nil or a negative number keeps the pool's
+	// lease time.
+	LeaseDurationSeconds *int64 `json:"lease_duration_seconds,omitempty"`
 	// Reserved replaces the never-allocatable prefixes when non-nil (an
 	// empty list clears them); nil keeps them.
 	Reserved []string `json:"reserved,omitempty"`
@@ -843,7 +851,7 @@ type ServiceProvider interface {
 	CAIssue(ctx context.Context, req *CAIssueRequest) (interface{}, error)
 	CASignCSR(ctx context.Context, req *CASignCSRRequest) (interface{}, error)
 	CAGet(ctx context.Context, serial string, includePEM, includeDER bool) (interface{}, error)
-	CAList(ctx context.Context, limit int, cursor string, status string) (interface{}, error)
+	CAList(ctx context.Context, req *platformv1.ListCertificatesRequest) (interface{}, error)
 	CARevoke(ctx context.Context, serial string, reason int, deleteKeys bool) (interface{}, error)
 	CARenew(ctx context.Context, serial string, extendDays int, preserveAttrs bool) (interface{}, error)
 	CAVerify(ctx context.Context, certificatePEM string, certificateDER []byte, checkRevoked bool) (interface{}, error)
@@ -897,7 +905,7 @@ type ServiceProvider interface {
 	KMSCreateKey(ctx context.Context, req *KMSCreateKeyRequest) (interface{}, error)
 	KMSDeleteKey(ctx context.Context, keyID string) error
 	KMSGetKey(ctx context.Context, keyID string, version uint64) (interface{}, error)
-	KMSListKeys(ctx context.Context, limit int, offset int) (interface{}, error)
+	KMSListKeys(ctx context.Context, limit int, cursor string) (interface{}, error)
 	KMSRotateKey(ctx context.Context, keyID string) (interface{}, error)
 	KMSExportPublicKey(ctx context.Context, req *KMSExportPublicKeyRequest) (interface{}, error)
 
@@ -973,6 +981,7 @@ type ServiceProvider interface {
 	IDevIDCSR(ctx context.Context, req *IDevIDCSRMCPRequest) (interface{}, error)
 	IDevIDInstallCert(ctx context.Context, certificatePEM string) (interface{}, error)
 	IDevIDGetCert(ctx context.Context, includePEM bool) (interface{}, error)
+	IDevIDGetChain(ctx context.Context, includePEM bool) (interface{}, error)
 	IDevIDDeleteCert(ctx context.Context) error
 	IDevIDExists(ctx context.Context) (bool, error)
 

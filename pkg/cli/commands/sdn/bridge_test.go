@@ -3,6 +3,10 @@ package sdn
 import (
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 	sdnsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/sdn"
 )
 
@@ -154,4 +158,44 @@ func containsStr(s, substr string) bool {
 		}
 	}
 	return false
+}
+
+func TestBridgeGetCommand_LongDescription(t *testing.T) {
+	cmd := newBridgeGetCommand(func() *cli.CommonFlags { return &cli.CommonFlags{} })
+	assert.Equal(t, "get <bridge-id>", cmd.Use)
+	assert.NotEmpty(t, cmd.Long)
+	assert.NotNil(t, cmd.RunE)
+}
+
+// parseBridgeType is called BEFORE NewBaseCommand, so invalid type errors first.
+// Valid type + nil context -> ErrNoContextSet.
+
+func TestRunBridgeCreate_NoContext(t *testing.T) {
+	err := runBridgeCreate(noContextFlags(), "br0", "test-bridge", "ovs",
+		"desc", "0000000000000001", "secure", true, false, 1500)
+	assertNoContextError(t, err)
+}
+
+func TestRunBridgeCreate_InvalidBridgeType(t *testing.T) {
+	err := runBridgeCreate(noContextFlags(), "br0", "test-bridge", "invalid-type",
+		"desc", "", "", false, false, 0)
+	require.Error(t, err)
+	assert.IsType(t, ErrInvalidBridgeType{}, err)
+}
+
+// Tests that go through cmd.RunE cover the command wiring and the run
+// function's NoContext branch in one call.
+func TestRunBridgeGet_NoContext(t *testing.T) {
+	cmd := newBridgeGetCommand(noContextFlags)
+	assertNoContextError(t, cmd.RunE(cmd, []string{"br0"}))
+}
+
+func TestRunBridgeList_NoContext(t *testing.T) {
+	cmd := newBridgeListCommand(noContextFlags)
+	assertNoContextError(t, cmd.RunE(cmd, nil))
+}
+
+func TestRunBridgeDelete_NoContext(t *testing.T) {
+	cmd := newBridgeDeleteCommand(noContextFlags)
+	assertNoContextError(t, cmd.RunE(cmd, []string{"br0"}))
 }

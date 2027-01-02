@@ -122,6 +122,7 @@ func selfHostedQuicBaaS(fset *token.FileSet, name string, src any) ([]SelfHosted
 // TestIntegrationSuites_UseTheRunnerDaemon fails when any file under
 // test/integration constructs its own QuicBaaS server.
 func TestIntegrationSuites_UseTheRunnerDaemon(t *testing.T) {
+	t.Parallel()
 	root := moduleRoot(t)
 	fset := token.NewFileSet()
 

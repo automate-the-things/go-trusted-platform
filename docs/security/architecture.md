@@ -71,8 +71,8 @@ Eleven embedded policies:
 
 | File / policy name | Rego package | Subject |
 |---|---|---|
-| `host.rego` | `attestation.host` | Host attestation evidence |
-| `vm.rego` | `attestation.vm` | VM attestation evidence; a VM is confidential only when `input.appraised_platform_class` is in `data.confidential_platform_classes`, never by its own statement ([`docs/tdx/architecture.md`](../tdx/architecture.md)) |
+| `host.rego` | `attestation.host` | The Verifier's result on a host's evidence, and the lowest firmware version |
+| `vm.rego` | `attestation.vm` | The Verifier's result on a VM's evidence, and the VM's identity; a VM is confidential only when `input.appraised_platform_class` is in `data.confidential_platform_classes`, never by its own statement ([`docs/tdx/architecture.md`](../tdx/architecture.md)) |
 | `container.rego` | `attestation.container` | Container admission |
 | `image.rego` | `attestation.image` | Image admission |
 | `quote.rego` | `attestation.quote` | TPM quote acceptance |
@@ -89,6 +89,17 @@ Three of the eleven have a caller: `proxy_authz` (when a proxy route names it),
 three `container.builtin.*` policies are evaluated by
 `pkg/compute/container.NewContainerPolicyEvaluator`, which no component
 constructs.
+
+**No embedded policy holds or reads a reference value.** go-xkms's Verifier
+holds the reference values and compares register, launch and runtime
+measurements with them. `host` and `vm` take its result as
+`input.verifier_result` and allow only when its `verified` field is the boolean
+`true`; without a result they refuse. They ignore measurements in the input and
+values in the data to compare them with. The engine cannot tell who wrote the
+result: a caller must hand over what the Verifier answered, never what the
+subject sent. `pkg/arch/policy_modules_test.go` reads every embedded policy and
+fails on one that names a measurement or a reference value, or writes out a
+digest.
 
 The SDN port decision is asked of `pkg/sdn/policy.PortDecider`, whose
 `OPAPortDecider` evaluates `sdn_port` on this engine; the port state machine

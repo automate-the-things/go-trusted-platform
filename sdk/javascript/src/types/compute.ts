@@ -676,6 +676,24 @@ export interface VMMigrationSpec {
   macAddress?: string;
   /** Source guest arch: "x86_64" | "aarch64"; empty means x86_64 */
   arch?: string;
+  /** Every network interface, the management interface first; without it, the one interface of networkMode and macAddress */
+  interfaces?: VMMigrationInterface[];
+}
+
+/** Network interface a migrating guest arrives with (proto VMMigrationInterface) */
+export interface VMMigrationInterface {
+  /** Interface id */
+  id: string;
+  /** Network name; empty means the network of the host's bridge */
+  network?: string;
+  /** MAC address */
+  macAddress?: string;
+  /** IP addresses */
+  ipAddresses?: string[];
+  /** PCIe root port the device is on; empty for the management interface */
+  rootPort?: string;
+  /** True for the management interface */
+  management?: boolean;
 }
 
 /** Ask the destination to ready a receiver for an incoming VM */
@@ -744,6 +762,32 @@ export interface DeleteContainerRequest {
 export interface GetContainerRequest {
   /** Container ID */
   id: string;
+}
+
+/**
+ * One page of a VM's log (ReadVMLogsRequest).
+ */
+export interface ReadVMLogsRequest {
+  /** VM ID */
+  id: string;
+  /** Leaves out entries before this time (RFC 3339) */
+  since?: string;
+  /** Leaves out entries after this time (RFC 3339) */
+  until?: string;
+  /** Most entries in the page, 1 to 5000; 500 when unset */
+  lines?: number;
+  /** `nextCursor` of the page before; unset starts at the oldest entry */
+  cursor?: string;
+}
+
+/**
+ * One page of a container's log (ReadContainerLogsRequest).
+ */
+export interface ReadContainerLogsRequest extends ReadVMLogsRequest {
+  /** Read the standard output; with neither output set, both are read */
+  stdout?: boolean;
+  /** Read the standard error; with neither output set, both are read */
+  stderr?: boolean;
 }
 
 /**
@@ -1068,6 +1112,26 @@ export interface ListContainersResponse {
     totalPages: number;
     totalItems: number;
   };
+}
+
+/**
+ * One entry of a log page
+ */
+export interface LogPageEntry extends Omit<LogEntry, 'timestamp'> {
+  /** Time of the entry (RFC 3339); null when the runtime keeps none */
+  timestamp: string | null;
+}
+
+/**
+ * One page of a log, oldest entry first (ReadLogsResponse).
+ */
+export interface ReadLogsResponse {
+  /** Entries */
+  entries: LogPageEntry[];
+  /** Continues after this page; set at the end too, for a later read */
+  nextCursor: string;
+  /** Whether the log held no further entry when the page was read */
+  end: boolean;
 }
 
 /**

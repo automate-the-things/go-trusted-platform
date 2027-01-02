@@ -425,7 +425,7 @@ func testRecordAdd(t *testing.T, ctx context.Context, cmd DNSCommands, prefix st
 			ZoneName:   zoneName,
 			Name:       "www." + zoneName,
 			RecordType: "A",
-			Value:      "192.168.1.100",
+			Value:      "192.0.2.100",
 			TTL:        3600,
 		}
 
@@ -434,7 +434,7 @@ func testRecordAdd(t *testing.T, ctx context.Context, cmd DNSCommands, prefix st
 		require.NotNil(t, result, "Result should not be nil")
 		assert.Equal(t, "www."+zoneName, result.Name, "Record name should match")
 		assert.Equal(t, "A", result.RecordType, "Record type should be A")
-		assert.Equal(t, "192.168.1.100", result.Value, "Value should match")
+		assert.Equal(t, "192.0.2.100", result.Value, "Value should match")
 	})
 
 	t.Run("AddMXRecord", func(t *testing.T) {
@@ -458,7 +458,7 @@ func testRecordAdd(t *testing.T, ctx context.Context, cmd DNSCommands, prefix st
 			ZoneName:   zoneName,
 			Name:       "",
 			RecordType: "A",
-			Value:      "192.168.1.100",
+			Value:      "192.0.2.100",
 		}
 
 		_, err := cmd.AddRecord(testCtx, opts)
@@ -484,7 +484,7 @@ func testRecordGet(t *testing.T, ctx context.Context, cmd DNSCommands, prefix st
 		ZoneName:   zoneName,
 		Name:       recordName,
 		RecordType: "A",
-		Value:      "192.168.1.200",
+		Value:      "192.0.2.200",
 		TTL:        7200,
 	}
 	_, err = cmd.AddRecord(testCtx, addOpts)
@@ -496,7 +496,7 @@ func testRecordGet(t *testing.T, ctx context.Context, cmd DNSCommands, prefix st
 		require.NotNil(t, result, "Result should not be nil")
 		assert.Equal(t, recordName, result.Name, "Record name should match")
 		assert.Equal(t, "A", result.RecordType, "Record type should match")
-		assert.Equal(t, "192.168.1.200", result.Value, "Value should match")
+		assert.Equal(t, "192.0.2.200", result.Value, "Value should match")
 		assert.Equal(t, uint32(7200), result.TTL, "TTL should match")
 	})
 
@@ -529,7 +529,7 @@ func testRecordUpdate(t *testing.T, ctx context.Context, cmd DNSCommands, prefix
 		ZoneName:   zoneName,
 		Name:       recordName,
 		RecordType: "A",
-		Value:      "10.0.0.1",
+		Value:      "198.51.100.1",
 		TTL:        3600,
 	}
 	_, err = cmd.AddRecord(testCtx, addOpts)
@@ -540,14 +540,14 @@ func testRecordUpdate(t *testing.T, ctx context.Context, cmd DNSCommands, prefix
 			ZoneName:   zoneName,
 			Name:       recordName,
 			RecordType: "A",
-			Value:      "10.0.0.2",
+			Value:      "198.51.100.2",
 			TTL:        3600,
 		}
 
 		result, err := cmd.UpdateRecord(testCtx, updateOpts)
 		require.NoError(t, err, "UpdateRecord should succeed")
 		require.NotNil(t, result, "Result should not be nil")
-		assert.Equal(t, "10.0.0.2", result.Value, "Value should be updated")
+		assert.Equal(t, "198.51.100.2", result.Value, "Value should be updated")
 	})
 
 	t.Run("UpdateRecordTTL", func(t *testing.T) {
@@ -555,7 +555,7 @@ func testRecordUpdate(t *testing.T, ctx context.Context, cmd DNSCommands, prefix
 			ZoneName:   zoneName,
 			Name:       recordName,
 			RecordType: "A",
-			Value:      "10.0.0.2",
+			Value:      "198.51.100.2",
 			TTL:        7200,
 		}
 
@@ -570,7 +570,7 @@ func testRecordUpdate(t *testing.T, ctx context.Context, cmd DNSCommands, prefix
 			ZoneName:   zoneName,
 			Name:       "nonexistent." + zoneName,
 			RecordType: "A",
-			Value:      "10.0.0.3",
+			Value:      "198.51.100.3",
 			TTL:        3600,
 		}
 
@@ -594,8 +594,8 @@ func testRecordList(t *testing.T, ctx context.Context, cmd DNSCommands, prefix s
 
 	// Add various records
 	records := []AddRecordOptions{
-		{ZoneName: zoneName, Name: "www." + zoneName, RecordType: "A", Value: "192.168.1.1", TTL: 3600},
-		{ZoneName: zoneName, Name: "api." + zoneName, RecordType: "A", Value: "192.168.1.2", TTL: 3600},
+		{ZoneName: zoneName, Name: "www." + zoneName, RecordType: "A", Value: "192.0.2.1", TTL: 3600},
+		{ZoneName: zoneName, Name: "api." + zoneName, RecordType: "A", Value: "192.0.2.2", TTL: 3600},
 		{ZoneName: zoneName, Name: zoneName, RecordType: "MX", Value: "mail." + zoneName, TTL: 3600, Priority: 10},
 		{ZoneName: zoneName, Name: zoneName, RecordType: "TXT", Value: "v=spf1 include:_spf.test. ~all", TTL: 3600},
 	}
@@ -651,7 +651,7 @@ func testRecordDelete(t *testing.T, ctx context.Context, cmd DNSCommands, prefix
 		ZoneName:   zoneName,
 		Name:       recordName,
 		RecordType: "A",
-		Value:      "192.168.1.99",
+		Value:      "192.0.2.99",
 		TTL:        3600,
 	}
 	_, err = cmd.AddRecord(testCtx, addOpts)
@@ -690,7 +690,7 @@ func testRecordTypeA(t *testing.T, ctx context.Context, cmd DNSCommands, prefix 
 	require.NoError(t, err, "Setup: CreateZone should succeed")
 
 	t.Run("AddMultipleARecords", func(t *testing.T) {
-		ips := []string{"192.168.1.1", "192.168.1.2", "192.168.1.3"}
+		ips := []string{"192.0.2.1", "192.0.2.2", "192.0.2.3"}
 		for i, ip := range ips {
 			opts := AddRecordOptions{
 				ZoneName:   zoneName,
@@ -750,7 +750,7 @@ func testRecordTypeAAAA(t *testing.T, ctx context.Context, cmd DNSCommands, pref
 			ZoneName:   zoneName,
 			Name:       "invalid." + zoneName,
 			RecordType: "AAAA",
-			Value:      "192.168.1.1", // IPv4, not IPv6
+			Value:      "192.0.2.1", // IPv4, not IPv6
 			TTL:        3600,
 		}
 
@@ -773,7 +773,7 @@ func testRecordTypeCNAME(t *testing.T, ctx context.Context, cmd DNSCommands, pre
 		ZoneName:   zoneName,
 		Name:       "server." + zoneName,
 		RecordType: "A",
-		Value:      "192.168.1.10",
+		Value:      "192.0.2.10",
 		TTL:        3600,
 	})
 	require.NoError(t, err, "Setup: AddRecord for A should succeed")
@@ -969,7 +969,7 @@ func testResolve(t *testing.T, ctx context.Context, cmd DNSCommands, prefix stri
 		ZoneName:   zoneName,
 		Name:       "resolve." + zoneName,
 		RecordType: "A",
-		Value:      "10.20.30.40",
+		Value:      "203.0.113.40",
 		TTL:        3600,
 	})
 	require.NoError(t, err, "Setup: AddRecord should succeed")
@@ -980,7 +980,7 @@ func testResolve(t *testing.T, ctx context.Context, cmd DNSCommands, prefix stri
 		require.NotNil(t, result, "Result should not be nil")
 		assert.Equal(t, "resolve."+zoneName, result.Name, "Name should match")
 		assert.Equal(t, "A", result.RecordType, "Type should be A")
-		assert.Contains(t, result.Values, "10.20.30.40", "Values should contain IP")
+		assert.Contains(t, result.Values, "203.0.113.40", "Values should contain IP")
 		assert.Greater(t, result.TTL, uint32(0), "TTL should be positive")
 	})
 

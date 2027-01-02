@@ -18,6 +18,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 
@@ -159,57 +160,43 @@ func (a *InMemoryAllocator) Renew(ctx context.Context, mac net.HardwareAddr) err
 // findAvailableIP finds an available IP address in the configured range.
 // Must be called with lock held.
 func (a *InMemoryAllocator) findAvailableIP() net.IP {
-	// Start from nextIP
-	current := make(net.IP, len(a.nextIP))
-	copy(current, a.nextIP)
+	ip, next := scanAvailableIP(a.nextIP, a.rangeStart, a.rangeEnd, a.leases, a.now())
+	a.nextIP = next
+	return ip
+}
 
-	// Search for available IP
-	for compareIPs(current, a.rangeEnd) <= 0 {
-		// Check if IP is in use
-		inUse := false
-		for _, l := range a.leases {
-			if l.IP.Equal(current) && a.now().Before(l.ExpiresAt) {
-				inUse = true
-				break
+// scanAvailableIP returns the first address of start..end that no lease holds
+// at now, and the address the next scan starts from. The scan runs from next
+// to end and then wraps to the part of the range before next. It returns a nil
+// address and next unchanged when every address is held.
+func scanAvailableIP(next, start, end net.IP, leases map[string]*Lease, now time.Time) (net.IP, net.IP) {
+	inUse := func(ip net.IP) bool {
+		for _, l := range leases {
+			if l.IP.Equal(ip) && now.Before(l.ExpiresAt) {
+				return true
 			}
 		}
-
-		if !inUse {
-			// Found available IP, update nextIP for next search
-			a.nextIP = incrementIP(current)
-			if compareIPs(a.nextIP, a.rangeEnd) > 0 {
-				a.nextIP = make(net.IP, len(a.rangeStart))
-				copy(a.nextIP, a.rangeStart)
-			}
-			return current
-		}
-
-		current = incrementIP(current)
+		return false
 	}
 
-	// Wrap around to start of range
-	current = make(net.IP, len(a.rangeStart))
-	copy(current, a.rangeStart)
-
-	for compareIPs(current, a.nextIP) < 0 {
-		// Check if IP is in use
-		inUse := false
-		for _, l := range a.leases {
-			if l.IP.Equal(current) && a.now().Before(l.ExpiresAt) {
-				inUse = true
-				break
-			}
+	for current := slices.Clone(next); compareIPs(current, end) <= 0; current = incrementIP(current) {
+		if inUse(current) {
+			continue
 		}
-
-		if !inUse {
-			a.nextIP = incrementIP(current)
-			return current
+		following := incrementIP(current)
+		if compareIPs(following, end) > 0 {
+			following = slices.Clone(start)
 		}
-
-		current = incrementIP(current)
+		return current, following
 	}
 
-	return nil
+	for current := slices.Clone(start); compareIPs(current, next) < 0; current = incrementIP(current) {
+		if !inUse(current) {
+			return current, incrementIP(current)
+		}
+	}
+
+	return nil, next
 }
 
 // IPAMAllocator wraps pkg/ipam for use with the PXE DHCP server.

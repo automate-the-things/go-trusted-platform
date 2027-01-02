@@ -28,6 +28,7 @@ import type {
   ListAllocationsResponse,
   GatewaySnapshot,
   ListGatewayStateResponse,
+  GatewayAdmittedVTEP,
   GetNAT64StatusResponse,
   IPAMPoolRecord,
   IPAMPoolCreateRequest,
@@ -39,15 +40,23 @@ import type {
   LBVIP,
   ListVIPsResponse,
   LBStatus,
+  PerfFlowsRequest,
+  PerfFlowsResult,
   PerfDatapath,
   PerfConntrack,
 } from '../types/gateway.js';
 
 /**
- * Base path of the IPAM pool, load balancer and datapath counter surfaces
- * (rest/gateway/ipam.go, lb.go and perf.go).
+ * Base path of the IPAM pool, load balancer, flow measurement and datapath
+ * counter surfaces (rest/gateway/ipam.go, lb.go and perf.go).
  */
 const SDN_GATEWAY_BASE = '/v1/sdn/gateway';
+
+/**
+ * How long getPerfFlows waits for its answer: the time the server gives a run
+ * and its clean-up (perfFlowsReplyWindow in rest/gateway/perf.go).
+ */
+const PERF_FLOWS_TIMEOUT_MS = 120_000;
 
 /** A pool on the snake_case wire of rest/gateway/ipam.go. */
 interface WireIPAMPool {
@@ -233,6 +242,15 @@ interface WireLBStatus {
   timestamp: string;
 }
 
+/** The result of a flow measurement on the wire of rest/gateway/perf.go. */
+interface WirePerfFlows {
+  installed: number;
+  duration_ns: number;
+  flows_per_second: number;
+  batched: boolean;
+  bridge: string;
+}
+
 /** The datapath counters on the wire of rest/gateway/perf.go. */
 interface WirePerfDatapath {
   hits: number;
@@ -313,6 +331,35 @@ function fromWireLBStatus(wire: WireLBStatus): LBStatus {
   return status;
 }
 
+/**
+ * Builds the measurement body from the fields the caller set. It is always an
+ * object, because the server refuses a request without a body.
+ */
+function toWirePerfFlows(request: PerfFlowsRequest): Record<string, unknown> {
+  const body: Record<string, unknown> = {};
+  if (request.count !== undefined) {
+    body.count = request.count;
+  }
+  if (request.batch !== undefined) {
+    body.batch = request.batch;
+  }
+  if (request.bridge !== undefined) {
+    body.bridge = request.bridge;
+  }
+  return body;
+}
+
+/** Maps the wire result of a flow measurement to the SDK type. */
+function fromWirePerfFlows(wire: WirePerfFlows): PerfFlowsResult {
+  return {
+    installed: wire.installed,
+    durationNs: wire.duration_ns,
+    flowsPerSecond: wire.flows_per_second,
+    batched: wire.batched,
+    bridge: wire.bridge,
+  };
+}
+
 /** Maps the wire datapath counters to the SDK type. */
 function fromWirePerfDatapath(wire: WirePerfDatapath): PerfDatapath {
   return {
@@ -329,6 +376,41 @@ function fromWirePerfDatapath(wire: WirePerfDatapath): PerfDatapath {
 /** Maps the wire conntrack summary to the SDK type. */
 function fromWirePerfConntrack(wire: WirePerfConntrack): PerfConntrack {
   return { totalEntries: wire.total_entries, perZone: wire.per_zone };
+}
+
+/**
+ * An admitted VTEP in the protobuf JSON of rest/gateway/vteps.go. A 64-bit id
+ * is a decimal string. Protobuf JSON may leave out a field without a value,
+ * and writes an unset time as null.
+ */
+interface WireAdmittedVTEP {
+  vtep?: string;
+  deviceId?: string;
+  hostId?: string;
+  serial?: string;
+  hostname?: string;
+  allocationId?: string;
+  baselineSource?: string;
+  profileId?: string;
+  verdictAt?: string | null;
+}
+
+/** Maps a wire VTEP to the SDK type; a field left out has its zero value. */
+function fromWireAdmittedVTEP(wire: WireAdmittedVTEP): GatewayAdmittedVTEP {
+  const vtep: GatewayAdmittedVTEP = {
+    vtep: wire.vtep ?? '',
+    deviceId: wire.deviceId ?? '0',
+    hostId: wire.hostId ?? '',
+    serial: wire.serial ?? '',
+    hostname: wire.hostname ?? '',
+    allocationId: wire.allocationId ?? '',
+    baselineSource: wire.baselineSource ?? '',
+    profileId: wire.profileId ?? '0',
+  };
+  if (wire.verdictAt !== undefined && wire.verdictAt !== null) {
+    vtep.verdictAt = wire.verdictAt;
+  }
+  return vtep;
 }
 
 /**
@@ -444,6 +526,44 @@ export class GatewayService extends BaseService {
    */
   async deleteState(gatewayId: string): Promise<ApiResponse<void>> {
     return this.client.delete(this.buildUrl(`/state/${encodeURIComponent(gatewayId)}`));
+  }
+
+  // =========================================================================
+  // Admitted VTEPs (/v1/sdn/gateway/overlay/vteps)
+  // =========================================================================
+
+  /**
+   * List the VTEPs a gateway reported as admitted to its overlay.
+   *
+   * A gateway that reports no overlay section answers 503, not an empty list.
+   *
+   * @param gatewayId - The reporting gateway's id; an empty id reads the
+   *   gateway of the server's own node
+   * @returns The admitted VTEPs
+   */
+  async listAdmittedVTEPs(gatewayId: string): Promise<ApiResponse<GatewayAdmittedVTEP[]>> {
+    const response = await this.client.get<{ vteps?: WireAdmittedVTEP[] }>(
+      this.buildUrlUnder(SDN_GATEWAY_BASE, `/overlay/vteps?gateway_id=${encodeURIComponent(gatewayId)}`)
+    );
+    return mapDataResponse(response, (wire) => (wire.vteps ?? []).map(fromWireAdmittedVTEP));
+  }
+
+  /**
+   * Get one VTEP a gateway reported as admitted to its overlay.
+   *
+   * @param vtep - Tunnel endpoint address, IPv4 or IPv6
+   * @param gatewayId - The reporting gateway's id; an empty id reads the
+   *   gateway of the server's own node
+   * @returns The admitted VTEP
+   */
+  async getAdmittedVTEP(vtep: string, gatewayId: string): Promise<ApiResponse<GatewayAdmittedVTEP>> {
+    const response = await this.client.get<{ vtep: WireAdmittedVTEP }>(
+      this.buildUrlUnder(
+        SDN_GATEWAY_BASE,
+        `/overlay/vteps/${this.encodePathSegment(vtep)}?gateway_id=${encodeURIComponent(gatewayId)}`
+      )
+    );
+    return mapDataResponse(response, (wire) => fromWireAdmittedVTEP(wire.vtep));
   }
 
   // =========================================================================
@@ -743,8 +863,29 @@ export class GatewayService extends BaseService {
   }
 
   // =========================================================================
-  // Datapath Counters (/v1/sdn/gateway/perf)
+  // Flow Measurement and Datapath Counters (/v1/sdn/gateway/perf)
   // =========================================================================
+
+  /**
+   * Measure how fast the server programs flows.
+   *
+   * The run installs flows on a live bridge and then removes them. The request
+   * is sent once and never retried: when the answer is lost, a replay would
+   * start a second run. It waits up to two minutes for the answer, whatever
+   * the client's own request timeout is.
+   *
+   * @param request - Flow count, batching and bridge; the server's defaults
+   *   for what is omitted
+   * @returns The measured result
+   */
+  async getPerfFlows(request: PerfFlowsRequest = {}): Promise<ApiResponse<PerfFlowsResult>> {
+    const response = await this.client.post<WirePerfFlows>(
+      this.buildUrlUnder(SDN_GATEWAY_BASE, '/perf/flows'),
+      toWirePerfFlows(request),
+      { retry: { enabled: false }, timeout: PERF_FLOWS_TIMEOUT_MS }
+    );
+    return mapDataResponse(response, fromWirePerfFlows);
+  }
 
   /**
    * Get the flow-table counters of the datapath

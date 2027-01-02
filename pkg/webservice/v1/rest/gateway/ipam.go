@@ -41,14 +41,20 @@ const ipamBasePath = "/sdn/gateway/ipam"
 // The JSON contract is snake_case to match the documented surface —
 // protorest/protojson is deliberately not used here.
 type IPAMPoolRequest struct {
-	ID                     string `json:"id,omitempty"`
-	Name                   string `json:"name,omitempty"`
-	CIDR                   string `json:"cidr,omitempty"`
-	Gateway                string `json:"gateway,omitempty"`
-	Zone                   string `json:"zone,omitempty"`
-	Description            string `json:"description,omitempty"`
-	DefaultLeaseDurationNs int64  `json:"default_lease_duration_nanos,omitempty"`
-	InactivityTimeoutNs    int64  `json:"inactivity_timeout_nanos,omitempty"`
+	ID          string `json:"id,omitempty"`
+	Name        string `json:"name,omitempty"`
+	CIDR        string `json:"cidr,omitempty"`
+	Gateway     string `json:"gateway,omitempty"`
+	Zone        string `json:"zone,omitempty"`
+	Description string `json:"description,omitempty"`
+	// DefaultLeaseDurationNs is the default lease time; 0 means that
+	// allocations never expire. On update, an omitted, null or negative value
+	// keeps the pool's lease time.
+	DefaultLeaseDurationNs *int64 `json:"default_lease_duration_nanos,omitempty"`
+	// InactivityTimeoutNs is the inactivity timeout; 0 stores no timeout,
+	// which leaves the choice to the allocator. On update, an omitted, null or
+	// negative value keeps the pool's timeout.
+	InactivityTimeoutNs *int64 `json:"inactivity_timeout_nanos,omitempty"`
 	// Reserved lists never-allocatable prefixes. On update, an omitted
 	// field keeps the pool's list and an empty list clears it.
 	Reserved []string `json:"reserved,omitempty"`
@@ -143,6 +149,7 @@ type IPAMRouter struct {
 	logger     *logging.Logger
 	server     platformv1.GatewayServiceServer
 	respWriter response.HttpWriter
+	operatorAccess
 	router.WebServiceRouter
 }
 
@@ -155,29 +162,30 @@ func NewIPAMRouter(
 	return &IPAMRouter{logger: logger, server: server, respWriter: respWriter}
 }
 
-// RegisterRoutes mounts the IPAM CRUD routes.
+// RegisterRoutes mounts the IPAM CRUD routes. Each needs the admin role (the
+// parent's gate), the system tenant and the scope of its RPC.
 //
-//	POST   /api/v1/sdn/gateway/ipam/pools             - CreateIPAMPool
-//	GET    /api/v1/sdn/gateway/ipam/pools             - ListIPAMPools (?zone=)
-//	GET    /api/v1/sdn/gateway/ipam/pools/{id}        - GetIPAMPool
-//	PUT    /api/v1/sdn/gateway/ipam/pools/{id}        - UpdateIPAMPool
-//	DELETE /api/v1/sdn/gateway/ipam/pools/{id}        - DeleteIPAMPool
-//	POST   /api/v1/sdn/gateway/ipam/allocations       - AllocateIP
-//	GET    /api/v1/sdn/gateway/ipam/allocations       - ListAllocations (?pool_id=)
-//	DELETE /api/v1/sdn/gateway/ipam/allocations/{ip}  - ReleaseIP
+//	POST   /api/v1/sdn/gateway/ipam/pools             - CreateIPAMPool (sdn:write)
+//	GET    /api/v1/sdn/gateway/ipam/pools             - ListIPAMPools (?zone=) (sdn:read)
+//	GET    /api/v1/sdn/gateway/ipam/pools/{id}        - GetIPAMPool (sdn:read)
+//	PUT    /api/v1/sdn/gateway/ipam/pools/{id}        - UpdateIPAMPool (sdn:write)
+//	DELETE /api/v1/sdn/gateway/ipam/pools/{id}        - DeleteIPAMPool (sdn:delete)
+//	POST   /api/v1/sdn/gateway/ipam/allocations       - AllocateIP (sdn:write)
+//	GET    /api/v1/sdn/gateway/ipam/allocations       - ListAllocations (?pool_id=) (sdn:read)
+//	DELETE /api/v1/sdn/gateway/ipam/allocations/{ip}  - ReleaseIP (sdn:write)
 func (r *IPAMRouter) RegisterRoutes(parent *mux.Router) {
 	sr := parent.PathPrefix(ipamBasePath).Subrouter()
 	// Match on the escaped path so a pool ID holding a slash, sent as %2F,
 	// stays one path segment; ipamPathVar unescapes it.
 	sr.UseEncodedPath()
-	sr.HandleFunc("/pools", r.createPool).Methods("POST")
-	sr.HandleFunc("/pools", r.listPools).Methods("GET")
-	sr.HandleFunc("/pools/{id}", r.getPool).Methods("GET")
-	sr.HandleFunc("/pools/{id}", r.updatePool).Methods("PUT")
-	sr.HandleFunc("/pools/{id}", r.deletePool).Methods("DELETE")
-	sr.HandleFunc("/allocations", r.allocate).Methods("POST")
-	sr.HandleFunc("/allocations", r.listAllocations).Methods("GET")
-	sr.HandleFunc("/allocations/{ip}", r.release).Methods("DELETE")
+	sr.Handle("/pools", r.require(scopeSDNWrite, r.createPool)).Methods("POST")
+	sr.Handle("/pools", r.require(scopeSDNRead, r.listPools)).Methods("GET")
+	sr.Handle("/pools/{id}", r.require(scopeSDNRead, r.getPool)).Methods("GET")
+	sr.Handle("/pools/{id}", r.require(scopeSDNWrite, r.updatePool)).Methods("PUT")
+	sr.Handle("/pools/{id}", r.require(scopeSDNDelete, r.deletePool)).Methods("DELETE")
+	sr.Handle("/allocations", r.require(scopeSDNWrite, r.allocate)).Methods("POST")
+	sr.Handle("/allocations", r.require(scopeSDNRead, r.listAllocations)).Methods("GET")
+	sr.Handle("/allocations/{ip}", r.require(scopeSDNWrite, r.release)).Methods("DELETE")
 }
 
 // ipamPathVar returns the named route variable of req unescaped. The IPAM
@@ -270,8 +278,8 @@ func (r *IPAMRouter) createPool(w http.ResponseWriter, req *http.Request) {
 		Gateway:                   body.Gateway,
 		Zone:                      body.Zone,
 		Description:               body.Description,
-		DefaultLeaseDurationNanos: body.DefaultLeaseDurationNs,
-		InactivityTimeoutNanos:    body.InactivityTimeoutNs,
+		DefaultLeaseDurationNanos: derefInt64(body.DefaultLeaseDurationNs),
+		InactivityTimeoutNanos:    derefInt64(body.InactivityTimeoutNs),
 		Reserved:                  body.Reserved,
 		RangeStart:                derefString(body.RangeStart),
 		RangeEnd:                  derefString(body.RangeEnd),
@@ -429,4 +437,12 @@ func derefString(s *string) string {
 		return ""
 	}
 	return *s
+}
+
+// derefInt64 returns the number n points to, 0 when n is nil.
+func derefInt64(n *int64) int64 {
+	if n == nil {
+		return 0
+	}
+	return *n
 }

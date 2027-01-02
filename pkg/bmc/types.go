@@ -112,6 +112,31 @@ type SensorReading struct {
 	Status string  `json:"status" yaml:"status"` // "ok", "warning", "critical"
 }
 
+// healthUnknown is the health of a machine whose controller gives no usable
+// answer. It is never reported as "ok".
+const healthUnknown = "unknown"
+
+// healthSeverity ranks the statuses that say something about a machine; a
+// higher number is worse. healthUnknown is not among them.
+var healthSeverity = map[string]int{
+	"ok":       1,
+	"warning":  2,
+	"critical": 3,
+}
+
+// worstSensorHealth returns the worst status among the readings. A sensor
+// without a valid reading, such as that of an empty slot, says nothing about
+// the machine; readings that all say nothing give healthUnknown.
+func worstSensorHealth(readings []SensorReading) string {
+	worst := healthUnknown
+	for i := range readings {
+		if healthSeverity[readings[i].Status] > healthSeverity[worst] {
+			worst = readings[i].Status
+		}
+	}
+	return worst
+}
+
 // SystemInfo contains system identification information from the BMC.
 type SystemInfo struct {
 	Manufacturer    string     `json:"manufacturer" yaml:"manufacturer"`
@@ -120,6 +145,7 @@ type SystemInfo struct {
 	FirmwareVersion string     `json:"firmware_version" yaml:"firmware_version"`
 	BIOSVersion     string     `json:"bios_version" yaml:"bios_version"`
 	PowerState      PowerState `json:"power_state" yaml:"power_state"`
+	Health          string     `json:"health" yaml:"health"` // "ok", "warning", "critical", "unknown"
 }
 
 // VirtualMediaInfo describes the current state of virtual media.
@@ -257,4 +283,22 @@ type ClientFactory interface {
 type ProfileStore interface {
 	// Get retrieves a device profile by its ID.
 	Get(ctx context.Context, id uint64) (*Config, error)
+}
+
+// ProfileEndpointStore is a ProfileStore that can name the controller of a
+// profile without its account. A serial console needs one: the console is
+// claimed and audited before the account is read and before anything is sent.
+type ProfileEndpointStore interface {
+	ProfileStore
+
+	// Endpoint returns the address, port and protocol of the profile's
+	// controller. It never contacts the controller, and the account of its
+	// config is not the one to sign in with.
+	Endpoint(ctx context.Context, id uint64) (*Config, error)
+
+	// Account returns the config of the profile with the account to sign in
+	// with, as Get does. It calls check with the controller the profile names
+	// now, before it reads the account or contacts that controller, and
+	// returns check's error.
+	Account(ctx context.Context, id uint64, check func(endpoint *Config) error) (*Config, error)
 }

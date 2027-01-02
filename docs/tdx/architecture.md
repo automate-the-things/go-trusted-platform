@@ -3,7 +3,7 @@
 > **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
-The row is planned ([SPEC](../SPEC.md)). What exists today is the policy input
+The row is in progress ([SPEC](../SPEC.md)). What exists today is the policy input
 contract below; launch, appraisal and the runtime register are not built.
 
 ## Roles

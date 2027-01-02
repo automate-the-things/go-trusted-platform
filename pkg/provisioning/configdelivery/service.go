@@ -442,6 +442,14 @@ func ProvisionBaseURL(host string, port int) string {
 	return "https://" + host
 }
 
+// snapshot returns a copy of the session for a caller to read after
+// sessionsMu is released. The caller holds the lock. The profile is set once
+// and never changed in place, so the copy shares it.
+func (sess *Session) snapshot() *Session {
+	c := *sess
+	return &c
+}
+
 // CreateSession creates a new pending provisioning session.
 func (s *Service) CreateSession(ekSerial, mac string) *Session {
 	now := time.Now().UTC()
@@ -561,7 +569,7 @@ func (s *Service) GetSession(sessionID string) (*Session, error) {
 		return nil, ErrSessionNotFound{SessionID: sessionID}
 	}
 
-	return session, nil
+	return session.snapshot(), nil
 }
 
 // ListSessions returns all active (non-expired) sessions.
@@ -573,7 +581,7 @@ func (s *Service) ListSessions() []*Session {
 
 	result := make([]*Session, 0, len(s.sessions))
 	for _, session := range s.sessions {
-		result = append(result, session)
+		result = append(result, session.snapshot())
 	}
 
 	return result

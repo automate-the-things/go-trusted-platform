@@ -14,9 +14,14 @@
 package registry
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestNewCommand(t *testing.T) {
@@ -260,6 +265,90 @@ func TestNewCommand_SubcommandAliases(t *testing.T) {
 				}
 			}
 			t.Errorf("subcommand %q not found", tt.name)
+		})
+	}
+}
+
+func TestRunFunctions_RequireAContext(t *testing.T) {
+	flags := &cli.CommonFlags{OutputFormat: cli.OutputFormatJSON}
+	runs := map[string]func() error{
+		"push":    func() error { return runPush(flags, "app:v1", false, "", false, "", false, "") },
+		"pull":    func() error { return runPull(flags, "app:v1", false, false, "", "") },
+		"list":    func() error { return runList(flags, "", "", 10, "", "", false, false) },
+		"inspect": func() error { return runInspect(flags, "app:v1", false, false, false, false) },
+		"delete":  func() error { return runDelete(flags, "app:v1", true, false, false) },
+		"status":  func() error { return runStatus(flags, false, false, false, false) },
+	}
+	for name, run := range runs {
+		t.Run(name, func(t *testing.T) {
+			assert.ErrorAs(t, run(), &cli.ErrNoContextSet{})
+		})
+	}
+}
+
+func TestRunFunctions_InvalidOutputFormat(t *testing.T) {
+	srv := &fakeRegistryServer{
+		pushResp:    &platformv1.PushResponse{Artifact: &platformv1.Artifact{Digest: "sha256:aa"}},
+		pullResps:   []*platformv1.PullResponse{},
+		listResp:    &platformv1.ListArtifactsResponse{},
+		inspectResp: &platformv1.InspectArtifactResponse{},
+		statusResp:  &platformv1.RegistryStatusResponse{},
+	}
+	newFlags := startRegistryServer(t, srv)
+	input := filepath.Join(t.TempDir(), "image.tar")
+	require.NoError(t, os.WriteFile(input, []byte("x"), 0o600))
+	flags := newFlags("xml")
+
+	runs := map[string]func() error{
+		"push":    func() error { return runPush(flags, "app:v1", false, "", false, "", false, input) },
+		"pull":    func() error { return runPull(flags, "app:v1", false, false, "", "") },
+		"list":    func() error { return runList(flags, "", "", 10, "", "", false, false) },
+		"inspect": func() error { return runInspect(flags, "app:v1", false, false, false, false) },
+		"status":  func() error { return runStatus(flags, false, false, false, false) },
+	}
+	for name, run := range runs {
+		t.Run(name, func(t *testing.T) {
+			var err error
+			captureRegistryStdout(t, func() { err = run() })
+			var target cli.ErrInvalidOutputFormat
+			require.ErrorAs(t, err, &target)
+			assert.Equal(t, "xml", target.Format)
+		})
+	}
+}
+
+func TestRunFunctions_ReturnTheTypedRPCFailure(t *testing.T) {
+	srv := &fakeRegistryServer{
+		pushErr:    errRegistryDown,
+		pullErr:    errRegistryDown,
+		listErr:    errRegistryDown,
+		inspectErr: errRegistryDown,
+		deleteErr:  errRegistryDown,
+		statusErr:  errRegistryDown,
+	}
+	newFlags := startRegistryServer(t, srv)
+	flags := newFlags(cli.OutputFormatJSON)
+	input := filepath.Join(t.TempDir(), "image.tar")
+	require.NoError(t, os.WriteFile(input, []byte("x"), 0o600))
+
+	tests := []struct {
+		name   string
+		run    func() error
+		target any
+	}{
+		{"push", func() error { return runPush(flags, "app:v1", false, "", false, "", false, input) }, &ErrPushFailed{}},
+		{"pull", func() error { return runPull(flags, "app:v1", false, false, "", "") }, &ErrPullFailed{}},
+		{"list", func() error { return runList(flags, "", "", 10, "", "", false, false) }, &ErrListFailed{}},
+		{"inspect", func() error { return runInspect(flags, "app:v1", false, false, false, false) }, &ErrInspectFailed{}},
+		{"delete", func() error { return runDelete(flags, "app:v1", true, false, false) }, &ErrDeleteFailed{}},
+		{"status", func() error { return runStatus(flags, false, false, false, false) }, &ErrStatusFailed{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var err error
+			captureRegistryStdout(t, func() { err = tt.run() })
+			require.ErrorAs(t, err, tt.target)
+			assert.ErrorContains(t, err, "registry down")
 		})
 	}
 }

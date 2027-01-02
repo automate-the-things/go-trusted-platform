@@ -18,6 +18,8 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+
+	"github.com/stretchr/testify/require"
 )
 
 // TestRunTenantCreate_MissingTenantID tests that runTenantCreate returns error when id is empty
@@ -437,4 +439,37 @@ func TestTenantDeleteCommand_RunE(t *testing.T) {
 	if cmd.RunE == nil {
 		t.Error("RunE should be set for tenant delete command")
 	}
+}
+
+// TestRunTenantUpdate964_PreservesCurrentSettings asserts that fields left
+// unset on the command line keep the tenant's current values.
+func TestRunTenantUpdate964_PreservesCurrentSettings(t *testing.T) {
+	srv := &fakeIAMServer{}
+	flags := startFakeIAM(t, srv)
+
+	require.NoError(t, runTenantUpdate(flags(cli.OutputFormatJSON), "t1", "", 0, false, false, false))
+	req := srv.lastTenantUpdate.Load()
+	require.NotNil(t, req)
+	require.Equal(t, "Acme", req.GetName())
+	require.Equal(t, int32(25), req.GetSettings().GetMaxUsers())
+	require.True(t, req.GetSettings().GetMfaRequired())
+
+	require.NoError(t, runTenantUpdate(flags(cli.OutputFormatJSON), "t1", "Acme Corp", 50, true, false, true))
+	req = srv.lastTenantUpdate.Load()
+	require.Equal(t, "Acme Corp", req.GetName())
+	require.Equal(t, int32(50), req.GetSettings().GetMaxUsers())
+	require.False(t, req.GetSettings().GetMfaRequired())
+}
+
+// TestRunTenantUpdate964_TenantNotFound asserts a missing tenant is reported
+// as a MessageError and no update is sent.
+func TestRunTenantUpdate964_TenantNotFound(t *testing.T) {
+	srv := &fakeIAMServer{empty: true}
+	flags := startFakeIAM(t, srv)
+
+	err := runTenantUpdate(flags(cli.OutputFormatJSON), "t9", "x", 0, false, false, false)
+	var msgErr *MessageError
+	require.ErrorAs(t, err, &msgErr)
+	require.Equal(t, "tenant not found: t9", msgErr.Msg)
+	require.Nil(t, srv.lastTenantUpdate.Load())
 }

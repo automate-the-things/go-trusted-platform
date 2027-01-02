@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -2211,7 +2212,8 @@ func TestGetPaginationParams_Defaults(t *testing.T) {
 	handlers, _ := newTestHandlers(&mockIAMClient{}, &mockPEPClient{})
 
 	req := httptest.NewRequest(http.MethodGet, "/test", nil)
-	limit, offset := handlers.getPaginationParams(req)
+	limit, offset, err := handlers.getPaginationParams(req)
+	require.NoError(t, err)
 
 	assert.Equal(t, defaultLimit, limit)
 	assert.Equal(t, defaultOffset, offset)
@@ -2222,7 +2224,8 @@ func TestGetPaginationParams_CustomValues(t *testing.T) {
 	handlers, _ := newTestHandlers(&mockIAMClient{}, &mockPEPClient{})
 
 	req := httptest.NewRequest(http.MethodGet, "/test?limit=100&offset=50", nil)
-	limit, offset := handlers.getPaginationParams(req)
+	limit, offset, err := handlers.getPaginationParams(req)
+	require.NoError(t, err)
 
 	assert.Equal(t, int32(100), limit)
 	assert.Equal(t, int32(50), offset)
@@ -2233,7 +2236,8 @@ func TestGetPaginationParams_ExceedsMaxLimit(t *testing.T) {
 	handlers, _ := newTestHandlers(&mockIAMClient{}, &mockPEPClient{})
 
 	req := httptest.NewRequest(http.MethodGet, "/test?limit=5000", nil)
-	limit, _ := handlers.getPaginationParams(req)
+	limit, _, err := handlers.getPaginationParams(req)
+	require.NoError(t, err)
 
 	assert.Equal(t, maxLimit, limit)
 }
@@ -2243,7 +2247,8 @@ func TestGetPaginationParams_NegativeLimit(t *testing.T) {
 	handlers, _ := newTestHandlers(&mockIAMClient{}, &mockPEPClient{})
 
 	req := httptest.NewRequest(http.MethodGet, "/test?limit=-10", nil)
-	limit, _ := handlers.getPaginationParams(req)
+	limit, _, err := handlers.getPaginationParams(req)
+	require.NoError(t, err)
 
 	assert.Equal(t, defaultLimit, limit)
 }
@@ -2253,7 +2258,8 @@ func TestGetPaginationParams_NegativeOffset(t *testing.T) {
 	handlers, _ := newTestHandlers(&mockIAMClient{}, &mockPEPClient{})
 
 	req := httptest.NewRequest(http.MethodGet, "/test?offset=-10", nil)
-	_, offset := handlers.getPaginationParams(req)
+	_, offset, err := handlers.getPaginationParams(req)
+	require.NoError(t, err)
 
 	assert.Equal(t, defaultOffset, offset)
 }
@@ -2262,11 +2268,84 @@ func TestGetPaginationParams_InvalidValues(t *testing.T) {
 	t.Parallel()
 	handlers, _ := newTestHandlers(&mockIAMClient{}, &mockPEPClient{})
 
-	req := httptest.NewRequest(http.MethodGet, "/test?limit=abc&offset=xyz", nil)
-	limit, offset := handlers.getPaginationParams(req)
+	for _, query := range []string{
+		"limit=abc", "offset=xyz", "limit=abc&offset=xyz",
+		"limit=2147483648", "offset=2147483648",
+	} {
+		t.Run(query, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/test?"+query, nil)
+			_, _, err := handlers.getPaginationParams(req)
 
-	assert.Equal(t, defaultLimit, limit)
-	assert.Equal(t, defaultOffset, offset)
+			var invalid ErrInvalidPaginationParams
+			require.ErrorAs(t, err, &invalid)
+		})
+	}
+}
+
+// TestListRoutes_RefuseUnreadablePagination drives every list route that
+// pages through the real router: a limit or offset the handlers cannot read
+// is answered 400 and the service is not called.
+func TestListRoutes_RefuseUnreadablePagination(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	client := &mockIAMClient{
+		listUsersFn: func(context.Context, string, *iamsdk.ListUsersRequest) (*iamsdk.ListUsersResponse, error) {
+			calls.Add(1)
+			return &iamsdk.ListUsersResponse{}, nil
+		},
+		listGroupsFn: func(context.Context, string, *iamsdk.ListGroupsRequest) (*iamsdk.ListGroupsResponse, error) {
+			calls.Add(1)
+			return &iamsdk.ListGroupsResponse{}, nil
+		},
+		listRolesFn: func(context.Context, string, *iamsdk.ListRolesRequest) (*iamsdk.ListRolesResponse, error) {
+			calls.Add(1)
+			return &iamsdk.ListRolesResponse{}, nil
+		},
+		listTenantsFn: func(context.Context, int32, int32) (*ListTenantsResponse, error) {
+			calls.Add(1)
+			return &ListTenantsResponse{}, nil
+		},
+		listPoliciesFn: func(context.Context, string, int32, int32) (*ListPoliciesResponse, error) {
+			calls.Add(1)
+			return &ListPoliciesResponse{}, nil
+		},
+		listAppsFn: func(context.Context, string, int32, int32) (*ListAppsResponse, error) {
+			calls.Add(1)
+			return &ListAppsResponse{}, nil
+		},
+	}
+	server := adminSessionIAMServerIn(t, "system", client, &mockPEPClient{})
+
+	queries := []struct {
+		query      string
+		wantStatus int
+		wantCalls  int32
+	}{
+		{"limit=10&offset=20", http.StatusOK, 1},
+		{"limit=abc", http.StatusBadRequest, 0},
+		{"limit=2147483648", http.StatusBadRequest, 0},
+		{"offset=xyz", http.StatusBadRequest, 0},
+		{"offset=2147483648", http.StatusBadRequest, 0},
+	}
+	for _, route := range []string{
+		"/tenants",
+		"/users", "/groups", "/roles", "/policies", "/apps",
+		"/tenants/system/users", "/tenants/system/groups", "/tenants/system/roles",
+		"/tenants/system/policies", "/tenants/system/apps",
+	} {
+		for _, tc := range queries {
+			// Not parallel: the subtests share the call counter.
+			t.Run(route+"?"+tc.query, func(t *testing.T) {
+				calls.Store(0)
+				resp, err := server.Client().Get(server.URL + "/api/v1/iam" + route + "?" + tc.query)
+				require.NoError(t, err)
+				defer func() { _ = resp.Body.Close() }()
+
+				assert.Equal(t, tc.wantStatus, resp.StatusCode)
+				assert.Equal(t, tc.wantCalls, calls.Load(), "service calls")
+			})
+		}
+	}
 }
 
 // Tests for GRPC error handling

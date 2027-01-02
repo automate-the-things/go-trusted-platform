@@ -14,6 +14,8 @@
 package qemu
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -580,4 +582,148 @@ func TestErrorsAs(t *testing.T) {
 		assert.True(t, errors.As(err, &target))
 		assert.Equal(t, "test", target.Line)
 	})
+}
+
+func TestSnapshotManager964_CommandsAgainstMonitor(t *testing.T) {
+	m, srv := connectFakeMonitor(t, map[string]string{
+		"human-monitor-command": `{"return":""}`,
+	})
+	sm, err := NewSnapshotManager(m, nil)
+	require.NoError(t, err)
+	ctx := context.Background()
+
+	tests := []struct {
+		name    string
+		call    func() error
+		cmdLine string
+	}{
+		{"create", func() error { return sm.Create(ctx, "snap1") }, "savevm snap1"},
+		{"restore", func() error { return sm.Restore(ctx, "snap1") }, "loadvm snap1"},
+		{"delete", func() error { return sm.Delete(ctx, "snap1") }, "delvm snap1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.NoError(t, tt.call())
+			req := srv.last(t)
+			assert.Equal(t, "human-monitor-command", req.Execute)
+			assert.Equal(t, tt.cmdLine, req.Arguments["command-line"])
+		})
+	}
+}
+
+func TestSnapshotManager964_HumanMonitorErrors(t *testing.T) {
+	tests := []struct {
+		name  string
+		reply string
+		check func(t *testing.T, sm *SnapshotManager)
+	}{
+		{"create reports failure", `{"return":"Error: savevm failed"}`, func(t *testing.T, sm *SnapshotManager) {
+			var target ErrSnapshotCreateFailed
+			assert.True(t, errors.As(sm.Create(context.Background(), "s1"), &target))
+		}},
+		{"restore of missing snapshot", `{"return":"Snapshot 's1' not found"}`, func(t *testing.T, sm *SnapshotManager) {
+			var target ErrSnapshotNotFound
+			require.True(t, errors.As(sm.Restore(context.Background(), "s1"), &target))
+			assert.Equal(t, "s1", target.Name)
+		}},
+		{"restore of a snapshot QEMU says does not exist", `{"return":"Error: Snapshot 's1' does not exist in one or more devices\r\n"}`, func(t *testing.T, sm *SnapshotManager) {
+			var target ErrSnapshotNotFound
+			require.True(t, errors.As(sm.Restore(context.Background(), "s1"), &target))
+			assert.Equal(t, "s1", target.Name)
+		}},
+		{"restore reports failure", `{"return":"Error: cannot load"}`, func(t *testing.T, sm *SnapshotManager) {
+			var target ErrSnapshotRestoreFailed
+			assert.True(t, errors.As(sm.Restore(context.Background(), "s1"), &target))
+		}},
+		{"delete of missing snapshot", `{"return":"Snapshot 's1' not found"}`, func(t *testing.T, sm *SnapshotManager) {
+			var target ErrSnapshotNotFound
+			assert.True(t, errors.As(sm.Delete(context.Background(), "s1"), &target))
+		}},
+		{"delete of a snapshot QEMU says does not exist", `{"return":"Error: Snapshot 's1' does not exist in one or more devices\r\n"}`, func(t *testing.T, sm *SnapshotManager) {
+			var target ErrSnapshotNotFound
+			assert.True(t, errors.As(sm.Delete(context.Background(), "s1"), &target))
+		}},
+		{"delete reports failure", `{"return":"Error: delvm failed"}`, func(t *testing.T, sm *SnapshotManager) {
+			var target ErrSnapshotDeleteFailed
+			assert.True(t, errors.As(sm.Delete(context.Background(), "s1"), &target))
+		}},
+		{"non-string reply", `{"return":{}}`, func(t *testing.T, sm *SnapshotManager) {
+			var target ErrSnapshotCreateFailed
+			require.True(t, errors.As(sm.Create(context.Background(), "s1"), &target))
+			var invalid ErrMonitorInvalidResponse
+			assert.True(t, errors.As(target.Cause, &invalid))
+		}},
+		{"list of non-string reply", `{"return":{}}`, func(t *testing.T, sm *SnapshotManager) {
+			_, err := sm.List(context.Background())
+			var target ErrSnapshotListFailed
+			assert.True(t, errors.As(err, &target))
+		}},
+		{"qmp error on create", qmpGenericError, func(t *testing.T, sm *SnapshotManager) {
+			var target ErrSnapshotCreateFailed
+			assert.True(t, errors.As(sm.Create(context.Background(), "s1"), &target))
+		}},
+		{"qmp error on list", qmpGenericError, func(t *testing.T, sm *SnapshotManager) {
+			_, err := sm.Get(context.Background(), "s1")
+			var target ErrSnapshotListFailed
+			assert.True(t, errors.As(err, &target))
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m, _ := connectFakeMonitor(t, map[string]string{"human-monitor-command": tt.reply})
+			sm, err := NewSnapshotManager(m, nil)
+			require.NoError(t, err)
+			tt.check(t, sm)
+		})
+	}
+}
+
+func TestSnapshotManager964_ListExistsGet(t *testing.T) {
+	listing := "List of snapshots present on all disks:\n" +
+		"ID        TAG               VM SIZE                DATE       VM CLOCK\n" +
+		"1         snap1                256M 2024-01-15 10:30:00   00:05:30.123\n" +
+		"2         snap2                512M 2024-01-16 11:00:00   00:10:00.000\n" +
+		"garbage\n"
+	reply, err := json.Marshal(map[string]string{"return": listing})
+	require.NoError(t, err)
+
+	m, _ := connectFakeMonitor(t, map[string]string{"human-monitor-command": string(reply)})
+	sm, err := NewSnapshotManager(m, nil)
+	require.NoError(t, err)
+	ctx := context.Background()
+
+	snaps, err := sm.List(ctx)
+	require.NoError(t, err)
+	require.Len(t, snaps, 2)
+	assert.Equal(t, "1", snaps[0].ID)
+	assert.Equal(t, "snap1", snaps[0].Name)
+	assert.Equal(t, time.Date(2024, 1, 15, 10, 30, 0, 0, time.UTC), snaps[0].Date)
+	assert.Equal(t, "snap2", snaps[1].Name)
+
+	exists, err := sm.Exists(ctx, "snap2")
+	require.NoError(t, err)
+	assert.True(t, exists)
+	exists, err = sm.Exists(ctx, "absent")
+	require.NoError(t, err)
+	assert.False(t, exists)
+
+	snap, err := sm.Get(ctx, "snap1")
+	require.NoError(t, err)
+	assert.Equal(t, "1", snap.ID)
+
+	var notFound ErrSnapshotNotFound
+	_, err = sm.Get(ctx, "absent")
+	assert.True(t, errors.As(err, &notFound))
+}
+
+func TestSnapshotManager964_ListEmpty(t *testing.T) {
+	m, _ := connectFakeMonitor(t, map[string]string{
+		"human-monitor-command": `{"return":"There is no snapshot available."}`,
+	})
+	sm, err := NewSnapshotManager(m, nil)
+	require.NoError(t, err)
+
+	snaps, err := sm.List(context.Background())
+	require.NoError(t, err)
+	assert.Empty(t, snaps)
 }

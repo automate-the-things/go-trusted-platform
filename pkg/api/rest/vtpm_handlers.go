@@ -647,13 +647,11 @@ func (h *VTPMHandlers) handleValidateBundle(w http.ResponseWriter, r *http.Reque
 
 	err := h.service.ValidateBundle(ctx, bundleID)
 
-	// Check if the error is a "not found" type - return proper HTTP error status
-	if err != nil {
-		var bundleNotFound vtpm.ErrBundleNotFound
-		if errors.As(err, &bundleNotFound) {
-			h.writeVTPMError(w, "validate", err)
-			return
-		}
+	// A validation that could not run is an error, not an answer.
+	if fault := vtpm.ValidationFault(bundleID, err); fault != nil {
+		h.logger.Error("Bundle validation could not run", "error", err, "id", bundleID)
+		h.writeVTPMError(w, "validate", fault)
+		return
 	}
 
 	// For validation errors (bundle exists but has issues), return 200 with valid=false
@@ -1449,6 +1447,7 @@ func (h *VTPMHandlers) writeError(w http.ResponseWriter, status int, err error) 
 func (h *VTPMHandlers) writeVTPMError(w http.ResponseWriter, operation string, err error) {
 	var status int
 
+	var bundleUnreadable vtpm.ErrBundleUnreadable
 	var bundleNotFound vtpm.ErrBundleNotFound
 	var bundleExists vtpm.ErrBundleAlreadyExists
 	var templateNotFound vtpm.ErrTemplateNotFound
@@ -1465,6 +1464,9 @@ func (h *VTPMHandlers) writeVTPMError(w http.ResponseWriter, operation string, e
 	var unsupportedVersion vtpm.ErrUnsupportedManifestVersion
 
 	switch {
+	// Before the invalid manifest, which can be the cause of this error.
+	case errors.As(err, &bundleUnreadable):
+		status = http.StatusInternalServerError
 	case errors.As(err, &bundleNotFound):
 		status = http.StatusNotFound
 	case errors.As(err, &bundleExists):

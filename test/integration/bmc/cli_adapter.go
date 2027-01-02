@@ -405,7 +405,32 @@ func (c *CLIAdapter) GetSystemInfo(ctx context.Context, profileID uint64) (*bmcs
 		FirmwareVersion: resp.BMCVersion,
 		BIOSVersion:     resp.BIOSVersion,
 		PowerState:      powerState,
+		Health:          resp.Health,
 	}, nil
+}
+
+// DiscoverMACs queries the host MAC addresses via CLI.
+func (c *CLIAdapter) DiscoverMACs(ctx context.Context, profileID uint64) ([]string, error) {
+	return c.readMACs(ctx,
+		"--server-url", c.serverURL,
+		"--profile-id", strconv.FormatUint(profileID, 10))
+}
+
+// readMACs runs `platformctl bmc mac` with args and returns the addresses it
+// prints.
+func (c *CLIAdapter) readMACs(ctx context.Context, args ...string) ([]string, error) {
+	output, err := c.runCommand(ctx, append([]string{"bmc", "mac"}, args...)...)
+	if err != nil {
+		return nil, err
+	}
+
+	var resp struct {
+		MACs []string `json:"macs"`
+	}
+	if err := json.Unmarshal(output, &resp); err != nil {
+		return nil, ErrCLIOutputParseFailed{Operation: "DiscoverMACs", Output: string(output), Err: err}
+	}
+	return resp.MACs, nil
 }
 
 // =============================================================================

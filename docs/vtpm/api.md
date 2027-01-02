@@ -60,8 +60,11 @@ bundle id. The web service reads at most 100 MiB of an upload and answers 200;
 the daemon answers 201.
 
 Validate answers 200 with `valid: false` and the reason in `errors` for a bundle
-that fails its checks. For an absent bundle the web service does the same, and
-the daemon answers 404.
+that was read and fails its checks; gRPC, QUIC and MCP answer the same way with
+`valid` and `errors`. When the validation could not run, every transport answers
+an error (§7): not found for an absent bundle, and an internal error for a
+bundle that the store holds but cannot read. That error names the bundle and no
+path; the cause is in the log.
 
 `GET /api/v1/vtpm/bundles` filters on the query parameters `mode`, `labels`
 (repeated, each `key=value`), `limit`, `offset` and `device_profile_id`. `mode`
@@ -171,8 +174,10 @@ The alias and its twin give the same result and the same error for the same
 request, because they run the same code. Only the documented name selects the
 bundle: a twin-named argument sent to an alias (`name` to `vtpm_bundle_get`)
 is dropped, not used. Bad input is `InvalidArgument` before the backend runs.
-That covers an unknown EK algorithm, an unknown list `mode`, a negative `limit`
-or `offset`, and a nonce, data or sealed blob that is not base64. An unknown
+That covers an unknown EK algorithm, an unknown list `mode`, a `limit` or
+`offset` that is negative, a fraction, text or above the int32 range, a PCR
+that is no whole number from 0 to 23, a `pcrs` that is no list of them, and a
+nonce, data or sealed blob that is not base64. An unknown
 bundle is the backend's `ErrBundleNotFound`. A daemon with no vTPM service
 answers `ErrServiceNotAvailable` (`Unavailable`), never success; gRPC leaves
 `VTPMService` unregistered then, so it answers `Unimplemented`.
@@ -199,7 +204,7 @@ fail with the same gRPC class as that method:
 
 `vtpm_export` sits in the read tier because gRPC `ExportBundle` does, although
 the archive is key material ([user.md](user.md), "Moving a vTPM"). `vtpm_validate` answers
-`valid: false` for an absent bundle, as gRPC `ValidateBundle` does.
+`NotFound` for an absent bundle, as gRPC `ValidateBundle` does.
 
 ---
 
@@ -246,6 +251,7 @@ itself.
 | `ErrInvalidEKAlgorithm`, `ErrInvalidConfig` | `InvalidArgument` | `StatusInvalidArgument` (`0x09`) | 400 | 400 |
 | `ErrInvalidNonce`, `ErrInvalidPCRIndex` | `InvalidArgument` | `StatusInvalidArgument` (`0x09`) | 400 | 400 |
 | `ErrInvalidManifest`, `ErrUnsupportedManifestVersion` | `InvalidArgument` | `StatusInvalidArgument` (`0x09`) | 400 | 400 |
+| `ErrBundleUnreadable` | `Internal` | `StatusInternalError` (`0x04`) | 500 | 500 |
 | `ErrVTPMNotRunning` | `FailedPrecondition` | `StatusUnavailable` (`0x0A`) | 409 | 409 |
 | `ErrVTPMAlreadyRunning` | `FailedPrecondition` | `StatusAlreadyExists` (`0x06`) | 409 | 409 |
 | `ErrChecksumMismatch` | `Internal` | `StatusInternalError` (`0x04`) | 500 | 422 |

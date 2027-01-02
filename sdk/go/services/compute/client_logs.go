@@ -43,6 +43,111 @@ type GetContainerLogsParams struct {
 	Timestamps bool
 }
 
+// ReadVMLogsParams names one page of a virtual machine's log.
+type ReadVMLogsParams struct {
+	// ID is the virtual machine identifier.
+	ID string
+	// Since leaves out entries before this time (zero value = no lower bound).
+	Since time.Time
+	// Until leaves out entries after this time (zero value = no upper bound).
+	Until time.Time
+	// Lines is the most entries in the page, up to 5000 (0 = 500).
+	Lines uint32
+	// Cursor is NextCursor of the page before; empty starts at the oldest entry.
+	Cursor string
+}
+
+// ReadContainerLogsParams names one page of a container's log.
+type ReadContainerLogsParams struct {
+	// ID is the container identifier.
+	ID string
+	// Stdout and Stderr choose the outputs; neither means both.
+	Stdout bool
+	Stderr bool
+	// Since leaves out entries before this time (zero value = no lower bound).
+	Since time.Time
+	// Until leaves out entries after this time (zero value = no upper bound).
+	Until time.Time
+	// Lines is the most entries in the page, up to 5000 (0 = 500).
+	Lines uint32
+	// Cursor is NextCursor of the page before; empty starts at the oldest entry.
+	Cursor string
+}
+
+// LogPage is one page of a workload's log, oldest entry first.
+type LogPage struct {
+	Entries []LogEntry `json:"entries" yaml:"entries"`
+	// NextCursor continues after this page. It is set at the end too, where a
+	// later read with it gives the entries written since.
+	NextCursor string `json:"next_cursor" yaml:"next_cursor"`
+	// End reports that the log held no further entry when the page was read.
+	End bool `json:"end" yaml:"end"`
+}
+
+// ReadVMLogs reads one page of a virtual machine's log. Unlike a stream it
+// works over every transport. The cause of the error is *ErrLogPositionGone
+// when the cursor names a part of the log that is no longer kept.
+func (c *Client) ReadVMLogs(ctx context.Context, params *ReadVMLogsParams) (*LogPage, error) {
+	if params == nil || params.ID == "" {
+		return nil, &ErrReadVMLogsFailed{Cause: ErrVMIDRequired}
+	}
+	reply, err := c.grpc.ReadVMLogs(ctx, &platformv1.ReadVMLogsRequest{
+		Id:     params.ID,
+		Since:  logTimeBound(params.Since),
+		Until:  logTimeBound(params.Until),
+		Lines:  params.Lines,
+		Cursor: params.Cursor,
+	})
+	if err != nil {
+		return nil, &ErrReadVMLogsFailed{ID: params.ID, Cause: logPositionGone(err)}
+	}
+	return logPageFromProto(reply), nil
+}
+
+// ReadContainerLogs reads one page of a container's log. Unlike a stream it
+// works over every transport. The cause of the error is *ErrLogPositionGone
+// when the cursor names a part of the log that is no longer kept.
+func (c *Client) ReadContainerLogs(ctx context.Context, params *ReadContainerLogsParams) (*LogPage, error) {
+	if params == nil || params.ID == "" {
+		return nil, &ErrReadContainerLogsFailed{Cause: ErrContainerIDRequired}
+	}
+	reply, err := c.grpc.ReadContainerLogs(ctx, &platformv1.ReadContainerLogsRequest{
+		Id:     params.ID,
+		Stdout: params.Stdout,
+		Stderr: params.Stderr,
+		Since:  logTimeBound(params.Since),
+		Until:  logTimeBound(params.Until),
+		Lines:  params.Lines,
+		Cursor: params.Cursor,
+	})
+	if err != nil {
+		return nil, &ErrReadContainerLogsFailed{ID: params.ID, Cause: logPositionGone(err)}
+	}
+	return logPageFromProto(reply), nil
+}
+
+// logTimeBound leaves a zero time out of the request.
+func logTimeBound(t time.Time) *timestamppb.Timestamp {
+	if t.IsZero() {
+		return nil
+	}
+	return timestamppb.New(t)
+}
+
+func logPageFromProto(reply *platformv1.ReadLogsResponse) *LogPage {
+	page := &LogPage{
+		Entries:    make([]LogEntry, 0, len(reply.GetEntries())),
+		NextCursor: reply.GetNextCursor(),
+		End:        reply.GetEnd(),
+	}
+	for _, entry := range reply.GetEntries() {
+		if entry != nil {
+			page.Entries = append(page.Entries, *logEntryFromProto(entry))
+		}
+	}
+	return page
+}
+
 // LogStreamCallback is called for each log entry received from the stream.
 // Return a non-nil error to stop the stream.
 type LogStreamCallback func(entry *LogEntry) error

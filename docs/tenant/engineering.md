@@ -1,6 +1,6 @@
 # Platform Tenancy — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/tenant/` · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: `pkg/tenant/` · Last verified: 2027-01-01
 > Conflicts with this document are defects. Fix them here first.
 > Design and boundaries: [architecture.md](architecture.md). Transport matrix:
 > [api.md](api.md).
@@ -17,7 +17,8 @@
 | `isolation_class.go` | `IsolationClass` and `ParseIsolationClass`: how a tenant's records are kept apart, `shared-network` or `dedicated-cluster`. Empty means no class. The entity and the read APIs carry the field, but nothing sets it today: `CreateTenant` takes a class and refuses each one that is not in `ManagerConfig.IsolationClasses`, and `NewManager` refuses a list that is not empty |
 | `access.go` | The access rules every transport shares: `AuthorizeTenantAccess`, `AuthorizeCrossTenant`, `AuthorizeNameLookup` |
 | `quotas.go` | `ComputeQuota`, `NetworkQuota`, `StorageQuota`: limits and usage |
-| `vrf_quota.go` | `VRFQuota`: VRFs, networks and services; no `TenantEntity` field and no API carries it |
+| `network.go` | `VRFInfo`, the name and L3VNI of a tenant's VRF, which `TenantEntity.VRF` holds (nil for a tenant that has none), and `NetworkIdentity`, the interface that assigns (`Attach`), releases (`Detach`) and reads (`Get`) it |
+| `vrf_quota.go` | `VRFQuota`: limits on a tenant's VRFs, networks and services. Nothing uses the type: no `TenantEntity` field and no API carries such a limit. The VRF itself is in `TenantEntity.VRF`, which every API shows |
 | `quota/` | `Enforcer` (checks and reservations), `Tracker` (usage) and `Record`, the stored quota record (§6). `quicbaas.QuotaStore` (`pkg/storage/quicbaas/quota_store.go`) stores it |
 | `admission/` | Payment of a sign-up: `PaymentProvider`, the interface to a payment provider, and `Asker`, which asks it for the state of a payment. A provider error, a timeout or an unknown answer is an error, never a state. No part of platformd uses the package yet |
 | `keyspace.go` | Key paths under `tenants/{tenant}/{kind}/{id}`; the kinds are `nodes`, `networks`, `clusters`, `ca` |
@@ -26,8 +27,10 @@
 | `errors.go` | Typed errors |
 
 A tenant is an IAM tenant record with quotas and, when the manager is configured
-for them, a DEK and a per-tenant barrier. The tenant manager allocates no network
-resource: a tenant has no VLAN range and no bridge. Under the
+for them, a VRF, a DEK and a per-tenant barrier. The VRF is a name and a number
+that SDN assigns; no bridge, overlay or gateway is configured from it yet
+([architecture.md](architecture.md)). A tenant has no VLAN range and no bridge.
+Under the
 [reference network](../architecture/reference-network.md) switch VLANs are
 underlay zones and tenants never create zones.
 
@@ -134,8 +137,11 @@ Typed structs, plus two sentinels:
 `ErrIsolationClassUnavailable`, `ErrInvalidTransition`,
 `ErrStorageFailed`, `ErrQuotaExceeded`, `ErrResourceLimitReached`,
 `ErrDEKOperationFailed`, `ErrDefaultRolesFailed`, `ErrConfigValidation`,
-`ErrBarrierOperationFailed`, `ErrBarrierNotSupported`, `MessageError`,
-`WrappedError`.
+`ErrBarrierOperationFailed`, `ErrBarrierNotSupported`, `ErrVRFNotAttached`,
+`ErrVRFOperationFailed`, `MessageError`, `WrappedError`.
+
+`ErrVRFNotAttached` is the answer of a `NetworkIdentity` for a tenant that has no
+VRF. The manager does not return it: such a tenant is read with a nil `VRF`.
 
 **Access refusals** (`access.go`): `ErrTenantForbidden`, `ErrTenantSystemOnly`,
 `ErrNameLookupDenied`. The `quota/` package has its own errors.
@@ -149,15 +155,21 @@ unusual; compare it with `errors.Is` like any other sentinel.
 
 ## 5. Invariants
 
-1. **A tenant's IAM record, default roles and DEK are created together.**
-   `CreateTenant` registers a rollback for each step, so a failure of the roles
-   (`ErrDefaultRolesFailed`) or the DEK (`ErrDEKOperationFailed`) removes the IAM
-   record rather than leaving a partially constructed tenant. The rollback runs
+1. **A tenant's IAM record, default roles, DEK and VRF are created together.**
+   `CreateTenant` undoes the earlier steps when a later one fails, so a failure
+   of the roles (`ErrDefaultRolesFailed`), the DEK (`ErrDEKOperationFailed`) or
+   the VRF (`ErrVRFOperationFailed`) removes the IAM record rather than leaving a
+   partially constructed tenant. The rollback runs
    even when the request was cancelled or timed out, for at most 30 seconds. A
    per-tenant barrier that fails to initialise is logged and can be initialised
    later.
-2. **A tenant owns no network resource.** Suspension and resumption are state
-   changes only.
+2. **A tenant has at most one VRF, and it follows the tenant's life.**
+   `CreateTenant` attaches it. `DeleteTenant` releases it before it destroys
+   anything, and a failure there stops the delete, because the record of a
+   deleted tenant would hold its number for good. When the IAM delete fails and
+   the tenant still exists, the manager attaches a VRF again; its number can
+   differ. No traffic uses the VRF yet, and suspension and resumption, which are
+   state changes only, leave it as it is.
 3. **Quota checks precede allocation.** `CheckQuota` exists as its own RPC so a
    caller can ask before acting. An exceeded quota is an answer
    (`available: false` with the reason); any other failure, such as an unknown
@@ -180,10 +192,19 @@ unusual; compare it with `errors.Is` like any other sentinel.
 
 ## 6. Persistence
 
-Two parts of a tenant are stored: its IAM tenant record and, when quotas were
-set, its quota record. `CreateTenant` writes the IAM record through
+Three parts of a tenant are stored: its IAM tenant record, its quota record when
+quotas were set, and its VRF record when it has a VRF. `CreateTenant` writes the
+IAM record through
 `iam.TenantClient`, and `ErrStorageFailed` wraps a failure there. It holds the
 ID, the name, the display name and the timestamps.
+
+The **VRF record** belongs to SDN (`pkg/sdn/vrf`,
+[SDN](../sdn/architecture.md#tenant-vrfs-pkgsdnvrf)). It holds the tenant ID, the
+VRF's name, its number and its L3VNI, and it survives a restart. The manager
+never caches it: `CreateTenant` returns what `Attach` answered, and `GetTenant`,
+`GetTenantByName`, `ListTenants` and `UpdateTenant` read it each time. A tenant
+with no record is returned with a nil `VRF` and logged once as a warning; any
+other read failure is `ErrVRFOperationFailed`, and the read fails.
 
 The **quota record** (`quota.Record`) holds the tenant's limits and its amounts
 in use, one record per tenant ID. `UpdateQuotas`, and a `CreateTenant` that
@@ -192,12 +213,52 @@ yet. The record is in the system tenant's store, not in the tenant's own
 keyspace, so a tenant's admin cannot raise the limits there. Every read is
 linearizable, so every client of the store sees the same limits. An update reads
 the record, changes it and writes it back only if the stored record is still the
-one it read; after 8 lost attempts it returns `quota.ErrRecordConflict`. That
+one it read. After a lost attempt it waits a random time of at most 64 ms, which
+the context can end, and after 32 lost attempts (`quota.UpdateAttempts`) it
+returns `quota.ErrRecordConflict`. That
 guard holds among the writers of one platformd process. QuicBaaS compares and
 writes in two steps, so two nodes that update the same tenant at the same moment
 can still both succeed, and the later write stands. The store needs the embedded
 QuicBaaS service. Deleting a tenant leaves its quota record; tenant IDs are
 never reused.
+
+The record also holds the open **reservations**. platformd runs no enforcer yet;
+an `Enforcer` on this store works as follows:
+
+- `ReserveFor` checks the limit and adds the reservation in one update. A tenant
+  without stored limits has those of `WithDefaultLimits`. A reservation carries
+  its resource type and amount, the kind and ID of the resource it is for, and
+  its times. `Reserve` is the same without a kind and ID.
+- `Commit` turns the reserved amount into use, and `Release` drops it, each in
+  one update. The reservation ID carries the tenant ID, so any enforcer on the
+  store can end the reservation. Ending it a second time changes no amount and
+  returns `ErrReservationNotFound`.
+- `ReleaseUsage` lowers the amount in use in one update, never below zero.
+- A reservation that nobody ended still counts after its expiry (5 minutes
+  unless `WithReservationTTL` sets another time). `SettleExpired` asks the
+  function given to `WithResourceExists` whether the resource exists. If not, or
+  if the reservation names none, the amount is given back. If it exists, the
+  amount becomes use, and for one more such time `Commit` and `Release` of that
+  reservation return `ErrReservationAlreadyCommitted`; a create that then fails
+  calls `ReleaseUsage`. If the function returns an error, or none was given, the
+  reservation stays and is asked about again.
+- `SettleExpired` runs when a reservation meets the limit, and in
+  `CleanupExpiredReservations` for the tenants this enforcer reserved for.
+- A limit below the present use stops nothing. A further reservation is
+  `ErrQuotaExceeded` with `Available` 0.
+
+Creates of one tenant write the same record, so they collide.
+`TestReserve_AttemptsUnderContention` starts them at the same moment, on a store
+in memory where one attempt takes 2 ms. Over five runs:
+
+| Creates | Attempts per reservation, average | Most attempts of one | All done after |
+|---|---|---|---|
+| 2 | 1.5 | 2 | 4 to 5 ms |
+| 8 | 3.2 to 3.5 | 5 to 6 | 23 to 36 ms |
+| 32 | 5.4 to 5.8 | 8 to 10 | 117 to 171 ms |
+
+An attempt is lost only to another write of the record, so 32 creates that write
+once each cannot use up the 32 attempts.
 
 A tenant's lifecycle state, labels and annotations live only in the `Manager`'s
 in-memory cache. A tenant rebuilt from IAM, after a restart, starts as `created`
@@ -208,7 +269,8 @@ lookup that falls back to IAM never replaces a cached record: a name the cached
 record does not carry is `ErrTenantNotFound`.
 
 `GetTenant` and `GetTenantByName` return `ErrTenantNotFound` when IAM has no such
-record, and `ErrStorageFailed` when IAM cannot answer.
+record, `ErrStorageFailed` when IAM cannot answer, and `ErrVRFOperationFailed`
+when the VRF record cannot be read.
 
 A read from IAM fills the cache only where it holds no record for the tenant, so
 it never overwrites the state or quotas of a cached one. A tenant whose create
@@ -227,6 +289,8 @@ first-boot LUKS recovery escrow (`pkg/app/firstboot_handoff.go`) uses them.
 | Layer | Location | Covers |
 |---|---|---|
 | Unit | `pkg/tenant/**/*_test.go` | State transitions, quota arithmetic, keyspace paths, the DEK adapter |
+| Unit | `pkg/tenant/manager_vrf_test.go`, `pkg/sdn/vrf/*_test.go` | The VRF across create, read, a failed create and delete; the allocator and its stored records |
+| Integration | `test/integration/tenant/vrf_test.go` | `platformctl` shows the VRF on create, two tenants have different numbers, and a delete releases the number |
 | Unit | `pkg/api/daemon/tenant_*_test.go` | TenantService over gRPC (direct calls) and QUIC (a loopback server through the SDK), including status codes |
 | Unit | `test/integration/tenant/cli_exec_test.go` | The CLI adapter's flag rendering and JSON parsing, untagged, in `make test` |
 | Integration | `test/integration/tenant/` | Lifecycle, quotas, DEK and barrier operations against a running daemon, on all six transports |
@@ -261,9 +325,10 @@ with no IAM identity — the Unix-socket operator — with `ErrCallerNotSignedIn
 reports key state; `GetTenantBarrierStatus` reports barrier state. All four are
 read-only and safe to poll.
 
-Unseal keys pass through `--key-hex` / `--key-base64` on the CLI. **They must not
-be logged**, and a shell that records history will record them, so do not type an
-unseal key as an argument.
+The CLI reads an unseal key from a file or from standard input (`--key-file`);
+no flag takes the key itself. **Unseal keys must not be logged.** A key held as
+hex or base64 becomes a key file with `xxd -r -p tenant-a.hex > tenant-a.key` or
+`base64 -d tenant-a.b64 > tenant-a.key`, run under `umask 077`.
 
 ## 9. Configuration
 
@@ -292,12 +357,15 @@ outside 0-100 — only when `EnableDEKIsolation` is true.
 (`pkg/daemon/commands/serve_tenant.go`), over the quicbaas IAM tenant client and
 the quota store, from `tenant.DefaultConfig()` with `EnableDEKIsolation` turned
 off. Without an embedded QuicBaaS service it logs a warning and keeps the limits
-in memory. It passes no
-DEK client, no tenant barrier client, no quota enforcer and no usage tracker:
+in memory. With SDN enabled and a network plan configured (`sdn.environment`) it
+passes the VRF allocator of `pkg/sdn/vrf` as the network identity; an allocator
+that cannot be built leaves the daemon with no tenant manager. It passes no DEK
+client, no tenant barrier client, no quota enforcer and no usage tracker:
 
 | Operation | Result on platformd |
 |---|---|
 | Create, read, update, delete | Work |
+| VRF | Assigned at creation when SDN has a network plan; without one, tenants have none |
 | Quotas | Work; the limits are stored and survive a restart |
 | Suspend, resume | Work until a restart; after it the tenant is `created` and both are refused (§2) |
 | Rotate DEK, DEK status | `ErrInvalidRequest` *"DEK isolation is not enabled"* |
