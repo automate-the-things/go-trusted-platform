@@ -931,6 +931,11 @@ func (q *QUICAdapter) PortGetStats(ctx context.Context, bridgeID, portID string)
 
 // FlowAdd adds a flow to a bridge via QUIC.
 func (q *QUICAdapter) FlowAdd(ctx context.Context, opts FlowAddOptions) (*FlowAddResult, error) {
+	table, err := flowTableToProto(opts.Table)
+	if err != nil {
+		return nil, err
+	}
+
 	// The wire request is the gRPC AddFlowRequest, so the match and the
 	// actions go in their structured fields, exactly as the gRPC adapter
 	// sends them. Stuffing the whole ovs-ofctl match string into InPort
@@ -942,7 +947,7 @@ func (q *QUICAdapter) FlowAdd(ctx context.Context, opts FlowAddOptions) (*FlowAd
 	req := &platformv1.AddFlowRequest{
 		Config: &platformv1.FlowConfig{
 			BridgeId:    opts.BridgeID,
-			Table:       flowTableToProto(opts.Table),
+			Table:       table,
 			Priority:    uint32(opts.Priority),
 			Match:       flowMatchToProto(opts.Match),
 			Actions:     protoActions,
@@ -999,6 +1004,10 @@ func (q *QUICAdapter) FlowDelete(ctx context.Context, bridgeID, flowID string) (
 
 // FlowList lists flows on a bridge via QUIC.
 func (q *QUICAdapter) FlowList(ctx context.Context, bridgeID string, opts FlowListOptions) (*FlowListResult, error) {
+	if _, err := flowTableToProto(opts.Table); err != nil {
+		return nil, err
+	}
+
 	req := &platformv1.ListFlowsRequest{
 		BridgeId: bridgeID,
 	}

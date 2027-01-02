@@ -774,6 +774,10 @@ func (c *CLIAdapter) PortGetStats(ctx context.Context, bridgeID, portID string) 
 
 // FlowAdd adds a flow to a bridge via CLI.
 func (c *CLIAdapter) FlowAdd(ctx context.Context, opts FlowAddOptions) (*FlowAddResult, error) {
+	if _, err := flowTableToProto(opts.Table); err != nil {
+		return nil, err
+	}
+
 	args := []string{"sdn", "flow", "add",
 		"--bridge", opts.BridgeID,
 		"--id", opts.FlowID,
@@ -873,10 +877,12 @@ func (c *CLIAdapter) FlowDelete(ctx context.Context, bridgeID, flowID string) (*
 
 // FlowList lists flows on a bridge via CLI.
 func (c *CLIAdapter) FlowList(ctx context.Context, bridgeID string, opts FlowListOptions) (*FlowListResult, error) {
-	args := []string{"sdn", "flow", "list", "--bridge", bridgeID}
+	if _, err := flowTableToProto(opts.Table); err != nil {
+		return nil, err
+	}
 
-	if opts.Table >= 0 {
-		args = append(args, "--table", strconv.Itoa(int(opts.Table)))
+	args := []string{"sdn", "flow", "list", "--bridge", bridgeID,
+		"--table", strconv.Itoa(int(opts.Table)),
 	}
 	if opts.Limit > 0 {
 		args = append(args, "--limit", strconv.Itoa(int(opts.Limit)))

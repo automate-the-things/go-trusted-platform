@@ -288,19 +288,38 @@ func parsePortStatusToAdminState(v interface{}) string {
 	}
 }
 
-// parseFlowTableFromJSON converts a protobuf FlowTable enum value
-// (integer or string) from CLI JSON output to a table number.
-// flowTableToProto converts an OpenFlow table number to the FlowTable that
-// names it; the enum's own numbers are one higher.
-func flowTableToProto(table int32) platformv1.FlowTable {
-	return sdnsvc.FlowTableToProto(sdnsvc.ParseFlowTable(int(table)))
+// unknownFlowTable is the table number of a flow whose answer names no known
+// table. It is no OpenFlow table, so it never reads as table 0.
+const unknownFlowTable int32 = -1
+
+// ErrUnknownFlowTable is returned for a table number that no FlowTable names.
+type ErrUnknownFlowTable struct {
+	Table int32
 }
 
-// flowTableFromProto converts a FlowTable to its OpenFlow table number.
+func (e ErrUnknownFlowTable) Error() string {
+	return fmt.Sprintf("unknown flow table %d", e.Table)
+}
+
+// flowTableToProto converts an OpenFlow table number to the FlowTable that
+// names it; the enum's own numbers are one higher.
+func flowTableToProto(table int32) (platformv1.FlowTable, error) {
+	known := sdnsvc.ParseFlowTable(int(table))
+	if known == sdnsvc.FlowTableUnspecified {
+		return platformv1.FlowTable_FLOW_TABLE_UNSPECIFIED, ErrUnknownFlowTable{Table: table}
+	}
+	return sdnsvc.FlowTableToProto(known), nil
+}
+
+// flowTableFromProto converts a FlowTable to its OpenFlow table number, or to
+// unknownFlowTable.
 func flowTableFromProto(table platformv1.FlowTable) int32 {
 	return parseFlowTableFromJSON(table.String())
 }
 
+// parseFlowTableFromJSON converts a protobuf FlowTable enum value
+// (integer or string) from CLI JSON output to a table number. Any other value,
+// and a missing one, is unknownFlowTable.
 func parseFlowTableFromJSON(v interface{}) int32 {
 	switch t := v.(type) {
 	case string:
@@ -315,12 +334,10 @@ func parseFlowTableFromJSON(v interface{}) int32 {
 			return 3
 		case "FLOW_TABLE_DROP":
 			return 255
-		default:
-			return 0
 		}
 	case float64:
 		// Protobuf enum values: 1=TABLE_0, 2=TABLE_1, etc.
-		switch int(t) {
+		switch t {
 		case 1:
 			return 0
 		case 2:
@@ -331,12 +348,9 @@ func parseFlowTableFromJSON(v interface{}) int32 {
 			return 3
 		case 255:
 			return 255
-		default:
-			return int32(t)
 		}
-	default:
-		return 0
 	}
+	return unknownFlowTable
 }
 
 // parsePolicyStatusFromJSON converts a protobuf PolicyStatus enum value
