@@ -89,6 +89,33 @@ func (e ErrRedfishEmptyCollection) Error() string {
 	return fmt.Sprintf("bmc: redfish collection %s has no members", e.Resource)
 }
 
+// ErrRedfishLink indicates a link in a Redfish resource that is empty,
+// malformed, or leads away from the controller that sent it.
+type ErrRedfishLink struct {
+	Link  string
+	Cause error
+}
+
+func (e ErrRedfishLink) Error() string {
+	if e.Cause != nil {
+		return fmt.Sprintf("bmc: redfish link %q cannot be read: %v", e.Link, e.Cause)
+	}
+	return fmt.Sprintf("bmc: redfish link %q does not lead to a resource of the same controller", e.Link)
+}
+
+func (e ErrRedfishLink) Unwrap() error { return e.Cause }
+
+// ErrRedfishPaging indicates a Redfish collection whose pages do not end: a
+// repeated Members@odata.nextLink, or another page after the page bound.
+type ErrRedfishPaging struct {
+	Link  string
+	Pages int
+}
+
+func (e ErrRedfishPaging) Error() string {
+	return fmt.Sprintf("bmc: redfish collection did not end after %d pages (next %s)", e.Pages, e.Link)
+}
+
 // ErrRedfishTransportInit indicates the shared Redfish HTTP transport
 // could not be constructed. The Cause carries the underlying error from
 // newRedfishTransport (typically a TLS or config validation failure).

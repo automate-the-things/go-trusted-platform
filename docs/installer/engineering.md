@@ -136,6 +136,14 @@ Profiles: `GetProfile`, `GetProfileWithDescription`, `ListProfiles`,
 
 FIDO2: `NewFIDO2Enrollment(*FIDO2EnrollmentConfig)`, `DetectFIDO2Device`,
 `IsFIDO2Available`, `NewFIDO2Unlock(luksDevice string, debug bool)`.
+Both types derive the keyslot key with the SDK's `fido2.Handler.UnlockWithKey`
+from the credential, the salt and the relying party in the header's
+`fido2-manual` token, without user verification, as `platformd` and the initrd
+do, so the initrd `FIDO2Strategy` opens a keyslot the installer enrolled.
+`fido2-token` and `fido2-cred` only find the device and create the credential.
+A token without one of the three fields is refused with
+`FIDO2TokenInvalidError`. If the token cannot be written, the new keyslot is
+removed again and the enrollment fails with `FIDO2TokenWriteError`.
 
 Network (host addressing by role, §7): `NetworkConfig.Validate(*netplan.Plan)`,
 `Config.Plan`, `HostRole` (`HostRoleGateway`, `HostRoleControlPlane`,
@@ -458,7 +466,7 @@ re-applies only the flags cobra reports as `Changed`.
 | `disk.encryption.cipher` | string | `aes-xts-plain64` |
 | `disk.encryption.key-size` | int (bits) | `512` |
 | `disk.encryption.hash` | string | `sha256` |
-| `disk.encryption.pbkdf` | string | **empty** — `fips.GetKDF()` auto-detects from `/proc/sys/crypto/fips_enabled` |
+| `disk.encryption.pbkdf` | string | **empty** — `pbkdf2` with `--fips` or when `fips.KeyslotPolicyActive()` is true (the kernel indicator or the Go module's FIPS mode), else `argon2id`; the install-time keyslot is always PBKDF2 |
 | `disk.encryption.mapped-name` | string | `cryptroot` — `Validate` checks it with `luks2.ValidateMappingName` (`[A-Za-z0-9]` first, then `[A-Za-z0-9_.+-]`, at most 127 bytes) and refuses a bad name as `ErrorTypeInvalidConfig` before the disk is formatted, since `Unlock` would refuse it only after the wipe |
 | `disk.encryption.password` / `passphrase` | string, `secret:"true"` | — |
 | `disk.encryption.tpm.enabled` | bool | — |
@@ -482,7 +490,7 @@ re-applies only the flags cobra reports as `Changed`.
 | `os.lockdown` / `os.lockdown-mode` | bool / `integrity`\|`confidentiality` | `true` / `confidentiality` |
 | `os.tpm-auto-upgrade-seal` | bool | `true` — written to `/etc/alpine-tpm.conf` as `TPM_AUTO_UPGRADE_SEAL` (`pkg/installer/alpine.go`), which nothing reads; no upgrade seal is created either way (§5) |
 | `os.enable-fido2` | bool | `false` |
-| `os.kernel-modules` | []string | — (needed on bare metal for `igb`, `ixgbe`, …) |
+| `os.kernel-modules` | []string | — (added to the modules every node loads, §8) |
 | `os.ima.*` | `IMAConfig` | policy `tcb`\|`appraise_tcb`\|`secure_boot`\|`critical_data`; appraise `off`\|`log`\|`enforce`\|`fix` |
 | `secure-boot.enabled` / `.enforce` | bool | — |
 | `secure-boot.resign-mode` | `remote` \| `local` | `remote` (applied by `Validate`) |
@@ -665,6 +673,22 @@ VICI socket exists after every boot. Both generated platformd scripts start
 `after charon`, and platformd runs as root, the socket's default owner
 ([sdn engineering](../sdn/engineering.md) §9.6).
 
+An installed node loads the modules its `/etc/modules` names at boot.
+`configureKernelModules` (`pkg/installer/alpine.go`) appends, each once, those
+of `os.kernel-modules` and `defaultKernelModules`, and `EnableServices` puts
+OpenRC's `modules` service, which reads the file, in the boot runlevel:
+
+| Module | Why every node loads it |
+|---|---|
+| `igb`, `ixgbe`, `e1000e`, `i40e`, `mlx5_core`, `bnxt_en` | The network drivers of common servers, modules in Alpine's kernels |
+| `fuse` | `/dev/fuse`, through which the mount client serves a share of files. A module in Alpine's kernels |
+
+`fuse` is built into the platform's own kernels (`CONFIG_FUSE_FS=y`,
+`build/docker/kernel-config/platform-required.config`). The line is no error
+there: the kernel's module tree carries `modules.builtin`, which names it, so
+`modprobe` succeeds and loads nothing. The service runs `modprobe -q` and does
+not fail on a name the kernel lacks, such as a network driver that is not built.
+
 `os.services` (`OSConfig.Services`) names more services for the default
 runlevel. They are appended after that list, under the same init-script rule.
 The factory-image target sets it from `InstallerOverrides.ExtraServices`; the
@@ -811,21 +835,35 @@ device the export is attached on:
 | `provisioning network` | `NBDProvisioningNetwork.Up` | `CommandProvisioningNetwork` (`nbd_overlay_network.go`): `network.conf` with `ip` and `udhcpc`; every command must succeed |
 | `enroll-01` | `NBDIdentityEnroller.Enroll` | `ACMEIdentityEnroll` (`nbd_overlay_enroll.go`), the go-quicbaas ACME client; the installer passes its own enrollment client |
 | `device configuration` | `NBDDeviceConfigSource.Fetch` | `DeliveredDeviceConfig` with `HTTPDeviceConfigFetcher` (`nbd_overlay_config.go`, `nbd_overlay_fetch.go`): the signed device configuration from configdelivery over mTLS with the IDevID the enroll step kept |
-| `overlay` | `NBDOverlayTunnel.Up` | `WireGuardOverlayTunnel` (`nbd_overlay_tunnel.go`), kernel WireGuard from the configuration's `Tunnel` |
+| `overlay` | `NBDOverlayTunnel.Up` | `WireGuardOverlayTunnel` (`nbd_overlay_tunnel.go`), kernel WireGuard from the configuration's `Tunnel`. `Up` returns the interface NBD binds to, and an empty name stops the attach |
 | `nbd` | `NBDAttacher.Attach` | `KernelNBDAttacher` (`nbd_overlay_attach.go`): dials the server's overlay address, negotiates the export as plain NBD and hands the socket to the kernel `nbd` driver over generic netlink |
 
-The overlay's keys and peers (`NBDOverlayTunnelConfig`: interface name,
-private key, own address, peer public key and endpoint, routes) and the NBD
-server and export come only from the device configuration. Before the
-overlay step the configuration must name a server and an export, and one of
-the tunnel's routes must contain the server's address. A step's failure is
-`*NBDOverlayStepError{Step, Err}`, and no later step runs, so no NBD dial
-follows a failed overlay. A step left nil is refused before the first one runs.
+The tunnel (`NBDOverlayTunnelConfig`), the NBD server and the export come only
+from the `diskless_nbd` object of the device configuration. The object holds
+one kind of tunnel; both or none is refused when it is read:
 
-A FIPS build offers no WireGuard (`pkg/sdn/tunnel`), and there
-`AttachNBDOverlay` returns `ErrNBDOverlayUnavailable`
-(`pkg/initrd/nbd_overlay_fips.go`) before any step: it never attaches NBD
-outside a tunnel.
+| Member | Kind | Holds | Build that takes it |
+|---|---|---|---|
+| `overlay` | WireGuard | interface name, private key, own address, peer public key and endpoint, routes | ordinary |
+| `ipsec` | IPsec with IKEv2 | `peer`, the address of the host that runs the export server, and `crls`, the revocation lists of the tunnel certificates' issuers (DER in base64) | FIPS, which has no step that brings it up |
+
+The `ipsec` form carries no key, and any member besides these two refuses the
+configuration. `peer` must be one unicast address, `crls` must hold at least
+one list and every list must parse. These checks run when the object is read
+(`ParseNBDOverlayDeviceConfig`).
+
+Before the overlay step the configuration must name a server and an export. A
+tunnel of the other build's kind is refused with
+`*NBDOverlayKindError{Kind, Want}`. For WireGuard, one of the tunnel's routes
+must contain the server's address; for IPsec, the server must be the peer. A
+step's failure is `*NBDOverlayStepError{Step, Err}`, and no later step runs, so
+no NBD dial follows a failed overlay. A step left nil is refused before the
+first one runs.
+
+A FIPS build does not boot a `diskless-nbd` node. It offers no WireGuard
+(`pkg/sdn/tunnel`) and has no IPsec step, so `AttachNBDOverlay` returns
+`ErrNBDOverlayUnavailable` (`pkg/initrd/nbd_overlay_fips.go`) before any step:
+it never attaches NBD outside a tunnel.
 
 `platform-initrd` runs the attach on `platform_boot_model=diskless-nbd`
 before the unlock chain (`pkg/boot/commands/boot.go`, `disklessNBDSteps`).
@@ -833,6 +871,19 @@ Neither the enrollment client nor the device configuration fetcher's
 control-plane URL, trust roots and IDevID key is sourced at boot yet, so today
 the enroll-01 step refuses (`no enrollment client is configured`) and the
 attach stops before the overlay (**Open**, [plan](../plans/1695.md)).
+
+`ACMEIdentityClient` (`nbd_overlay_acme.go`) is the enrollment client for a
+node in its initrd. It needs the node's TPM, which must hold its EK
+certificate, the control plane's `https` address, the CA bundle and the node's
+own address; it uses no datastore and writes no file. While the TPM holds an
+IDevID certificate that is valid and is for its IDevID key, the client returns
+that one and sends nothing. Otherwise it makes an ACME account key in memory,
+orders with `enroll-01`, answers the challenge on the node's address at port
+8080, and gives the IAK and IDevID certificates to the TPM, in place of ones
+that have ended. The CA bundle is its only source of trust: an address that is
+not `https`, or a bundle with no certificate in it, is refused before any
+connection, and a server the bundle does not verify is refused in the TLS
+handshake. A failure is an `IdentityEnrollError`, which names the step.
 
 ### The installer target `nbd`
 
@@ -1077,6 +1128,10 @@ to every already-installed machine and needs a migration path in the same PR.
 | Unit | `pkg/initrd/*_test.go` | Strategy chain ordering, each strategy's `CanUnlock`, config merge, TPM detection, partitioning, multidrive |
 | Unit | `pkg/iso/*_test.go` | Config defaults, customise steps, extract, prefetch, module injection, profile network generation |
 | Unit | `pkg/qemu/*_test.go` | Argument construction, Secure Boot enrolment, monitor, snapshot, migration |
+| Unit | `test/integration/iso/runner_test.go`, `grub_detector_test.go` | The ISO suite's command runner and GRUB menu detector. They carry no build tag and run in `make test` through `TEST_UNIT_PKGS` |
+| Integration | `pkg/iso/network_config_integration_test.go` | Network configuration, VLANs and ACLs from a device profile, written to an overlay directory and read back; dnsmasq and systemd-networkd output. It builds no ISO |
+| Integration | `test/integration/iso/` (`make integration-test-iso`) | The ISO profile, download, extract, customize, build and create commands, through the CLI only |
+| Integration | `TestISOVMTests` in `test/integration/iso/` (`make integration-test-iso-vm`) | Installs and boots an ISO in a virtual machine |
 | Integration | `test/integration/ipxe/` and the `platformctl iso test` verbs | Real QEMU + real swtpm + real OVMF |
 | Integration | `test/integration/installer/` (`make integration-test-installer`) | A real dnsmasq on the `BuildDNSMasqConf` output, for the control-plane (loopback upstream) and worker (remote upstream) shapes, forwards a query for a name in the internal zone to a stub upstream; the same config with `local=/<domain>/` added answers NXDOMAIN and never forwards it |
 

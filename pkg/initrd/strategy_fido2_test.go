@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"strconv"
 	"testing"
 
@@ -306,4 +307,154 @@ func TestFIDO2StrategyZeroisesDerivedKey(t *testing.T) {
 			}
 		})
 	}
+}
+
+// cov964aFIDO2Tokens gives p a LUKS token area holding a fido2 token for each
+// slot, as Install writes it, so Unlock reaches the authenticator.
+func cov964aFIDO2Tokens(p *Platform, luksMock *MockLUKSHandler, slots ...int) {
+	store := newFIDO2TokenLUKS(luksMock)
+	for i, slot := range slots {
+		store.tokens[i] = &luks.Token{
+			Type:            luks.TokenTypeFIDO2,
+			Keyslots:        []string{strconv.Itoa(slot)},
+			FIDO2Credential: "Y3JlZA==",
+			FIDO2Salt:       "c2FsdA==",
+			FIDO2RP:         "luks-root",
+		}
+	}
+	p.LUKS = store
+}
+
+var cov964aFIDO2Slot = luks.KeySlot{Index: 2, Type: luks.UnlockFIDO2}
+
+func TestCov964aFIDO2CanUnlock(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("FIDO2 nil", func(t *testing.T) {
+		p, _ := cov964aPlatform(t, nil, nil)
+		if NewFIDO2Strategy(p, logging.DefaultLogger()).CanUnlock(ctx, cov964aVolume(p, cov964aFIDO2Slot)) {
+			t.Error("CanUnlock = true without a FIDO2 handler")
+		}
+	})
+
+	t.Run("no FIDO2 slot", func(t *testing.T) {
+		p, _ := cov964aPlatform(t, nil, &cov964aFIDO2{})
+		volume := cov964aVolume(p, luks.KeySlot{Index: 0, Type: luks.UnlockPassword})
+		if NewFIDO2Strategy(p, logging.DefaultLogger()).CanUnlock(ctx, volume) {
+			t.Error("CanUnlock = true without a FIDO2 slot")
+		}
+	})
+
+	t.Run("FIDO2 slot", func(t *testing.T) {
+		p, _ := cov964aPlatform(t, nil, &cov964aFIDO2{})
+		volume := cov964aVolume(p, luks.KeySlot{Index: 0, Type: luks.UnlockPassword}, cov964aFIDO2Slot)
+		if !NewFIDO2Strategy(p, logging.DefaultLogger()).CanUnlock(ctx, volume) {
+			t.Error("CanUnlock = false with a FIDO2 slot")
+		}
+	})
+}
+
+func TestCov964aFIDO2Unlock(t *testing.T) {
+	key := bytes.Repeat([]byte{0xa5}, 32)
+
+	t.Run("cancelled context", func(t *testing.T) {
+		fido := &cov964aFIDO2{key: key}
+		p, _ := cov964aPlatform(t, nil, fido)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		err := NewFIDO2Strategy(p, logging.DefaultLogger()).Unlock(ctx, cov964aVolume(p, cov964aFIDO2Slot))
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("Unlock = %v, want context.Canceled", err)
+		}
+		if len(fido.unlockConfigs) != 0 {
+			t.Error("UnlockWithKey called after cancellation")
+		}
+	})
+
+	t.Run("every slot fails authentication", func(t *testing.T) {
+		fido := &cov964aFIDO2{unlockErr: &cov964aError{op: "assertion"}}
+		p, luksMock := cov964aPlatform(t, nil, fido)
+		cov964aFIDO2Tokens(p, luksMock, cov964aFIDO2Slot.Index, 4)
+		volume := cov964aVolume(p, cov964aFIDO2Slot, luks.KeySlot{Index: 4, Type: luks.UnlockFIDO2})
+		err := NewFIDO2Strategy(p, logging.DefaultLogger()).Unlock(context.Background(), volume)
+		cov964aWantErr(t, err, "all FIDO2 slots failed", nil)
+		if len(fido.unlockConfigs) != 2 {
+			t.Errorf("UnlockWithKey calls = %d, want 2", len(fido.unlockConfigs))
+		}
+	})
+
+	t.Run("Open fails", func(t *testing.T) {
+		fido := &cov964aFIDO2{key: key}
+		p, luksMock := cov964aPlatform(t, nil, fido)
+		cov964aFIDO2Tokens(p, luksMock, cov964aFIDO2Slot.Index)
+		luksMock.On("Open", mock.Anything, p.Config.RootDevice, "cov964a-root", key, mock.Anything).
+			Return(&cov964aError{op: "open"})
+		err := NewFIDO2Strategy(p, logging.DefaultLogger()).Unlock(context.Background(), cov964aVolume(p, cov964aFIDO2Slot))
+		cov964aWantErr(t, err, "all FIDO2 slots failed", nil)
+		luksMock.AssertExpectations(t)
+	})
+
+	t.Run("success opens the FIDO2 slot", func(t *testing.T) {
+		fido := &cov964aFIDO2{key: key}
+		p, luksMock := cov964aPlatform(t, nil, fido)
+		cov964aFIDO2Tokens(p, luksMock, cov964aFIDO2Slot.Index)
+		var openOpts *luks.OpenOptions
+		luksMock.On("Open", mock.Anything, p.Config.RootDevice, "cov964a-root", key, mock.Anything).
+			Run(func(args mock.Arguments) { openOpts = args.Get(4).(*luks.OpenOptions) }).Return(nil)
+		volume := cov964aVolume(p, luks.KeySlot{Index: 0, Type: luks.UnlockPassword}, cov964aFIDO2Slot)
+
+		if err := NewFIDO2Strategy(p, logging.DefaultLogger()).Unlock(context.Background(), volume); err != nil {
+			t.Fatalf("Unlock: %v", err)
+		}
+		if openOpts.KeySlot == nil || *openOpts.KeySlot != cov964aFIDO2Slot.Index {
+			t.Errorf("OpenOptions.KeySlot = %v, want %d", openOpts.KeySlot, cov964aFIDO2Slot.Index)
+		}
+		if !openOpts.AllowDiscards || openOpts.Timeout != 7 {
+			t.Errorf("OpenOptions = %+v, want AllowDiscards and Timeout 7", openOpts)
+		}
+		if len(fido.unlockConfigs) != 1 || fido.unlockConfigs[0].RelyingPartyID != "luks-root" {
+			t.Errorf("UnlockWithKey configs = %+v, want one for luks-root", fido.unlockConfigs)
+		}
+		luksMock.AssertExpectations(t)
+	})
+}
+
+func TestCov964aFIDO2Install(t *testing.T) {
+	ctx := context.Background()
+	password := []byte("install-password")
+	credentialID := bytes.Repeat([]byte{0x11, 0x22}, 24) // 48 bytes
+
+	t.Run("FIDO2 nil", func(t *testing.T) {
+		p, _ := cov964aPlatform(t, nil, nil)
+		err := NewFIDO2Strategy(p, logging.DefaultLogger()).Install(ctx, cov964aVolume(p, cov964aFIDO2Slot), password)
+		cov964aWantErr(t, err, "FIDO2 handler not available", nil)
+	})
+
+	t.Run("no FIDO2 slot", func(t *testing.T) {
+		fido := &cov964aFIDO2{credentialID: credentialID}
+		p, _ := cov964aPlatform(t, nil, fido)
+		err := NewFIDO2Strategy(p, logging.DefaultLogger()).Install(ctx, cov964aVolume(p), password)
+		cov964aWantErr(t, err, "no FIDO2 key slot configured", nil)
+		if fido.enrollConfig != nil {
+			t.Error("EnrollKey called without a FIDO2 slot")
+		}
+	})
+
+	t.Run("EnrollKey error", func(t *testing.T) {
+		enrollErr := &cov964aError{op: "enroll"}
+		p, luksMock := cov964aPlatform(t, nil, &cov964aFIDO2{enrollErr: enrollErr})
+		cov964aFIDO2Tokens(p, luksMock)
+		err := NewFIDO2Strategy(p, logging.DefaultLogger()).Install(ctx, cov964aVolume(p, cov964aFIDO2Slot), password)
+		cov964aWantErr(t, err, "failed to enroll FIDO2 key", enrollErr)
+	})
+
+	t.Run("AddKey error", func(t *testing.T) {
+		addErr := &cov964aError{op: "add key"}
+		p, luksMock := cov964aPlatform(t, nil, &cov964aFIDO2{credentialID: credentialID})
+		cov964aFIDO2Tokens(p, luksMock)
+		luksMock.On("AddKey", mock.Anything, p.Config.RootDevice, password, mock.Anything, mock.Anything).Return(addErr)
+		err := NewFIDO2Strategy(p, logging.DefaultLogger()).Install(ctx, cov964aVolume(p, cov964aFIDO2Slot), password)
+		cov964aWantErr(t, err, "failed to add key to LUKS slot 2", addErr)
+		luksMock.AssertExpectations(t)
+	})
 }

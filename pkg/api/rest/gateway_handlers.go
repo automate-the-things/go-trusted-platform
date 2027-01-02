@@ -369,12 +369,18 @@ type CreateIPAMPoolRequest struct {
 // UpdateIPAMPoolRequest is the REST body for updating an IPAM pool.
 // CIDR is immutable and must not be included.
 type UpdateIPAMPoolRequest struct {
-	Name                   string `json:"name,omitempty"`
-	Gateway                string `json:"gateway,omitempty"`
-	Zone                   string `json:"zone,omitempty"`
-	Description            string `json:"description,omitempty"`
-	DefaultLeaseDurationNs int64  `json:"default_lease_duration_nanos,omitempty"`
-	InactivityTimeoutNs    int64  `json:"inactivity_timeout_nanos,omitempty"`
+	Name        string `json:"name,omitempty"`
+	Gateway     string `json:"gateway,omitempty"`
+	Zone        string `json:"zone,omitempty"`
+	Description string `json:"description,omitempty"`
+	// DefaultLeaseDurationNs is the new default lease time; 0 means that
+	// allocations never expire. An omitted, null or negative value keeps the
+	// pool's lease time.
+	DefaultLeaseDurationNs *int64 `json:"default_lease_duration_nanos,omitempty"`
+	// InactivityTimeoutNs is the new inactivity timeout; 0 stores no timeout,
+	// which leaves the choice to the allocator. An omitted, null or negative
+	// value keeps the pool's timeout.
+	InactivityTimeoutNs *int64 `json:"inactivity_timeout_nanos,omitempty"`
 	// Reserved replaces the never-allocatable prefixes when present; an
 	// empty list clears them and an omitted field keeps them.
 	Reserved []string `json:"reserved,omitempty"`
@@ -534,10 +540,14 @@ func (h *GatewayHandlers) RegisterRoutes(router *mux.Router) {
 	// IPAM pool CRUD — pools collection
 	router.HandleFunc("/api/v1/sdn/gateway/ipam/pools", h.handleCreateIPAMPool).Methods(http.MethodPost)
 	router.HandleFunc("/api/v1/sdn/gateway/ipam/pools", h.handleListIPAMPools).Methods(http.MethodGet)
-	// IPAM pool CRUD — single pool
-	router.HandleFunc("/api/v1/sdn/gateway/ipam/pools/{id}", h.handleGetIPAMPool).Methods(http.MethodGet)
-	router.HandleFunc("/api/v1/sdn/gateway/ipam/pools/{id}", h.handleUpdateIPAMPool).Methods(http.MethodPut)
-	router.HandleFunc("/api/v1/sdn/gateway/ipam/pools/{id}", h.handleDeleteIPAMPool).Methods(http.MethodDelete)
+	// IPAM pool CRUD — single pool. A pool ID may hold a "/", sent as %2F:
+	// these routes match on the escaped path, so the ID stays one segment.
+	pools := router.PathPrefix("/api/v1/sdn/gateway/ipam/pools/").Subrouter()
+	pools.UseEncodedPath()
+	pools.Use(unescapedPathVars)
+	pools.HandleFunc("/{id}", h.handleGetIPAMPool).Methods(http.MethodGet)
+	pools.HandleFunc("/{id}", h.handleUpdateIPAMPool).Methods(http.MethodPut)
+	pools.HandleFunc("/{id}", h.handleDeleteIPAMPool).Methods(http.MethodDelete)
 
 	// IPAM allocation operations
 	router.HandleFunc("/api/v1/sdn/gateway/ipam/allocations", h.handleAllocateIP).Methods(http.MethodPost)

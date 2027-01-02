@@ -14,6 +14,7 @@
 package bootstrap
 
 import (
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -29,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/installer"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/switch/transport"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/trust"
 	"gopkg.in/yaml.v3"
 )
@@ -729,6 +731,9 @@ type SwitchConfig struct {
 	Host   string `yaml:"host"`
 	User   string `yaml:"user"`
 	SSHKey string `yaml:"ssh_key"`
+	// Transport names the transport that reaches the switch. Empty is SSH.
+	// A name that is not registered is refused when the config is checked.
+	Transport string `yaml:"transport,omitempty"`
 	// KnownHostsPath is the directory of pinned SSH host-key envelopes the
 	// orchestrator uses to verify the switch host key. Switch SSH is
 	// fail-closed: without provisioned pins the switch phase errors rather
@@ -835,6 +840,10 @@ type NodeConfig struct {
 	Architecture string `yaml:"architecture,omitempty" json:"architecture,omitempty"`
 	Serial       string `yaml:"serial,omitempty" json:"serial,omitempty"`
 	BootModel    string `yaml:"boot_model,omitempty" json:"boot_model,omitempty"`
+
+	// Storage is the node's storage beyond the root it boots; see
+	// node_state_volume.go for the values and rules.
+	Storage *NodeStorageConfig `yaml:"storage,omitempty" json:"storage,omitempty"`
 
 	// SwitchPort is the physical switch port this node is connected to
 	// (e.g., "Ethernet1/36"), recorded for operator verification. The port
@@ -972,6 +981,7 @@ type nodeConfigYAML struct {
 	Architecture     string                      `yaml:"architecture,omitempty"`
 	Serial           string                      `yaml:"serial,omitempty"`
 	BootModel        string                      `yaml:"boot_model,omitempty"`
+	Storage          yaml.Node                   `yaml:"storage,omitempty"`
 	SwitchPort       string                      `yaml:"switch_port,omitempty"`
 	EKCert           string                      `yaml:"ek_cert,omitempty"`
 	EKCertFile       string                      `yaml:"ek_cert_file,omitempty"`
@@ -985,6 +995,11 @@ func (n *NodeConfig) UnmarshalYAML(value *yaml.Node) error {
 	if err := value.Decode(&shadow); err != nil {
 		return err
 	}
+	storage, err := decodeNodeStorage(shadow.Hostname, &shadow.Storage)
+	if err != nil {
+		return err
+	}
+	n.Storage = storage
 	n.BMCAddress = shadow.BMCAddress
 	n.BMCUser = shadow.BMCUser
 	n.BMCPassword = shadow.BMCPassword
@@ -1321,6 +1336,11 @@ func (c *BootstrapConfig) ValidateDefinition() error {
 	if _, err := c.NetworkPlan(); err != nil {
 		return err
 	}
+	if c.Switch != nil {
+		if _, err := transport.Configured(c.Switch.Transport); err != nil {
+			return fmt.Errorf("bootstrap: switch.transport: %w", err)
+		}
+	}
 	if c.Platform.Domain == "" {
 		return ErrMissingRequiredField{Field: "platform.domain"}
 	}
@@ -1392,6 +1412,9 @@ func (c *BootstrapConfig) ValidateDefinition() error {
 			return err
 		}
 		if err := node.validateEKCert(); err != nil {
+			return err
+		}
+		if err := node.validateStateVolume(); err != nil {
 			return err
 		}
 

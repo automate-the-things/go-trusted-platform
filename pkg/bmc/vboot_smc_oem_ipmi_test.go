@@ -252,15 +252,15 @@ func TestSendSmcOEMBootOverride(t *testing.T) {
 	})
 }
 
-// --- manufacturerName / hardwareIdentity (IANA + FRU -> identity) -------
+// --- hardwareIdentity (IANA + FRU -> identity) -------
 
 func TestIPMIClient_ManufacturerName(t *testing.T) {
 	t.Run("Supermicro IANA maps to supermicro", func(t *testing.T) {
 		fake := newFakeIPMISession()
 		fake.responses[ipmiKey(netFnApp, cmdGetDeviceID)] = deviceIDResponse(ianaSupermicro)
 		c := oemTestClient(fake)
-		if got := c.manufacturerName(context.Background()); got != "supermicro" {
-			t.Errorf("manufacturerName = %q, want %q", got, "supermicro")
+		if got := c.hardwareIdentity(context.Background()).Manufacturer; got != "supermicro" {
+			t.Errorf("manufacturer = %q, want %q", got, "supermicro")
 		}
 	})
 
@@ -268,8 +268,8 @@ func TestIPMIClient_ManufacturerName(t *testing.T) {
 		fake := newFakeIPMISession()
 		fake.responses[ipmiKey(netFnApp, cmdGetDeviceID)] = deviceIDResponse(999)
 		c := oemTestClient(fake)
-		if got := c.manufacturerName(context.Background()); got != "" {
-			t.Errorf("manufacturerName = %q, want empty", got)
+		if got := c.hardwareIdentity(context.Background()).Manufacturer; got != "" {
+			t.Errorf("manufacturer = %q, want empty", got)
 		}
 	})
 
@@ -277,8 +277,8 @@ func TestIPMIClient_ManufacturerName(t *testing.T) {
 		fake := newFakeIPMISession()
 		fake.responses[ipmiKey(netFnApp, cmdGetDeviceID)] = []byte{0x01, 0x02}
 		c := oemTestClient(fake)
-		if got := c.manufacturerName(context.Background()); got != "" {
-			t.Errorf("manufacturerName = %q, want empty", got)
+		if got := c.hardwareIdentity(context.Background()).Manufacturer; got != "" {
+			t.Errorf("manufacturer = %q, want empty", got)
 		}
 	})
 
@@ -286,8 +286,8 @@ func TestIPMIClient_ManufacturerName(t *testing.T) {
 		fake := newFakeIPMISession()
 		fake.responses[ipmiKey(netFnApp, cmdGetDeviceID)] = deviceIDResponse(ianaSupermicro)
 		c := oemTestClient(fake)
-		_ = c.manufacturerName(context.Background())
-		_ = c.manufacturerName(context.Background())
+		_ = c.hardwareIdentity(context.Background()).Manufacturer
+		_ = c.hardwareIdentity(context.Background()).Manufacturer
 		if n := fake.countSends(netFnApp, cmdGetDeviceID); n != 1 {
 			t.Errorf("expected Get Device ID issued once (cached), got %d", n)
 		}
@@ -392,8 +392,8 @@ func TestIPMIClient_HardwareIdentity(t *testing.T) {
 		fake.errs[ipmiKey(netFnApp, cmdGetDeviceID)] = wire
 		c := oemTestClient(fake)
 
-		if got := c.manufacturerName(context.Background()); got != "" {
-			t.Fatalf("manufacturerName during outage = %q, want empty", got)
+		if got := c.hardwareIdentity(context.Background()).Manufacturer; got != "" {
+			t.Fatalf("manufacturer during outage = %q, want empty", got)
 		}
 		if c.identity.Load() != nil {
 			t.Fatal("transport failure must not be cached")
@@ -402,8 +402,8 @@ func TestIPMIClient_HardwareIdentity(t *testing.T) {
 		// The BMC comes back: the next call resolves the real vendor.
 		delete(fake.errs, ipmiKey(netFnApp, cmdGetDeviceID))
 		fake.responses[ipmiKey(netFnApp, cmdGetDeviceID)] = deviceIDResponse(ianaSupermicro)
-		if got := c.manufacturerName(context.Background()); got != "supermicro" {
-			t.Errorf("manufacturerName after recovery = %q, want supermicro", got)
+		if got := c.hardwareIdentity(context.Background()).Manufacturer; got != "supermicro" {
+			t.Errorf("manufacturer after recovery = %q, want supermicro", got)
 		}
 		if n := fake.countSends(netFnApp, cmdGetDeviceID); n != 2 {
 			t.Errorf("expected Get Device ID retried after the failure, got %d sends", n)
@@ -486,7 +486,7 @@ func TestIPMIClient_HardwareIdentity(t *testing.T) {
 		if !closedUnderLock {
 			t.Fatal("closed must be visible under openMu after Close")
 		}
-		if err := c.ensureOpen(); !errors.As(err, new(ErrClientClosed)) {
+		if err := c.ensureOpen(context.Background()); !errors.As(err, new(ErrClientClosed)) {
 			t.Fatalf("ensureOpen after Close = %v, want ErrClientClosed", err)
 		}
 		if err := c.ensureRedfishClient(); !errors.As(err, new(ErrClientClosed)) {
@@ -518,7 +518,7 @@ func TestIPMIClient_HardwareIdentity(t *testing.T) {
 			go func() {
 				defer done.Done()
 				start.Wait()
-				_ = c.ensureOpen()
+				_ = c.ensureOpen(context.Background())
 			}()
 			go func() {
 				defer done.Done()
@@ -726,7 +726,7 @@ func TestIPMIClient_HardwareIdentity(t *testing.T) {
 		c.openSession = func(_ context.Context, _ *Config, _ *slog.Logger) (ipmiSession, error) {
 			return nil, errors.New("rmcp+ handshake refused")
 		}
-		if err := c.ensureOpen(); !errors.As(err, new(ErrConnectionFailed)) {
+		if err := c.ensureOpen(context.Background()); !errors.As(err, new(ErrConnectionFailed)) {
 			t.Fatalf("ensureOpen = %v, want ErrConnectionFailed", err)
 		}
 		if id := c.hardwareIdentity(context.Background()); id != (quirks.Identity{}) || c.identity.Load() != nil {
@@ -782,7 +782,8 @@ func TestIPMIClient_ResolveSOLPayloadInstance(t *testing.T) {
 		fake := newFakeIPMISession()
 		fake.responses[ipmiKey(netFnApp, cmdGetDeviceID)] = deviceIDResponse(999)
 		c := oemTestClient(fake)
-		c.config.Port = 1
+		c.config.Port = ipmiBMCPort
+		setRedfishProbePort(t, 1)
 
 		if got := c.resolveSOLPayloadInstance(context.Background()); got != defaultSOLPayloadInstance {
 			t.Errorf("instance = %#x, want the IPMI default", got)

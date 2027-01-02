@@ -272,3 +272,72 @@ func TestWrappingErrorsTolerateANilCause(t *testing.T) {
 		})
 	}
 }
+
+// errCoverageCause is the wrapped cause the error-type tests unwrap.
+type errCoverageCause struct{}
+
+func (errCoverageCause) Error() string { return "enclave sealed" }
+
+func TestNTSMaterialErrorMessages(t *testing.T) {
+	cause := errCoverageCause{}
+	tests := []struct {
+		name      string
+		err       error
+		wantText  []string
+		wantCause bool
+	}{
+		{
+			name:     "version link quotes its target",
+			err:      ErrInvalidNTSVersionLink{Target: "../escape"},
+			wantText: []string{"invalid version target", `"../escape"`},
+		},
+		{
+			name:     "rotated material lost without cause",
+			err:      ErrRotatedNTSMaterialLost{},
+			wantText: []string{"no longer published", "restart the daemon"},
+		},
+		{
+			name:      "rotated material lost carries its cause",
+			err:       ErrRotatedNTSMaterialLost{Cause: cause},
+			wantText:  []string{"no longer published", ": enclave sealed"},
+			wantCause: true,
+		},
+		{
+			name:     "key enclave unavailable without cause",
+			err:      ErrNTSKeyEnclaveUnavailable{},
+			wantText: []string{"private key enclave is unavailable"},
+		},
+		{
+			name:      "key enclave unavailable carries its cause",
+			err:       ErrNTSKeyEnclaveUnavailable{Cause: cause},
+			wantText:  []string{"private key enclave is unavailable: enclave sealed"},
+			wantCause: true,
+		},
+		{
+			name:     "server name quotes the entry and reason",
+			err:      ErrInvalidNTSServerName{Name: "bad name", Reason: "not a DNS name"},
+			wantText: []string{`"bad name"`, "is not a DNS name"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			msg := tc.err.Error()
+			for _, want := range tc.wantText {
+				if !strings.Contains(msg, want) {
+					t.Fatalf("Error() = %q, want it to contain %q", msg, want)
+				}
+			}
+			if got := errors.Is(tc.err, cause); got != tc.wantCause {
+				t.Fatalf("errors.Is(err, cause) = %v, want %v", got, tc.wantCause)
+			}
+		})
+	}
+}
+
+func TestErrorsWithoutCauseOmitTheSeparator(t *testing.T) {
+	for _, err := range []error{ErrRotatedNTSMaterialLost{}, ErrNTSKeyEnclaveUnavailable{}} {
+		if strings.HasSuffix(err.Error(), ": ") || strings.Contains(err.Error(), "unknown cause") {
+			t.Fatalf("Error() = %q, a nil cause must not be rendered", err.Error())
+		}
+	}
+}

@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/services/common"
@@ -51,7 +52,10 @@ type UserClient struct {
 	restBaseURL   string
 	httpClient    *http.Client
 	grpcTransport transport.Adapter
-	authToken     string
+
+	// authMu guards authToken: SetAuthToken may run while calls are made.
+	authMu    sync.RWMutex
+	authToken string
 }
 
 // UserClientConfig holds configuration for creating a tenant user client.
@@ -124,8 +128,11 @@ func NewGRPCUserClient(conn transport.Adapter) (*UserClient, error) {
 	})
 }
 
-// SetAuthToken sets the authentication token for API calls.
+// SetAuthToken sets the authentication token for API calls. It is safe to
+// call while other calls are made.
 func (c *UserClient) SetAuthToken(token string) {
+	c.authMu.Lock()
+	defer c.authMu.Unlock()
 	c.authToken = token
 }
 
@@ -222,8 +229,12 @@ func (c *UserClient) isTenantOwnerREST(ctx context.Context) (bool, error) {
 func (c *UserClient) setHeaders(req *http.Request) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	if c.authToken != "" {
-		req.Header.Set("Authorization", "Bearer "+c.authToken)
+
+	c.authMu.RLock()
+	token := c.authToken
+	c.authMu.RUnlock()
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
 }
 

@@ -154,84 +154,96 @@ Storage backend operations:
 
 ## Integration Examples
 
-### With REST API Server
+### With an HTTP Server
+
+The examples below are helper functions of the caller. Each takes the
+`*metrics.Metrics` that `collector.Metrics()` returns.
 
 ```go
-// In pkg/api/rest/server.go
-import "github.com/jeremyhahn/go-trusted-platform/pkg/metrics"
+import (
+    "net/http"
+    "strconv"
+    "time"
 
-func (s *Server) setupMiddleware() {
-    // Add metrics middleware
-    s.router.Use(s.metricsMiddleware)
+    "github.com/jeremyhahn/go-trusted-platform/pkg/metrics"
+)
+
+// responseRecorder keeps the status and the size of a response.
+type responseRecorder struct {
+    http.ResponseWriter
+    status int
+    bytes  int
 }
 
-func (s *Server) metricsMiddleware(next http.Handler) http.Handler {
+func (r *responseRecorder) WriteHeader(status int) {
+    r.status = status
+    r.ResponseWriter.WriteHeader(status)
+}
+
+func (r *responseRecorder) Write(p []byte) (int, error) {
+    n, err := r.ResponseWriter.Write(p)
+    r.bytes += n
+    return n, err
+}
+
+func metricsMiddleware(m *metrics.Metrics, next http.Handler) http.Handler {
     return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
         start := time.Now()
 
-        // Increment active requests
-        s.metrics.HTTPActiveRequests.Inc()
-        defer s.metrics.HTTPActiveRequests.Dec()
+        // Count active requests
+        m.HTTPActiveRequests.Inc()
+        defer m.HTTPActiveRequests.Dec()
 
-        // Wrap response writer to capture status
-        ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
-        next.ServeHTTP(ww, r)
+        // Wrap the response writer to capture the status and the size
+        rec := &responseRecorder{ResponseWriter: w, status: http.StatusOK}
+        next.ServeHTTP(rec, r)
 
         // Record metrics
         duration := time.Since(start).Seconds()
-        status := strconv.Itoa(ww.Status())
+        status := strconv.Itoa(rec.status)
 
-        s.metrics.HTTPRequests.WithLabelValues(r.Method, r.URL.Path, status).Inc()
-        s.metrics.HTTPRequestDuration.WithLabelValues(r.Method, r.URL.Path).Observe(duration)
-        s.metrics.HTTPRequestSize.WithLabelValues(r.Method, r.URL.Path).Observe(float64(r.ContentLength))
-        s.metrics.HTTPResponseSize.WithLabelValues(r.Method, r.URL.Path).Observe(float64(ww.BytesWritten()))
+        m.HTTPRequests.WithLabelValues(r.Method, r.URL.Path, status).Inc()
+        m.HTTPRequestDuration.WithLabelValues(r.Method, r.URL.Path).Observe(duration)
+        if r.ContentLength >= 0 { // -1 means the size is unknown
+            m.HTTPRequestSize.WithLabelValues(r.Method, r.URL.Path).Observe(float64(r.ContentLength))
+        }
+        m.HTTPResponseSize.WithLabelValues(r.Method, r.URL.Path).Observe(float64(rec.bytes))
     })
 }
 ```
 
-### With SDN Policy Engine
+### With SDN Operations
 
 ```go
-// In pkg/sdn/policy/engine.go
-func (e *Engine) SetPortState(portID string, state PortState) error {
-    oldState, _ := e.stateMachine.GetState(portID)
+import (
+    "strconv"
+    "time"
 
-    if err := e.stateMachine.SetState(portID, state); err != nil {
-        return err
-    }
+    "github.com/jeremyhahn/go-trusted-platform/pkg/metrics"
+)
 
-    // Record metric
-    e.metrics.SDNPortStateChanges.WithLabelValues(
-        portID,
-        string(oldState),
-        string(state),
-        e.bridgeName,
-    ).Inc()
-
-    return nil
+func recordPortState(m *metrics.Metrics, portID, from, to, bridge string) {
+    m.SDNPortStateChanges.WithLabelValues(portID, from, to, bridge).Inc()
 }
 
-func (e *Engine) installFlow(bridgeName string, flow *Flow) error {
+// recordFlowInstall runs install and records its duration and result.
+func recordFlowInstall(m *metrics.Metrics, bridge string, table, priority int, install func() error) error {
     start := time.Now()
-
-    err := e.flowController.AddFlow(bridgeName, flow)
+    err := install()
 
     // Record duration
-    e.metrics.SDNFlowDuration.WithLabelValues("install", bridgeName).Observe(
-        time.Since(start).Seconds(),
-    )
+    m.SDNFlowDuration.WithLabelValues("install", bridge).Observe(time.Since(start).Seconds())
 
     // Record result
     status := "success"
     if err != nil {
         status = "failure"
-        e.metrics.SDNFlowErrors.WithLabelValues("install", "error", bridgeName).Inc()
+        m.SDNFlowErrors.WithLabelValues("install", "error", bridge).Inc()
     }
-
-    e.metrics.SDNFlowInstallations.WithLabelValues(
-        bridgeName,
-        strconv.Itoa(flow.Table),
-        strconv.Itoa(flow.Priority),
+    m.SDNFlowInstallations.WithLabelValues(
+        bridge,
+        strconv.Itoa(table),
+        strconv.Itoa(priority),
         status,
     ).Inc()
 
@@ -242,27 +254,29 @@ func (e *Engine) installFlow(bridgeName string, flow *Flow) error {
 ### With Certificate Authority
 
 ```go
-// In CA enrollment handler
-func (ca *CA) EnrollCertificate(req *EnrollmentRequest) (*Certificate, error) {
-    start := time.Now()
+import (
+    "time"
 
-    cert, err := ca.issueCertificate(req)
+    "github.com/jeremyhahn/go-trusted-platform/pkg/metrics"
+)
+
+// recordEnrollment runs enroll and records its duration and result.
+func recordEnrollment(m *metrics.Metrics, caName, certType string, enroll func() error) error {
+    start := time.Now()
+    err := enroll()
 
     // Record duration
-    ca.metrics.CertOperationDuration.WithLabelValues("enroll", ca.Name()).Observe(
-        time.Since(start).Seconds(),
-    )
+    m.CertOperationDuration.WithLabelValues("enroll", caName).Observe(time.Since(start).Seconds())
 
     // Record result
     status := "success"
     if err != nil {
         status = "failure"
-        ca.metrics.CertIssuanceErrors.WithLabelValues(ca.Name(), "enrollment_failed").Inc()
+        m.CertIssuanceErrors.WithLabelValues(caName, "enrollment_failed").Inc()
     }
+    m.CertEnrollments.WithLabelValues(caName, certType, status).Inc()
 
-    ca.metrics.CertEnrollments.WithLabelValues(ca.Name(), req.Type, status).Inc()
-
-    return cert, err
+    return err
 }
 ```
 

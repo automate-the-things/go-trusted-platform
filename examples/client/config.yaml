@@ -128,7 +128,7 @@ certificate-authority:
   quantum-safe: false
   identity:
     - 
-      max-path-length: 1
+      max-path-length: 1  # one CA, the intermediate, may follow the root
       keystores:
         software:
           platform-policy: true
@@ -244,7 +244,7 @@ certificate-authority:
           - root@localhost.localdomain
 
     - # Intermediate Certificate Authority
-      max-path-length-zero: true
+      max-path-length-zero: true  # pathlen 0: this CA issues leaves only
       keystores:
         software:
           platform-policy: true

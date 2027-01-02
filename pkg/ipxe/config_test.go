@@ -16,6 +16,7 @@ package ipxe
 import (
 	"errors"
 	"fmt"
+	"net"
 	"testing"
 	"time"
 )
@@ -560,6 +561,29 @@ func TestGetInterfaceIP(t *testing.T) {
 				if ip == "" {
 					t.Error("expected non-empty IP when no error")
 				}
+			}
+		})
+	}
+}
+
+func TestFirstNonLoopbackIPv4(t *testing.T) {
+	ipNet := func(ip string) net.Addr { return &net.IPNet{IP: net.ParseIP(ip), Mask: net.CIDRMask(24, 32)} }
+	tests := []struct {
+		name  string
+		addrs []net.Addr
+		want  string
+	}{
+		{"no address", nil, ""},
+		{"network address", []net.Addr{ipNet("192.0.2.1")}, "192.0.2.1"},
+		{"plain address", []net.Addr{&net.IPAddr{IP: net.ParseIP("192.0.2.2")}}, "192.0.2.2"},
+		{"loopback and IPv6 are passed over", []net.Addr{ipNet("127.0.0.1"), ipNet("2001:db8::1"), ipNet("192.0.2.3")}, "192.0.2.3"},
+		{"another address type", []net.Addr{&net.TCPAddr{IP: net.ParseIP("192.0.2.4")}}, ""},
+		{"only loopback", []net.Addr{ipNet("127.0.0.1")}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := firstNonLoopbackIPv4(tt.addrs); got != tt.want {
+				t.Errorf("firstNonLoopbackIPv4() = %q, want %q", got, tt.want)
 			}
 		})
 	}

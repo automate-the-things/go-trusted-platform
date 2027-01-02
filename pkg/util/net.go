@@ -14,6 +14,7 @@
 package util
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -28,6 +29,13 @@ var dialUDP = net.Dial
 // interfaceAddrs lists the host's interface addresses for LocalAddresses.
 // Overridable seam for tests; defaults to net.InterfaceAddrs.
 var interfaceAddrs = net.InterfaceAddrs
+
+// IsTimeout reports whether err is, or wraps, a net.Error that timed out, as
+// an expired read deadline does.
+func IsTimeout(err error) bool {
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
 
 // Performs a logical UDP connection to an endpoint
 // that does not need to exist and returns the local

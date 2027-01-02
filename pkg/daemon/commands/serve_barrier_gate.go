@@ -1082,30 +1082,5 @@ func formatThreshold(threshold, shares int) string {
 	if threshold <= 0 || shares <= 0 {
 		return ""
 	}
-	return formatInt(threshold) + "-of-" + formatInt(shares)
-}
-
-// formatInt is a small allocation-free integer formatter for the
-// Shamir threshold rendering. Avoids pulling in fmt for a hot path
-// that runs once per /init.
-func formatInt(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	neg := n < 0
-	if neg {
-		n = -n
-	}
-	var buf [20]byte
-	pos := len(buf)
-	for n > 0 {
-		pos--
-		buf[pos] = byte('0' + n%10)
-		n /= 10
-	}
-	if neg {
-		pos--
-		buf[pos] = '-'
-	}
-	return string(buf[pos:])
+	return strconv.Itoa(threshold) + "-of-" + strconv.Itoa(shares)
 }

@@ -24,6 +24,29 @@ func (e ErrMACNotFound) Error() string {
 	return fmt.Sprintf("bmc: MAC address not found for %s", e.Address)
 }
 
+// ErrMACRead indicates that the controller could not be read for the MAC
+// addresses of its machine, so which addresses the machine has is not known.
+// Path is the resource that failed; it is empty when the controller failed
+// before its network interfaces were asked for.
+type ErrMACRead struct {
+	Address string
+	Path    string
+	Cause   error
+}
+
+func (e ErrMACRead) Error() string {
+	msg := fmt.Sprintf("bmc: reading the MAC addresses of %s failed", e.Address)
+	if e.Path != "" {
+		msg = fmt.Sprintf("%s at %s", msg, e.Path)
+	}
+	if e.Cause != nil {
+		msg = fmt.Sprintf("%s: %v", msg, e.Cause)
+	}
+	return msg
+}
+
+func (e ErrMACRead) Unwrap() error { return e.Cause }
+
 // ErrProtocolDetectionFailed indicates that no supported BMC protocol could be
 // detected at the given address.
 type ErrProtocolDetectionFailed struct {

@@ -523,8 +523,9 @@ func TestCoverage964_NewWebServerV1(t *testing.T) {
 	attrs := &xkmssdk.KeyAttributes{}
 	cfg := &v1.Config{Name: "web-964", BindHost: "127.0.0.1"}
 
-	server := NewWebServerV1(context.Background(), true, newTestLogger(), ca, nil, cfg, jwtRegistry964{}, attrs)
+	server, err := NewWebServerV1(context.Background(), true, newTestLogger(), ca, nil, cfg, jwtRegistry964{}, attrs)
 
+	require.NoError(t, err)
 	require.NotNil(t, server)
 	assert.Equal(t, "/api/v1", server.baseURI)
 	assert.Same(t, cfg, server.config)
@@ -542,8 +543,9 @@ func TestCoverage964_NewWebServerV1(t *testing.T) {
 func TestCoverage964_NewWebServerV1EdgeBuildsAndClosesItsLimiter(t *testing.T) {
 	cfg := edgeConfig()
 
-	server := NewWebServerV1(context.Background(), false, newTestLogger(), &fakeTLSCA964{}, nil, cfg, jwtRegistry964{}, nil)
+	server, err := NewWebServerV1(context.Background(), false, newTestLogger(), &fakeTLSCA964{}, nil, cfg, jwtRegistry964{}, nil)
 
+	require.NoError(t, err)
 	assert.Equal(t, v1.SurfaceEdge, server.surface)
 	require.NotNil(t, server.limiter, "an edge listener limits each source by default")
 	server.Shutdown()
@@ -558,14 +560,11 @@ func TestCoverage964_RunBuildsRoutesUntilShutdown(t *testing.T) {
 	cfg.Port, cfg.TLSPort = 0, 0
 	server := newSurfaceServer(t, cfg, &edgeRegistry{acme: stubACME{}})
 	server.closeChan = make(chan bool, 1)
-	done := make(chan struct{})
+	done := make(chan error, 1)
 
-	go func() {
-		server.Run()
-		close(done)
-	}()
+	go func() { done <- server.Run() }()
 	server.Shutdown()
-	<-done
+	require.NoError(t, <-done)
 
 	server.routerMutex.Lock()
 	handler := server.httpServer.Handler

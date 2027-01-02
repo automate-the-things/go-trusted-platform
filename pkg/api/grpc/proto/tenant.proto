@@ -114,6 +114,17 @@ message Tenant {
   google.protobuf.Timestamp updated_at = 16;
   // The tenant's isolation class; unspecified when the tenant has none.
   TenantIsolationClass isolation_class = 17;
+  // The tenant's virtual routing domain (VRF), which the platform assigns;
+  // absent when the tenant has none.
+  optional TenantVRF vrf = 18;
+}
+
+// TenantVRF is the virtual routing domain (VRF) the platform gave a tenant.
+message TenantVRF {
+  // The VRF's name.
+  string name = 1;
+  // The VRF's layer-3 VXLAN network identifier.
+  uint32 l3vni = 2;
 }
 
 // TenantUsage represents current resource usage for a tenant.
@@ -209,6 +220,11 @@ message CreateTenantRequest {
   ComputeQuota compute_quota = 7;
   NetworkQuota network_quota = 8;
   StorageQuota storage_quota = 9;
+  // The isolation class the tenant is created with. Unspecified creates a
+  // tenant that shows no class. A class this deployment does not give is
+  // refused with FAILED_PRECONDITION, a number that names none with
+  // INVALID_ARGUMENT.
+  TenantIsolationClass isolation_class = 10;
 }
 
 message CreateTenantResponse {
@@ -349,21 +365,26 @@ message GetTenantDEKStatusResponse {
 // Per-Tenant Barrier Messages (added 2026-04-28)
 // =============================================================================
 
-// InitTenantBarrier explicitly initializes a per-tenant barrier with optional
-// Shamir threshold/shares configuration. Threshold and shares default to zero
-// (deterministic non-Shamir init); set both to non-zero to enable Shamir.
+// InitTenantBarrier initializes a per-tenant barrier with the operator's
+// passphrase. A request without a passphrase is refused, and so is one whose
+// threshold or shares is not zero. The server clears the passphrase of the
+// request it is handed once it has answered.
 message InitTenantBarrierRequest {
   string tenant_id = 1;
   int32 threshold = 2;
   int32 shares = 3;
+  // The secret that unseals the barrier, byte for byte. The platform keeps no
+  // copy: whoever loses it loses the tenant's data.
+  bytes passphrase = 4;
 }
 
 message InitTenantBarrierResponse {
   Status status = 1;
 }
 
-// UnsealTenantBarrier unseals a per-tenant barrier. An empty key falls back
-// to the deterministic init credential.
+// UnsealTenantBarrier unseals a per-tenant barrier with the passphrase it was
+// initialized with. An empty key is refused. The server clears the key of the
+// request it is handed once it has answered.
 message UnsealTenantBarrierRequest {
   string tenant_id = 1;
   bytes key = 2;

@@ -209,7 +209,8 @@ Three facts matter to provisioning:
    platform.**
 5. **A PXE device follows a fixed state table** (`ValidTransitions`,
    `pkg/compute/pxe/state.go`). Every state can move to `failed` or
-   `quarantined`, except that `unknown` cannot move to `quarantined`. Both put
+   `quarantined`, except that `unknown` cannot move to `quarantined`, and
+   `authorized` and `quarantined` cannot move to `failed`. Both put
    the port under quarantine flows. The way back to
    `discovered` is `Retry`, which counts against `max-retries`.
 6. **`UpdateState` cannot set `authorized`, `enrolled` or `discovered`.** Those

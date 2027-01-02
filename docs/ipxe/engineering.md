@@ -195,7 +195,8 @@ directory holding an extracted ISO.**
 6. **The TFTP server fails to start without `ipxe.efi`.** `loadFirmware` treats
    the x86-64 EFI binary as required and `ipxe32.efi` / `undionly.kpxe` /
    `snponly-aarch64.efi` as optional — a missing optional binary logs a
-   warning and leaves clients of that architecture unable to boot.
+   warning and leaves clients of that architecture unable to boot. A
+   `FirmwareOverrides` entry for `ipxe.efi` satisfies it without a download.
 7. **Firmware is cached on disk and served from memory.** `loadFirmwareFile`
    reads the cache path first and only downloads on a read failure; the
    in-memory `firmware` map is the read path for TFTP requests, guarded by
@@ -298,7 +299,7 @@ from `cmd/pxeboot` flags plus a manifest, `pkg/compute/pxe` and
 | `BootFilename` | string | `ipxe.efi` |
 | `BootFilenameByArch` | `map[uint16]string` | `nil` → `DefaultBootFilenameByArch()` at startup; an **explicit empty map** disables arch-aware selection |
 | `FirmwareSigner` | `EFISigner` | `nil`; when set, every `.efi` firmware binary is Authenticode-signed with it before it is served (the on-disk cache stays the upstream bytes) — required for a client whose firmware verifies what it loads, such as U-Boot with the platform's db preseeded |
-| `FirmwareOverrides` | `map[string]string` | `nil`; served filename → local file, loaded ahead of the cache and never downloaded; an unreadable entry is `FirmwareOverrideError` at startup. The arm64 iPXE is one (`make ipxe-build`): upstream's halts under U-Boot's polled EFI |
+| `FirmwareOverrides` | `map[string]string` | `nil`; served filename → local file, loaded ahead of the cache and never downloaded; an unreadable entry is `FirmwareOverrideError` at startup. The arm64 iPXE is one (`make ipxe-build`): upstream's halts under U-Boot's polled EFI. So is the db-signed x86-64 one of a netboot media build, served as `ipxe.efi` |
 | `IPXEScript` | string | `""` → auto-detected |
 | `BootEntries` | `[]BootEntry` | `[]` (**must be non-empty to validate**) |
 | `ProxyCACertPool` | `*x509.CertPool` | `nil` → system pool |
@@ -347,6 +348,13 @@ upstream download the name defaults to: iPXE's EFI nap is WFI, U-Boot's EFI
 timers fire only inside boot-service calls, so upstream's binary halts at
 its banner with the vCPU idle. The platform build selects `NAP_NULL` and is
 otherwise upstream's snponly configuration.
+
+The same builder makes `bin-x86_64-efi/ipxe.efi` from the same source and
+overrides. `pkg/diskimage/netboot` refuses a file that is not an x86-64 EFI
+application (`NotX86_64EFIError`), signs it with the db key and writes
+`firmware/ipxe.efi`; the bootstrap container receives its path as
+`BOOTSTRAP_X86_64_IPXE`, which becomes
+`pxeboot --firmware-override ipxe.efi=<path>`.
 
 Other constants: `readyCheckInterval` 100 ms, `defaultReadyTimeout` 10 s,
 `tftpTimeout` 5 s, `httpTimeout` 60 s, HTTP `ReadTimeout` / `WriteTimeout` 30 s,

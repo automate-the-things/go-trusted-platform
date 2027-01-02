@@ -38,6 +38,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/process"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/proxysvc"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/rib"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/vpn"
 	gwstate "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/state"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam/backends"
@@ -331,7 +332,7 @@ func TestServicePolicy_OnlyTheDatapathProcessAdmitsTheServiceAccount(t *testing.
 	assert.Empty(t, kernel.PlatformUIDs)
 }
 
-func TestServicePolicy_OnlyTheDatapathProcessAdmitsPlatformd(t *testing.T) {
+func TestServicePolicy_OnlyTheDatapathAndRoutingProcessesAdmitPlatformd(t *testing.T) {
 	opts := serviceOptions{supervisorUID: 0, uid: 1001, gid: 1001}
 	settings := &process.Settings{PlatformUIDs: []uint32{2002}}
 	routing, err := process.DefinitionByName("routing")
@@ -339,8 +340,15 @@ func TestServicePolicy_OnlyTheDatapathProcessAdmitsPlatformd(t *testing.T) {
 	datapath, err := process.DefinitionByName("datapath")
 	require.NoError(t, err)
 
-	assert.Empty(t, servicePolicy(routing, opts, settings).PlatformUIDs,
+	proxy, err := process.DefinitionByName("proxy")
+	require.NoError(t, err)
+
+	assert.Empty(t, servicePolicy(proxy, opts, settings).PlatformUIDs,
 		"a parser hosts no live service platformd reads")
+	assert.Equal(t, []uint32{2002}, servicePolicy(routing, opts, settings).PlatformUIDs,
+		"the BGP verbs are answered by the routing process")
+	assert.Empty(t, servicePolicy(routing, opts, settings).DatapathUIDs,
+		"admitting platformd admits no parser")
 	assert.Equal(t, []uint32{2002}, servicePolicy(datapath, opts, settings).PlatformUIDs)
 }
 
@@ -388,6 +396,28 @@ func TestServicePolicy_IdentityModeAdmitsTheFollowersByIdentity(t *testing.T) {
 	assert.Empty(t, uidMode.VPNPeers)
 }
 
+// TestServicePolicy_OnlyRibAdmitsTheRouteProducers proves the rib socket
+// maps each producer's process to the producer it hosts, that no other
+// process admits one, and that uid mode, which cannot tell them apart,
+// admits none.
+func TestServicePolicy_OnlyRibAdmitsTheRouteProducers(t *testing.T) {
+	identity, err := ipc.NewIdentity(nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = identity.Close() })
+	opts := serviceOptions{uid: 2001, gid: 2001}
+
+	for _, def := range process.Definitions() {
+		policy := withIdentity(servicePolicy(def, opts, nil), def, identity)
+		if def.Name != process.RIBProcess {
+			assert.Empty(t, policy.RouteProducers, def.Name)
+			continue
+		}
+		assert.Equal(t, map[string]rib.Producer{"datapath": rib.Tunnels, "routing": rib.BGP}, policy.RouteProducers)
+		assert.Empty(t, policy.VPNPeers, "a route producer is no VPN peer")
+		assert.Empty(t, withIdentity(servicePolicy(def, opts, nil), def, nil).RouteProducers)
+	}
+}
+
 // constructOnlyOVS satisfies the runtime OVS client for a test that only
 // constructs the perf service; any call on it panics.
 type constructOnlyOVS struct{ ovs.ClientInterface }
@@ -399,7 +429,7 @@ func TestDatapathServices_TheDatapathChildServesTheGatewayAndPerf(t *testing.T) 
 		Runtime: &gateway.GatewayRuntime{OVS: constructOnlyOVS{}, Bridge: "br-test"}})
 	require.NoError(t, err)
 
-	services, err := datapathServices(datapath, gw)
+	services, err := liveServices(datapath, gw)
 	require.NoError(t, err)
 	assert.Same(t, gw, services.LoadBalancer)
 	assert.Same(t, gw, services.NAT64)
@@ -412,21 +442,68 @@ func TestDatapathServices_NoRuntimeOVSServesNoPerf(t *testing.T) {
 	gw, err := gateway.NewGateway(&gateway.GatewayConfig{Enabled: true, ID: "gw-test", Runtime: &gateway.GatewayRuntime{}})
 	require.NoError(t, err)
 
-	services, err := datapathServices(datapath, gw)
+	services, err := liveServices(datapath, gw)
 	require.NoError(t, err)
 	assert.Same(t, gw, services.LoadBalancer)
 	assert.Nil(t, services.Perf, "perf without an OVS client must refuse, not panic")
 }
 
-func TestDatapathServices_AParserServesNothing(t *testing.T) {
+// TestDatapathServices_TheRibChildServesItsRouteOwner proves the rib child
+// serves routes and nothing else, and refuses until the owner runs.
+func TestDatapathServices_TheRibChildServesItsRouteOwner(t *testing.T) {
+	def, err := process.DefinitionByName(process.RIBProcess)
+	require.NoError(t, err)
+	gw, err := gateway.NewGateway(&gateway.GatewayConfig{Enabled: true, ID: "gw-test"})
+	require.NoError(t, err)
+
+	services, err := liveServices(def, gw)
+	require.NoError(t, err)
+	assert.Nil(t, services.LoadBalancer)
+	assert.Nil(t, services.NAT64)
+	assert.Nil(t, services.Perf)
+	assert.Nil(t, services.BGP)
+	require.NotNil(t, services.Routes)
+	_, err = services.Routes()
+	var inactive *gateway.ErrServiceNotActive
+	require.ErrorAs(t, err, &inactive)
+	assert.Equal(t, gateway.ServiceRIB, inactive.Service)
+}
+
+func TestLiveServices_AParserServesNothing(t *testing.T) {
+	proxy, err := process.DefinitionByName("proxy")
+	require.NoError(t, err)
+	gw, err := gateway.NewGateway(&gateway.GatewayConfig{Enabled: true, ID: "gw-test"})
+	require.NoError(t, err)
+
+	services, err := liveServices(proxy, gw)
+	require.NoError(t, err)
+	assert.Equal(t, ipc.Services{}, services)
+}
+
+func TestLiveServices_TheRoutingProcessServesOnlyBGP(t *testing.T) {
 	routing, err := process.DefinitionByName("routing")
 	require.NoError(t, err)
 	gw, err := gateway.NewGateway(&gateway.GatewayConfig{Enabled: true, ID: "gw-test"})
 	require.NoError(t, err)
 
-	services, err := datapathServices(routing, gw)
+	services, err := liveServices(routing, gw)
 	require.NoError(t, err)
-	assert.Equal(t, ipc.Services{}, services)
+	assert.Equal(t, ipc.Services{BGP: gw}, services)
+}
+
+// Only the routing process answers about BGP.
+func TestLiveServices_NoKernelProcessServesBGP(t *testing.T) {
+	gw, err := gateway.NewGateway(&gateway.GatewayConfig{Enabled: true, ID: "gw-test"})
+	require.NoError(t, err)
+	for _, name := range []string{"datapath", "hostfw", "wireguard"} {
+		def, err := process.DefinitionByName(name)
+		require.NoError(t, err)
+		require.Equal(t, process.ClassKernel, def.Class, name)
+		services, err := liveServices(def, gw)
+		require.NoError(t, err)
+		assert.Nil(t, services.BGP, name)
+		assert.NotNil(t, services.LoadBalancer, name)
+	}
 }
 
 func TestCloseGatewayRuntime_NoRuntimeIsANoOp(t *testing.T) {
@@ -634,6 +711,42 @@ func startServiceProcess(t *testing.T, name string, run *serviceRun, opts servic
 	go func() { done <- serveProcess(ctx, name, opts, run.deps(), testLogger()) }()
 	t.Cleanup(cancel)
 	return cancel, done
+}
+
+// TestServeProcess_AppliesTheKeptDesiredConfigAtStart reads the wiring off a
+// damaged file: the datapath child reports it with its services up, and the
+// next document replaces it.
+func TestServeProcess_AppliesTheKeptDesiredConfigAtStart(t *testing.T) {
+	run := newServiceRun()
+	run.handler = &fakeServiceHandler{name: gateway.ServiceNAT}
+	run.loaded.Gateway.NAT = &gateway.NATConfig{Enabled: true}
+	run.loaded.DataDir = t.TempDir()
+	stateDir := filepath.Join(run.loaded.DataDir, gateway.FHRPStateDir)
+	require.NoError(t, os.Mkdir(stateDir, 0o700))
+	file := filepath.Join(stateDir, gateway.DesiredConfigFile)
+	require.NoError(t, os.WriteFile(file, []byte("{"), 0o600))
+	opts := serviceTestOptions(t)
+
+	cancel, done := startServiceProcess(t, "datapath", run, opts)
+	require.Eventually(t, func() bool {
+		startError, active, ok := processStatus(t, opts.socket)
+		return ok && active[gateway.ServiceNAT] && strings.Contains(startError, file)
+	}, 5*time.Second, 10*time.Millisecond, "the damaged file is reported beside the active service")
+
+	client, err := ipc.Dial(opts.socket)
+	require.NoError(t, err)
+	defer client.Close()
+	ctx, cancelApply := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelApply()
+	_, err = client.ApplyDesired(ctx, &gwstate.DesiredConfig{GatewayID: "gw-test", Version: "rev-1"})
+	require.NoError(t, err)
+	startError, _, ok := processStatus(t, opts.socket)
+	require.True(t, ok)
+	assert.Empty(t, startError)
+	assert.NoFileExists(t, file)
+
+	cancel()
+	require.NoError(t, <-done)
 }
 
 // processStatus asks the child's control service for its status, as the

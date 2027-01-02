@@ -7,7 +7,10 @@
 # for linux-amd64 and linux-arm64, go-trusted-platform-server-<version>-linux-
 # amd64.tar.gz (the standalone server the console's e2e tests start) and
 # go-trusted-platform-sdk-<version>.tgz (npm pack of sdk/javascript), each with
-# a .sha256 in sha256sum format. It then tags main's toolchain and integration
+# a .sha256 in sha256sum format. The assets are built twice, on two machines
+# in main's toolchain image (scripts/repro-leg.sh, reproducible-builds
+# #3451): a file that differs, or that names a builder's path, home, user or
+# host, fails the release before anything is pushed. It then tags main's toolchain and integration
 # images <version> on ghcr.io and publishes the GitHub release v<version>,
 # a pre-release when the version is -alpha, -beta or -rc, with the SDK
 # tarball's npm integrity in the notes. Published assets are immutable
@@ -66,8 +69,68 @@ permissions:
   contents: read
 
 jobs:
+  # Leg b of the double build (reproducible-builds, #3451): the release assets
+  # of the tag, built on a machine of its own from another checkout path, by
+  # another user, under another umask and time zone (scripts/repro-leg.sh).
+  # The release job builds leg a and publishes it only when both match.
+  reproducible-build:
+    name: Reproducible build (leg b)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: read          # the toolchain and module cache images on ghcr.io
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The toolchain image has no Node.js and a leg has no network: the npm
+      # that packs the SDK, and the packages it takes, are bundled here and
+      # copied in. One exact version, so both legs pack with the same npm.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22.24.0"
+
+      - name: Bundle npm for the SDK package
+        run: scripts/repro-leg.sh npm-bundle "$RUNNER_TEMP/repro-npm.tar"
+
+      - name: Load main's toolchain image and the module cache
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CI_CACHE_CLASS: main
+          IN_IMAGE_MEMORY: 4g
+        run: |
+          scripts/ci-image-cache.sh pull toolchain || make docker-build-toolchain
+          echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+          scripts/in-toolchain-image.sh --modcache-volume "$(make -s toolchain-image)"
+
+      - name: Build the release assets as leg b
+        env:
+          IN_IMAGE_COPY: ${{ runner.temp }}/repro-npm.tar:/repro-npm.tar
+          IN_IMAGE_MEMORY: 12g
+          IN_IMAGE_UID: "10002"
+        run: |
+          VERSION=${RELEASE_TAG#v}
+          [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::$RELEASE_TAG is not v<major>.<minor>.<patch>[-<pre>]"; exit 1; }
+          scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" \
+            scripts/repro-leg.sh run b /repro-npm.tar scripts/release-assets.sh build "$VERSION" > "$RUNNER_TEMP/reproducible-b.tar"
+
+      - name: Hand leg b's output to the release job
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: reproducible-b
+          path: ${{ runner.temp }}/reproducible-b.tar
+          if-no-files-found: error
+          retention-days: 1
+
   release:
     name: Release
+    needs: reproducible-build
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -110,9 +173,15 @@ jobs:
           go-version-file: go.mod
           cache: false
 
+      # The toolchain image has no Node.js and a leg has no network: the npm
+      # that packs the SDK, and the packages it takes, are bundled here and
+      # copied in. One exact version, so both legs pack with the same npm.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: "22"
+          node-version: "22.24.0"
+
+      - name: Bundle npm for the SDK package
+        run: scripts/repro-leg.sh npm-bundle "$RUNNER_TEMP/repro-npm.tar"
 
       # #3146: the package keys main's CI hashed into this commit's
       # integration image tag, from the newest run of ci.yml on main for
@@ -139,8 +208,11 @@ jobs:
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CI_CACHE_CLASS: main
+          IN_IMAGE_MEMORY: 4g   # the module cache's go mod verify
         run: |
           scripts/ci-image-cache.sh pull toolchain || make docker-build-toolchain
+          echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+          scripts/in-toolchain-image.sh --modcache-volume "$(make -s toolchain-image)"
           scripts/ci-image-cache.sh pull it || { echo "::error::ghcr.io holds no integration image $(make -s it-image) for this commit's image inputs; main's CI publishes it once per input set"; exit 1; }
 
       # LOCAL (go-trusted-platform, #3154): the main commit whose CI built
@@ -163,10 +235,32 @@ jobs:
             echo "IT_SOURCE_COMMIT=unknown" >> "$GITHUB_ENV"
           fi
 
-      - name: Build the release assets
+      - name: Build the release assets as leg a
         env:
           VERSION: ${{ steps.tag.outputs.version }}
-        run: scripts/release-assets.sh build "$VERSION" "$RUNNER_TEMP/release" > "$RUNNER_TEMP/assets"
+          IN_IMAGE_COPY: ${{ runner.temp }}/repro-npm.tar:/repro-npm.tar
+          IN_IMAGE_MEMORY: 12g
+        run: |
+          mkdir "$RUNNER_TEMP/reproducible-a"
+          scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" \
+            scripts/repro-leg.sh run a /repro-npm.tar scripts/release-assets.sh build "$VERSION" > "$RUNNER_TEMP/reproducible-a.tar"
+          tar -xf "$RUNNER_TEMP/reproducible-a.tar" -C "$RUNNER_TEMP/reproducible-a"
+
+      # reproducible-builds (#3451): nothing is pushed or published unless the
+      # other machine built the same bytes, and no asset names either builder.
+      - name: Take leg b's output
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: reproducible-b
+          path: ${{ runner.temp }}/leg-b
+      - name: Compare the two builds
+        run: |
+          cd "$RUNNER_TEMP"
+          mkdir reproducible-b
+          tar -xf leg-b/reproducible-b.tar -C reproducible-b
+          mapfile -t strings < <(cat reproducible-a/strings reproducible-b/strings)
+          [ "${#strings[@]}" -eq 16 ] || { echo "::error::a leg did not name its checkout path, home, user and host"; exit 1; }
+          "$GITHUB_WORKSPACE"/scripts/repro-compare.sh "${strings[@]}" reproducible-a/assets reproducible-b/assets
 
       - name: Push the images tagged with the version
         env:
@@ -188,7 +282,7 @@ jobs:
           VERSION: ${{ steps.tag.outputs.version }}
         run: |
           sdk="go-trusted-platform-sdk-$VERSION.tgz"
-          integrity=$(scripts/release-assets.sh integrity "$RUNNER_TEMP/release/$sdk")
+          integrity=$(scripts/release-assets.sh integrity "$RUNNER_TEMP/reproducible-a/assets/$sdk")
           prev=$(git describe --tags --abbrev=0 --match 'v*' "$RELEASE_SHA^" 2>/dev/null || true)
           {
             echo "## $TAG"
@@ -205,5 +299,5 @@ jobs:
           } > "$RUNNER_TEMP/notes.md"
           pre=()
           case $VERSION in *-alpha* | *-beta* | *-rc*) pre=(--prerelease) ;; esac
-          mapfile -t assets < <(while IFS= read -r f; do printf '%s/release/%s\n' "$RUNNER_TEMP" "$f"; done < "$RUNNER_TEMP/assets")
+          mapfile -t assets < <(while IFS= read -r f; do printf '%s/reproducible-a/assets/%s\n' "$RUNNER_TEMP" "$f"; done < "$RUNNER_TEMP/reproducible-a/names")
           gh release create "$TAG" --verify-tag "${pre[@]}" --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" "${assets[@]}"

@@ -124,7 +124,7 @@ func newBootDeliveryRequest(t *testing.T, serverURL string) *http.Request {
 	return req
 }
 
-// Owner ruling 369 d: an HTTP/1.1 connection ends after its boot delivery,
+// An HTTP/1.1 connection ends after its boot delivery,
 // so keep-alive cannot carry a second one.
 func TestBootHandler_DeliveryClosesTheHTTP1Connection(t *testing.T) {
 	f := newBootFixture(t)
@@ -187,7 +187,7 @@ func TestBootHandler_DeliveryOmitsConnectionHeaderOnHTTP3(t *testing.T) {
 	}
 }
 
-// Owner ruling 369 d: an HTTP/2 connection ends after its boot delivery, so
+// An HTTP/2 connection ends after its boot delivery, so
 // another stream cannot carry a second one.
 func TestBootHandler_DeliveryEndsTheHTTP2Connection(t *testing.T) {
 	f := newBootFixture(t)

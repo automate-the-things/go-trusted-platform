@@ -15,6 +15,10 @@ package app
 
 import (
 	"bytes"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/spf13/viper"
@@ -59,11 +63,68 @@ var retiredKeys = []retiredKey{
 	{section: "certificate-authority", key: "platform-ca"},
 }
 
+// ErrAmbiguousConfigSection is returned when a configuration file spells one
+// section in several letter cases. Viper ignores case and keeps one of them,
+// so the settings of the others, a retired key included, would be lost
+// without notice.
+type ErrAmbiguousConfigSection struct {
+	// Section is the section's name.
+	Section string
+	// Spellings are the spellings the file has, sorted.
+	Spellings []string
+}
+
+// Error implements the error interface.
+func (e *ErrAmbiguousConfigSection) Error() string {
+	return fmt.Sprintf("config: section %q is spelled in several letter cases: %s", e.Section, strings.Join(e.Spellings, ", "))
+}
+
+// checkSectionSpelling refuses a doc that spells the section of a
+// retiredKeys entry in more than one letter case. It decodes doc the way
+// viper does, merges applied, but before viper normalizes the keys.
+func checkSectionSpelling(doc []byte, format string) error {
+	registry := viper.NewCodecRegistry()
+	decoder, err := registry.Decoder(format)
+	if err != nil { // no known extension: the loader's config type is yaml
+		if decoder, err = registry.Decoder("yaml"); err != nil {
+			return &WrappedError{Msg: "failed to read the platform configuration", Err: err}
+		}
+	}
+	top := make(map[string]any)
+	if err := decoder.Decode(doc, top); err != nil {
+		return &WrappedError{Msg: "failed to read the platform configuration", Err: err}
+	}
+	for _, r := range retiredKeys {
+		var spellings []string
+		for name := range top {
+			if strings.ToLower(name) == r.section {
+				spellings = append(spellings, name)
+			}
+		}
+		if len(spellings) > 1 {
+			slices.Sort(spellings)
+			return &ErrAmbiguousConfigSection{Section: r.section, Spellings: spellings}
+		}
+	}
+	return nil
+}
+
 // CheckPlatformConfigViper refuses unknown keys in the strictly checked
-// sections of the configuration v holds (platformd's viper load path).
+// sections of the configuration v holds (platformd's viper load path). The
+// file v was read from, if any, is read again for its section spellings,
+// which v no longer has.
 func CheckPlatformConfigViper(v *viper.Viper) error {
 	for _, s := range strictSections {
 		if err := config.CheckViperSection(v, s.name, s.target()); err != nil {
+			return err
+		}
+	}
+	if file := v.ConfigFileUsed(); file != "" {
+		doc, err := os.ReadFile(file)
+		if err != nil {
+			return &WrappedError{Msg: "failed to read the platform configuration", Err: err}
+		}
+		if err := checkSectionSpelling(doc, strings.TrimPrefix(filepath.Ext(file), ".")); err != nil {
 			return err
 		}
 	}
@@ -105,8 +166,11 @@ func findRetiredKey(v *viper.Viper) *retiredKey {
 }
 
 // checkRetiredKeysYAML refuses every retiredKeys entry present in doc, with
-// its line.
+// its line, and a section viper's reading of doc would keep only in part.
 func checkRetiredKeysYAML(doc []byte) error {
+	if err := checkSectionSpelling(doc, "yaml"); err != nil {
+		return err
+	}
 	v := viper.New()
 	v.SetConfigType("yaml")
 	if err := v.ReadConfig(bytes.NewReader(doc)); err != nil {

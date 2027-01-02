@@ -125,19 +125,23 @@ func selectGRPCTCPAuth(config *Config, shared *platformTokenValidator, pep quicb
 			Logger:        logger,
 			SkipMethods:   skipMethods,
 		}
-		// Without the shared validator nothing can prove platform:admin here,
-		// so Shutdown is refused whatever the caller presents.
+		// Without the shared validator nothing can prove platform:admin or
+		// bmc:console here, so Shutdown and the serial console are refused
+		// whatever the caller presents.
 		var token grpc.UnaryServerInterceptor
+		var streamToken grpc.StreamServerInterceptor
 		if shared != nil {
-			token = grpccreds.OIDCUnaryInterceptor(
+			opts := []grpccreds.OIDCInterceptorOption{
 				grpccreds.WithTokenValidator(shared),
 				grpccreds.WithRequireAuth(true),
-			)
+			}
+			token = grpccreds.OIDCUnaryInterceptor(opts...)
+			streamToken = grpccreds.OIDCStreamInterceptor(opts...)
 		}
 		logger.Info("gRPC TCP server: mTLS authentication enabled")
 		return grpcAuthSelection{
 			unary:    guardMTLSShutdown(MTLSUnaryInterceptor(interceptorCfg), token),
-			stream:   MTLSStreamInterceptor(interceptorCfg),
+			stream:   guardMTLSConsole(MTLSStreamInterceptor(interceptorCfg), streamToken),
 			required: true,
 		}, nil
 	}
@@ -214,6 +218,31 @@ func guardMTLSShutdown(authenticate, token grpc.UnaryServerInterceptor) grpc.Una
 				return token(ctx, req, info, handler)
 			}
 			return nil, status.Error(codes.PermissionDenied, ErrMTLSShutdownRefused{}.Error())
+		})
+	}
+}
+
+// ErrConsoleNeedsToken is returned when a caller authenticated only by its
+// client certificate opens a machine's serial console.
+type ErrConsoleNeedsToken struct{}
+
+func (ErrConsoleNeedsToken) Error() string {
+	return "the serial console requires a token with bmc:console; a client certificate does not authorize it"
+}
+
+// guardMTLSConsole is guardMTLSShutdown for BMCService/AttachConsole: the
+// certificate authenticates the connection, and the token presented with it
+// must hold bmc:console.
+func guardMTLSConsole(authenticate, token grpc.StreamServerInterceptor) grpc.StreamServerInterceptor {
+	return func(srv any, stream grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+		if info.FullMethod != platformv1.BMCService_AttachConsole_FullMethodName {
+			return authenticate(srv, stream, info, handler)
+		}
+		return authenticate(srv, stream, info, func(srv any, stream grpc.ServerStream) error {
+			if token != nil && len(metadata.ValueFromIncomingContext(stream.Context(), "authorization")) > 0 {
+				return token(srv, stream, info, handler)
+			}
+			return status.Error(codes.PermissionDenied, ErrConsoleNeedsToken{}.Error())
 		})
 	}
 }
@@ -318,7 +347,8 @@ func selectQUICAuth(config *Config, shared *platformTokenValidator, pep quicbaas
 // client certificate. The daemon's client CA pool admits only operator
 // certificates (the admin bundle /init issues), and gRPC and REST authorize
 // such a caller for every operation without a scope check (gRPC refuses it
-// Shutdown only, see guardMTLSShutdown), so QUIC grants the
+// Shutdown and the serial console only, see guardMTLSShutdown and
+// guardMTLSConsole), so QUIC grants the
 // same authority rather than refusing the operator its own platform. The
 // operator certificate also holds the admin role (common.ROLE_ADMIN), so
 // admin-gated routes (the registry image routes SetRegistryHandlers mounts)

@@ -104,7 +104,7 @@ instance. The PK, KEK and DB certificates are each self-signed.
 
 `ErrVTPMNotFound`, `ErrVTPMAlreadyExists`, `ErrProfileNotAssociated`,
 `ErrProfileAssignmentFailed`, `ErrMissingHostname`, `ErrInvalidManifest`,
-`ErrChecksumMismatch`, `ErrArchiveOperationFailed`.
+`ErrChecksumMismatch`, `ErrBundleUnreadable`, `ErrArchiveOperationFailed`.
 
 **A pre-assigned bundle needs a hostname.** `CreateBundle` without one is
 `ErrInvalidConfig` naming the field `Hostname`; `CloneTemplate` without one is
@@ -115,6 +115,18 @@ labels of 1 to 63 letters, digits and hyphens.
 device profiles ([`docs/device/`](../device/)). `GeneratorService` keeps the
 profile → bundle index in memory and the manifest does not record the profile,
 so the binding lasts as long as the daemon that made it.
+
+**One creation runs for a profile at a time.** A `GenerateForProfile` call that
+comes while another one creates the vTPM of the same profile waits for it and
+returns the same vTPM. The wait ends when the context of the waiting call does,
+and calls for other profiles do not wait. If the creation fails, a waiting call
+creates the vTPM itself. A call that comes after the creation has ended gets
+`ErrVTPMAlreadyExists`.
+
+**A failed assignment leaves no bundle.** When the profile cannot take the EK
+identity, `GenerateForProfile` removes the new bundle and returns
+`ErrProfileAssignmentFailed`. If the removal fails too, the error holds both
+causes and the bundle stays in the store.
 
 ## 6. Invariants
 
@@ -132,6 +144,8 @@ so the binding lasts as long as the daemon that made it.
    check it; validation is an explicit operation. It compares the files with the
    checksums taken at creation, so a bundle that has run can fail with
    `ErrChecksumMismatch`. A cloned bundle has no checksums to compare.
+   `ValidationFault` separates that answer from a validation that could not run:
+   `ErrBundleNotFound`, or `ErrBundleUnreadable` for any other cause.
 5. **A pre-assigned bundle is bound to a hostname.** See §5.
 6. **The TPM state is not encrypted.** The service creates the directories with
    mode 0700 and the manifest with 0600; that is the only protection at rest.

@@ -256,4 +256,4 @@ acme:
 
 - [RFC 8555](https://tools.ietf.org/html/rfc8555) - ACME Protocol
 - [draft-acme-device-attest](https://datatracker.ietf.org/doc/html/draft-acme-device-attest-03) - Device Attestation
-- [TCG TPM 2.0 Keys for Device Identity](https://trustedcomputinggroup.org/wp-content/uploads/TPM-2p0-Keys-for-Device-Identity-and-Attestation_v1_r12_pub10082021.pdf)
+- [TPM 2.0 Keys for Device Identity and Attestation, version 1.1](https://www.trustedcomputinggroup.org/resources/documents/tpm-2-0-keys-for-device-identity-and-attestation)

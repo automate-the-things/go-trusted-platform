@@ -45,6 +45,7 @@ func exampleAddressFiles(t *testing.T, root string) []string {
 // repository is public, and an address from a real network is an internal
 // value.
 func TestExamplesAndDockerBuildsCarryNoPrivateAddresses(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	files := exampleAddressFiles(t, root)
 	for _, dir := range exampleAddressDirs {

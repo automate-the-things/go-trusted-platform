@@ -157,8 +157,22 @@ func buildTenantCreateArgs(req *platformv1.CreateTenantRequest) (map[string]inte
 		"labels":       req.GetLabels(),
 		"annotations":  req.GetAnnotations(),
 	}
+	if class := req.GetIsolationClass(); class != platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED {
+		out["isolation_class"] = tenantIsolationClassWord(class)
+	}
 	addQuotaArgs(out, req.GetComputeQuota(), req.GetNetworkQuota(), req.GetStorageQuota())
 	return out, nil
+}
+
+// tenantIsolationClassWord is the word tenant_create takes for class. A number
+// that names no class travels as itself, and the tool refuses it.
+func tenantIsolationClassWord(class platformv1.TenantIsolationClass) string {
+	for word, known := range tenantIsolationClassesByName {
+		if class == known {
+			return word
+		}
+	}
+	return class.String()
 }
 
 // buildTenantUpdateQuotasArgs builds the tenant_update_quotas arguments. The
@@ -221,6 +235,7 @@ type tenantWire struct {
 	DisplayName    string                   `json:"display_name"`
 	State          string                   `json:"state"`
 	IsolationClass string                   `json:"isolation_class"`
+	VRF            *platformv1.TenantVRF    `json:"vrf"`
 	DekPath        string                   `json:"dek_path"`
 	ComputeQuota   *platformv1.ComputeQuota `json:"compute_quota"`
 	NetworkQuota   *platformv1.NetworkQuota `json:"network_quota"`
@@ -246,6 +261,7 @@ func (w *tenantWire) toPb() (*platformv1.Tenant, error) {
 		DisplayName:    w.DisplayName,
 		State:          state,
 		IsolationClass: tenantIsolationClassesByName[w.IsolationClass],
+		Vrf:            w.VRF,
 		DekPath:        w.DekPath,
 		ComputeQuota:   w.ComputeQuota,
 		NetworkQuota:   w.NetworkQuota,

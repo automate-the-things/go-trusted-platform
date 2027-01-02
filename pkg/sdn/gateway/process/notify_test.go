@@ -163,32 +163,15 @@ func TestParseNotify_Malformed(t *testing.T) {
 	}
 }
 
-func TestParseNotify_ProducerReport(t *testing.T) {
-	m, err := ParseNotify([]byte("X_PRODUCER=bgp dropped 1500000\nX_PRODUCER=tunnels synced 7\n"))
+// No process reports a route producer over the notify socket: its key is one
+// the parser does not interpret.
+func TestParseNotify_ProducerReportIsUnknown(t *testing.T) {
+	m, err := ParseNotify([]byte("X_PRODUCER=bgp dropped 1500000\nREADY=1\n"))
 	if err != nil {
 		t.Fatalf("ParseNotify: %v", err)
 	}
-	want := []ProducerReport{
-		{Producer: "bgp", Event: ProducerDropped, At: 1500 * time.Millisecond},
-		{Producer: "tunnels", Event: ProducerSynced, At: 7 * time.Microsecond},
-	}
-	if len(m.Producers) != len(want) || m.Producers[0] != want[0] || m.Producers[1] != want[1] {
-		t.Fatalf("Producers = %+v, want %+v", m.Producers, want)
-	}
-	if len(m.Unknown) != 0 {
-		t.Fatalf("X_PRODUCER listed as unknown: %v", m.Unknown)
-	}
-	for _, bad := range []string{
-		"X_PRODUCER=bgp dropped",
-		"X_PRODUCER=bgp lost 1",
-		"X_PRODUCER=bgp registered -1",
-		"X_PRODUCER=bgp registered +1",
-		"X_PRODUCER= registered 1",
-		"X_PRODUCER=bgp registered 1 extra",
-	} {
-		if _, err := ParseNotify([]byte(bad)); !errors.As(err, new(*ErrNotifyMalformed)) {
-			t.Fatalf("ParseNotify(%q) = %v, want ErrNotifyMalformed", bad, err)
-		}
+	if !m.Ready || len(m.Unknown) != 1 || m.Unknown[0] != "X_PRODUCER" {
+		t.Fatalf("message = %+v, want ready with X_PRODUCER unknown", m)
 	}
 }
 

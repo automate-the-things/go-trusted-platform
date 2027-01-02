@@ -16,7 +16,7 @@ services:
     networks:
       - trustnet0
 
-  platforrm:
+  platform:
     image: jeremyhahn/trusted-platform
     ports:
       - "80:8080"

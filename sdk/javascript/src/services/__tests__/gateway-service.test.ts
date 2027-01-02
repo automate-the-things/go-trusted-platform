@@ -7,9 +7,17 @@
  * end checks that a transport rejection reaches the caller for every method.
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, expectTypeOf, vi, beforeEach } from 'vitest';
 import { GatewayService } from '../gateway-service.js';
-import type { ApiClient } from '../../client/api-client.js';
+import type {
+  GatewayAdmittedVTEP,
+  GatewaySnapshot,
+  GatewaySnapshotOverlay,
+  IPAMPoolCreateRequest,
+  IPAMPoolUpdateRequest,
+  PerfFlowsRequest,
+} from '../../types/gateway.js';
+import { ApiClient } from '../../client/api-client.js';
 
 function createMockApiClient(): ApiClient {
   return {
@@ -93,6 +101,124 @@ describe('GatewayService', () => {
       await service.deleteState('a/b');
 
       expect(mockClient.delete).toHaveBeenCalledWith('/v1/gateway/state/a%2Fb');
+    });
+
+    it('getState returns a snapshot with its overlay section', async () => {
+      const overlay: GatewaySnapshotOverlay = {
+        running: true,
+        local_vtep: '198.18.0.1',
+        vni_count: 2,
+        refused_bindings: 1,
+        started_at: '2026-12-02T09:00:00Z',
+        uptime: 1_800_000_000_000,
+        admitted_vteps: [
+          { vtep: '198.18.0.9', device_id: 42, profile_id: 7, verdict_at: '2026-12-02T09:30:00Z' },
+        ],
+        nd_counters: { punted: 5, answered: 4, meter_dropped: 0, queue_dropped: 0, fell_through: 1 },
+      };
+      const snapshot: GatewaySnapshot = {
+        gateway_id: 'gw-a',
+        reported_at: '2026-12-02T09:30:00Z',
+        overlay,
+      };
+      const response = { success: true, data: snapshot };
+      vi.mocked(mockClient.get).mockResolvedValue(response);
+
+      const result = await service.getState('gw-a');
+
+      expect(result).toBe(response);
+      expect(result.data?.overlay).toStrictEqual(overlay);
+      expectTypeOf(result.data?.overlay).toEqualTypeOf<GatewaySnapshotOverlay | undefined>();
+    });
+  });
+
+  // The admitted-VTEP reads are rest/gateway/vteps.go, mounted at
+  // /api/v1/sdn/gateway/overlay; they answer in protobuf JSON.
+  // TestSDKJSAdmittedVTEPPaths sends the same paths through the Go router.
+  describe('admitted VTEPs', () => {
+    // Both ids are above 2^53, so a JSON number would lose digits.
+    const wireVTEP = {
+      vtep: '2001:db8::9',
+      deviceId: '9007199254740993',
+      hostId: 'host-a',
+      serial: 'SER-1',
+      hostname: 'node-a',
+      allocationId: 'alloc-1',
+      baselineSource: 'golden',
+      profileId: '9223372036854775809',
+      verdictAt: '2026-12-02T09:30:00Z',
+    };
+    const withoutValues = {
+      vtep: '198.18.0.9',
+      deviceId: '0',
+      hostId: '',
+      serial: '',
+      hostname: '',
+      allocationId: '',
+      baselineSource: '',
+      profileId: '0',
+    };
+
+    it('listAdmittedVTEPs GETs /v1/sdn/gateway/overlay/vteps for the gateway and maps every VTEP', async () => {
+      vi.mocked(mockClient.get).mockResolvedValue({
+        success: true,
+        data: { vteps: [wireVTEP, { ...withoutValues, verdictAt: null }] },
+      });
+
+      const result = await service.listAdmittedVTEPs('gw-a');
+
+      expectOnly('get');
+      expect(mockClient.get).toHaveBeenCalledWith('/v1/sdn/gateway/overlay/vteps?gateway_id=gw-a');
+      expect(result).toStrictEqual({ success: true, data: [wireVTEP, withoutValues] });
+      expectTypeOf(result.data).toEqualTypeOf<GatewayAdmittedVTEP[] | undefined>();
+    });
+
+    it('listAdmittedVTEPs encodes the gateway id in the query', async () => {
+      await service.listAdmittedVTEPs('gw/1 a&b');
+
+      expect(mockClient.get).toHaveBeenCalledWith('/v1/sdn/gateway/overlay/vteps?gateway_id=gw%2F1%20a%26b');
+    });
+
+    it.each([{ vteps: [] }, {}])('listAdmittedVTEPs maps %j to an empty list', async (data) => {
+      vi.mocked(mockClient.get).mockResolvedValue({ success: true, data });
+
+      await expect(service.listAdmittedVTEPs('gw-a')).resolves.toStrictEqual({ success: true, data: [] });
+    });
+
+    it('getAdmittedVTEP GETs the VTEP with an IPv6 address encoded and maps the answer', async () => {
+      vi.mocked(mockClient.get).mockResolvedValue({ success: true, data: { vtep: wireVTEP } });
+
+      const result = await service.getAdmittedVTEP('2001:db8::9', 'gw-a');
+
+      expectOnly('get');
+      expect(mockClient.get).toHaveBeenCalledWith(
+        '/v1/sdn/gateway/overlay/vteps/2001%3Adb8%3A%3A9?gateway_id=gw-a'
+      );
+      expect(result).toStrictEqual({ success: true, data: wireVTEP });
+      expectTypeOf(result.data).toEqualTypeOf<GatewayAdmittedVTEP | undefined>();
+    });
+
+    it.each([{ vtep: '198.18.0.9' }, { ...withoutValues, verdictAt: null }])(
+      'getAdmittedVTEP leaves the verdict time out of %j',
+      async (vtep) => {
+        vi.mocked(mockClient.get).mockResolvedValue({ success: true, data: { vtep } });
+
+        const result = await service.getAdmittedVTEP('198.18.0.9', 'gw-a');
+
+        expect(result).toStrictEqual({ success: true, data: withoutValues });
+      }
+    );
+
+    it('both reads return a 503 as it is', async () => {
+      const response = {
+        success: false,
+        code: 503,
+        error: { code: 'SERVICE_NOT_CONFIGURED', message: 'gateway overlay not configured' },
+      };
+      vi.mocked(mockClient.get).mockResolvedValue(response);
+
+      await expect(service.listAdmittedVTEPs('gw-a')).resolves.toBe(response);
+      await expect(service.getAdmittedVTEP('198.18.0.9', 'gw-a')).resolves.toBe(response);
     });
   });
 
@@ -343,6 +469,23 @@ describe('GatewayService', () => {
       await service.updateIPAMPool('pool-1', {});
 
       expect(mockClient.put).toHaveBeenCalledWith('/v1/sdn/gateway/ipam/pools/pool-1', {});
+    });
+
+    it('createIPAMPool needs a name and a CIDR, by type', () => {
+      expectTypeOf<{ name: string; cidr: string }>().toExtend<IPAMPoolCreateRequest>();
+      expectTypeOf<{ name: string }>().not.toExtend<IPAMPoolCreateRequest>();
+      expectTypeOf<{ cidr: string }>().not.toExtend<IPAMPoolCreateRequest>();
+    });
+
+    it('updateIPAMPool refuses the fields fixed at creation, by type, and never sends them', async () => {
+      expectTypeOf<{ name: string }>().toExtend<IPAMPoolUpdateRequest>();
+      expectTypeOf<{ id: string }>().not.toExtend<IPAMPoolUpdateRequest>();
+      expectTypeOf<{ cidr: string }>().not.toExtend<IPAMPoolUpdateRequest>();
+
+      const untyped = { name: 'renamed', id: 'other', cidr: '203.0.113.0/24' } as unknown;
+      await service.updateIPAMPool('pool-1', untyped as IPAMPoolUpdateRequest);
+
+      expect(mockClient.put).toHaveBeenCalledWith('/v1/sdn/gateway/ipam/pools/pool-1', { name: 'renamed' });
     });
 
     it('deleteIPAMPool DELETEs /v1/sdn/gateway/ipam/pools/{id} and maps the action answer', async () => {
@@ -653,6 +796,99 @@ describe('GatewayService', () => {
     });
   });
 
+  // POST /api/v1/sdn/gateway/perf/flows. TestSDKJSPerfFlowsBody
+  // (pkg/webservice/v1/rest/gateway/sdk_js_lb_body_test.go) sends the bodies
+  // below through the real router.
+  describe('flow measurement', () => {
+    const path = '/v1/sdn/gateway/perf/flows';
+    const once = { retry: { enabled: false }, timeout: 120_000 };
+    const wireFlows = {
+      installed: 5000,
+      duration_ns: 250_000_000,
+      flows_per_second: 20_000,
+      batched: true,
+      bridge: 'br-example',
+    };
+
+    /** A service on the real client, which would retry a network error twice. */
+    function serviceOn(fetch: (url: string, init: RequestInit) => Promise<Response>): GatewayService {
+      return new GatewayService(
+        new ApiClient({
+          baseUrl: 'https://platform.test/api',
+          fetch: fetch as unknown as typeof globalThis.fetch,
+          retry: { maxRetries: 2, initialDelayMs: 1, maxDelayMs: 1 },
+        })
+      );
+    }
+
+    it('getPerfFlows POSTs the request and maps the answer', async () => {
+      vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: wireFlows });
+
+      const result = await service.getPerfFlows({ count: 5000, batch: true, bridge: 'br-example' });
+
+      expectOnly('post');
+      expect(mockClient.post).toHaveBeenCalledWith(path, { count: 5000, batch: true, bridge: 'br-example' }, once);
+      expect(result).toStrictEqual({
+        success: true,
+        data: {
+          installed: 5000,
+          durationNs: 250_000_000,
+          flowsPerSecond: 20_000,
+          batched: true,
+          bridge: 'br-example',
+        },
+      });
+    });
+
+    it.each([
+      ['nothing', undefined, '{}'],
+      ['an empty request', {}, '{}'],
+      ['a field set to undefined', { count: undefined, batch: false }, '{"batch":false}'],
+      ['a field the server does not know', { count: 10, duration: 5 }, '{"count":10}'],
+      [
+        'every field',
+        { count: 5000, batch: true, bridge: 'br-example' },
+        '{"count":5000,"batch":true,"bridge":"br-example"}',
+      ],
+    ])('getPerfFlows given %s sends only the fields that are set', async (_name, request, body) => {
+      const fetch = vi.fn((_url: string, _init: RequestInit) =>
+        Promise.resolve(
+          new Response(JSON.stringify({ code: 200, success: true, payload: wireFlows }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        )
+      );
+
+      const result = await serviceOn(fetch).getPerfFlows(request as PerfFlowsRequest | undefined);
+
+      expect(result.data?.installed).toBe(5000);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(fetch.mock.calls[0]?.[0]).toBe(`https://platform.test/api${path}`);
+      expect(fetch.mock.calls[0]?.[1].method).toBe('POST');
+      expect(fetch.mock.calls[0]?.[1].body).toBe(body);
+    });
+
+    it('getPerfFlows returns a 403 as it is', async () => {
+      const refusal = {
+        success: false,
+        error: { code: 'FORBIDDEN', message: 'system tenant required', status: 403 },
+      };
+      vi.mocked(mockClient.post).mockResolvedValue(refusal);
+
+      await expect(service.getPerfFlows()).resolves.toBe(refusal);
+    });
+
+    it('getPerfFlows is sent once when the answer is lost, so one call cannot start two runs', async () => {
+      const fetch = vi.fn(() => Promise.reject(new TypeError('fetch failed')));
+
+      const result = await serviceOn(fetch).getPerfFlows();
+
+      expect(result.success).toBe(false);
+      expect(fetch).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('errors', () => {
     const cases: Array<[string, 'get' | 'post' | 'put' | 'delete', (s: GatewayService) => Promise<unknown>]> = [
       ['getStatus', 'get', (s) => s.getStatus()],
@@ -660,6 +896,8 @@ describe('GatewayService', () => {
       ['listState', 'get', (s) => s.listState()],
       ['getState', 'get', (s) => s.getState('example-gateway')],
       ['deleteState', 'delete', (s) => s.deleteState('example-gateway')],
+      ['listAdmittedVTEPs', 'get', (s) => s.listAdmittedVTEPs('gw-a')],
+      ['getAdmittedVTEP', 'get', (s) => s.getAdmittedVTEP('198.18.0.9', 'gw-a')],
       ['getNAT64Status', 'get', (s) => s.getNAT64Status()],
       ['getBGPStatus', 'get', (s) => s.getBGPStatus()],
       ['listBGPPeers', 'get', (s) => s.listBGPPeers()],
@@ -684,6 +922,7 @@ describe('GatewayService', () => {
       ['removeVIP', 'delete', (s) => s.removeVIP('tcp', '198.51.100.5', 443)],
       ['setVIPBackends', 'put', (s) => s.setVIPBackends('tcp', '198.51.100.5', 443, [])],
       ['getLBStatus', 'get', (s) => s.getLBStatus()],
+      ['getPerfFlows', 'post', (s) => s.getPerfFlows()],
       ['getPerfDatapath', 'get', (s) => s.getPerfDatapath()],
       ['getPerfConntrack', 'get', (s) => s.getPerfConntrack()],
     ];

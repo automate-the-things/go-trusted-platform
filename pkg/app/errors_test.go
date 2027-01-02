@@ -287,3 +287,38 @@ func TestAllErrorTypes_Unwrap(t *testing.T) {
 		})
 	}
 }
+
+// TestErrNilObjectStore_Error verifies the ErrNilObjectStore error message.
+func TestErrNilObjectStore_Error(t *testing.T) {
+	err := ErrNilObjectStore{}
+	assert.Contains(t, err.Error(), "object store is required but was nil")
+}
+
+// TestErrNilObjectStore_ImplementsError verifies the error interface.
+func TestErrNilObjectStore_ImplementsError(t *testing.T) {
+	var err error = ErrNilObjectStore{}
+	assert.NotNil(t, err)
+}
+
+// TestAllErrors_NonEmpty verifies each error type produces non-empty messages.
+func TestAllErrors_NonEmpty(t *testing.T) {
+	errs := []error{
+		ErrXKMSStorageInit{Path: "/test", Cause: errors.New("test")},
+		ErrXKMSBackendInit{Cause: errors.New("test")},
+		ErrXKMSServiceInit{Cause: errors.New("test")},
+		ErrXKMSKeystoreInit{Cause: errors.New("test")},
+		ErrQuicBaaSConfig{Cause: errors.New("test")},
+		ErrQuicBaaSFactory{Cause: errors.New("test")},
+		ErrQuicBaaSStart{Cause: errors.New("test")},
+		ErrPlatformCAInit{Cause: errors.New("test")},
+		ErrStorageInit{Cause: errors.New("test")},
+		ErrBarrierInit{Cause: errors.New("test")},
+		ErrKeyBackendInit{Path: "/test", Cause: errors.New("test")},
+		ErrBootstrapStoreInit{Store: "key", CN: "test", Cause: errors.New("test")},
+		ErrNilObjectStore{},
+	}
+
+	for i, err := range errs {
+		assert.NotEmpty(t, err.Error(), "error %d should have non-empty message", i)
+	}
+}

@@ -2,6 +2,10 @@ package arch
 
 import (
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/scanner"
+	"go/token"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -9,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/stretchr/testify/require"
 )
@@ -77,9 +82,8 @@ var docsAddressFiles = []string{
 	"docs/vpn/api.md",
 }
 
-// ipv4Constructor matches the first two arguments of a net.IPv4 call. They
-// decide RFC 1918 membership; the later ones are often computed.
-var ipv4Constructor = regexp.MustCompile(`\bnet\.IPv4\(\s*(\w+)\s*,\s*(\w+)`)
+// ipv4Constructor matches a net.IPv4 call up to its arguments.
+var ipv4Constructor = regexp.MustCompile(`\bnet\.IPv4\(`)
 
 // isProse reports whether name is a prose document, where text may name a
 // private block by its own prefix to explain RFC 1918. Source, golden and
@@ -93,8 +97,17 @@ func isProse(name string) bool {
 // format verb may stand for, or inside, any later octet: "a.b.c.%d".
 var formattedIPv4 = regexp.MustCompile(`\b\d{1,3}(?:\.(?:\d|` + formatVerb + `)+){3}`)
 
-// formatVerb matches the fmt verbs that can write an octet.
-const formatVerb = `%(?:\[\d+\])?[-+# 0]*\d*[dsv]`
+// formatVerb matches the fmt verbs that can write an octet, in the order fmt
+// reads one: flags, width, precision, verb. The width and the precision are
+// each a number or a "*", and an argument index may stand before a "*" and
+// before the verb.
+const formatVerb = `%[-+# 0]*` + formatNumber + `(?:\.` + formatNumber + `)?` + formatIndex + `[dsv]`
+
+// formatNumber matches an optional width or precision of a format verb.
+const formatNumber = `(?:` + formatIndex + `\*|\d*)`
+
+// formatIndex matches an optional argument index of a format verb.
+const formatIndex = `(?:\[\d+\])?`
 
 // verbOctet matches an octet that holds a format verb.
 var verbOctet = regexp.MustCompile(`\d*(?:` + formatVerb + `\d*)+`)
@@ -102,21 +115,53 @@ var verbOctet = regexp.MustCompile(`\d*(?:` + formatVerb + `\d*)+`)
 // leadingVerb matches text that starts with a format verb.
 var leadingVerb = regexp.MustCompile(`^` + formatVerb)
 
-// privateAddress is one private address of a file: its 1-based line and the
-// address as written, format verbs included, or its net.IPv4 call.
+// privateAddress is one private address of a file: its 1-based line, its byte
+// offset in the file and the address as written, format verbs included, or its
+// net.IPv4 call.
+// goEscape matches one backslash escape of Go source. An escaped backslash is
+// a match of its own, so the letter after it starts no escape.
+var goEscape = regexp.MustCompile(`\\(?:x[0-9a-fA-F]{2}|[0-7]{3}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|[^\n])`)
+
+// blankEscapedSpace replaces each escape in Go source that stands for a
+// whitespace with as many tabs as it has bytes, so every line and offset stays
+// the same. The last character of such an escape is a word character, which
+// hides the word boundary in front of an address. A tab, unlike a space, is
+// not a flag of a format verb.
+func blankEscapedSpace(src string) string {
+	return goEscape.ReplaceAllStringFunc(src, func(escape string) string {
+		r, _, _, err := strconv.UnquoteChar(escape, 0)
+		if err != nil || !unicode.IsSpace(r) {
+			return escape
+		}
+		// A hex or octal escape above ASCII is one byte of a longer sequence.
+		if r > unicode.MaxASCII && escape[1] != 'u' && escape[1] != 'U' {
+			return escape
+		}
+		return strings.Repeat("\t", len(escape))
+	})
+}
+
 type privateAddress struct {
-	line int
-	addr string
+	line   int
+	offset int
+	addr   string
 }
 
 // privateAddresses returns the IPv4 literals in data inside an RFC 1918
 // block, the format strings whose fixed octets put every address they write
 // inside one, and the net.IPv4 calls whose leading octets do. In prose, a
 // block's own network address followed by its own prefix length names the
-// block as a concept and is not returned.
+// block as a concept and is not returned. In Go source, an escaped whitespace
+// separates words as the whitespace it stands for.
 func privateAddresses(name, data string) []privateAddress {
+	if strings.HasSuffix(name, ".go") {
+		data = blankEscapedSpace(data)
+	}
 	var found []privateAddress
+	next := 0
 	for i, line := range strings.Split(data, "\n") {
+		start := next
+		next += len(line) + 1
 		for _, loc := range ipv4Literal.FindAllStringIndex(line, -1) {
 			addr, err := netip.ParseAddr(line[loc[0]:loc[1]])
 			if err != nil || !addr.Is4() {
@@ -132,11 +177,12 @@ func privateAddresses(name, data string) []privateAddress {
 				if isProse(name) && addr == block.Addr() && namesBlock(line[loc[1]:], block.Bits()) {
 					break
 				}
-				found = append(found, privateAddress{line: i + 1, addr: addr.String()})
+				found = append(found, privateAddress{line: i + 1, offset: start + loc[0], addr: addr.String()})
 				break
 			}
 		}
-		for _, text := range formattedIPv4.FindAllString(line, -1) {
+		for _, loc := range formattedIPv4.FindAllStringIndex(line, -1) {
+			text := line[loc[0]:loc[1]]
 			if !strings.Contains(text, "%") {
 				continue
 			}
@@ -148,18 +194,19 @@ func privateAddresses(name, data string) []privateAddress {
 			}
 			for _, block := range privateRanges {
 				if block.Contains(addr) {
-					found = append(found, privateAddress{line: i + 1, addr: text})
+					found = append(found, privateAddress{line: i + 1, offset: start + loc[0], addr: text})
 					break
 				}
 			}
 		}
 	}
-	for _, m := range ipv4Constructor.FindAllStringSubmatchIndex(data, -1) {
-		first, second := data[m[2]:m[3]], data[m[4]:m[5]]
-		if privateIPv4Prefix(first, second) {
+	for _, m := range ipv4Constructor.FindAllStringIndex(data, -1) {
+		first, second, ok := leadingArguments(data[m[1]:])
+		if ok && privateIPv4Prefix(first, second) {
 			found = append(found, privateAddress{
-				line: 1 + strings.Count(data[:m[0]], "\n"),
-				addr: fmt.Sprintf("net.IPv4(%s, %s, ...)", first, second),
+				line:   1 + strings.Count(data[:m[0]], "\n"),
+				offset: m[0],
+				addr:   fmt.Sprintf("net.IPv4(%s, %s, ...)", first, second),
 			})
 		}
 	}
@@ -176,25 +223,58 @@ func privateAddressFindings(name, data string) []string {
 	return findings
 }
 
-// privateIPv4Prefix reports whether an address whose first two octets are the Go
-// expressions first and second is inside an RFC 1918 block. A computed second
-// octet leaves only the /8 block decidable, from the first octet alone.
-func privateIPv4Prefix(first, second string) bool {
-	a, err := strconv.ParseUint(first, 0, 8)
-	if err != nil {
-		return false
-	}
-	b, err := strconv.ParseUint(second, 0, 8)
-	computed := err != nil
-	for _, block := range privateRanges {
-		if computed && block.Bits() > 8 {
+// leadingArguments returns the complete source text of the first two arguments
+// of a call, given the text after its opening parenthesis. They decide RFC 1918
+// membership; the later ones are often computed. The text need not be Go beyond
+// them: a call quoted in prose or in a string counts too.
+func leadingArguments(rest string) (first, second string, ok bool) {
+	src := []byte(rest)
+	file := token.NewFileSet().AddFile("", -1, len(src))
+	var scan scanner.Scanner
+	scan.Init(file, src, nil, 0)
+	var args []string
+	depth, start := 0, 0
+	for {
+		pos, tok, _ := scan.Scan()
+		at := file.Offset(pos)
+		closes := false
+		switch tok {
+		case token.EOF:
+			return "", "", false
+		case token.LPAREN, token.LBRACK, token.LBRACE:
+			depth++
+		case token.RPAREN, token.RBRACK, token.RBRACE:
+			closes = depth == 0
+			depth--
+		}
+		if !closes && (tok != token.COMMA || depth > 0) {
 			continue
 		}
-		if block.Contains(netip.AddrFrom4([4]byte{byte(a), byte(b), 0, 0})) {
-			return true
+		args = append(args, strings.Join(strings.Fields(rest[start:at]), " "))
+		if len(args) == 2 {
+			return args[0], args[1], true
 		}
+		if closes {
+			return "", "", false
+		}
+		start = at + 1
 	}
-	return false
+}
+
+// privateIPv4Prefix reports whether an address whose first two octets are the Go
+// expressions first and second is inside an RFC 1918 block. Constant expressions
+// such as 15+1 count by their value. A second octet that is not constant leaves
+// only the /8 block decidable, from the first octet alone.
+func privateIPv4Prefix(first, second string) bool {
+	octets := make([]ast.Expr, 4) // the last two do not decide membership
+	for i, text := range []string{first, second} {
+		expr, err := parser.ParseExpr(text)
+		if err != nil {
+			expr = &ast.BadExpr{} // has no value, as a computed octet
+		}
+		octets[i] = expr
+	}
+	return constantScope{fset: token.NewFileSet()}.privateOctets(octets)
 }
 
 // namesBlock reports whether rest starts with "/bits" and no further digit.
@@ -211,6 +291,7 @@ func namesBlock(rest string, bits int) bool {
 // 1918 address: the repository is public, and examples use RFC 5737 or
 // 198.18/15.
 func TestDocsCarryNoPrivateAddresses(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	var findings []string
 	for _, name := range docsAddressFiles {
@@ -253,7 +334,8 @@ func TestPrivateAddressFindingsFlagBlocksInSource(t *testing.T) {
 
 // TestPrivateAddressFindingsFlagIPv4Constructors pins the net.IPv4 form: a
 // private address built from octets is a finding, whether or not its host
-// octets are computed (#3589).
+// octets are computed (#3589), and a leading octet counts by the value of its
+// whole expression (#3764).
 func TestPrivateAddressFindingsFlagIPv4Constructors(t *testing.T) {
 	for _, call := range []string{
 		"net.IPv4(10, 0, byte(i>>8), byte(i))",
@@ -263,6 +345,14 @@ func TestPrivateAddressFindingsFlagIPv4Constructors(t *testing.T) {
 		"net.IPv4(172, 31, 0, 1)",
 		"net.IPv4(192, 168, 7, 9)",
 		"net.IPv4(\n\t192,\n\t168,\n\t7,\n\t9,\n)",
+		"net.IPv4(172, 15+1, 0, 1)",
+		"net.IPv4(172, 32-1, 0, 1)",
+		"net.IPv4(172, (1<<4), 0, 1)",
+		"net.IPv4(172, byte(16), 0, 1)",
+		"net.IPv4(171+1, 16, 0, 1)",
+		"net.IPv4(192, 167+1, 0, 1)",
+		"net.IPv4(10, 1+i, 0, 1)",
+		"net.IPv4(10, octet(i, 2), 0, 1)",
 	} {
 		findings := privateAddressFindings("x_test.go", "package x\n\nl.allow("+call+".String())\n")
 		require.Len(t, findings, 1, call)
@@ -276,6 +366,15 @@ func TestPrivateAddressFindingsFlagIPv4Constructors(t *testing.T) {
 		"net.IPv4(172, 32, 0, 1)",
 		"net.IPv4(192, byte(i), 2, 1)",
 		"net.IPv4(a, b, c, d)",
+		"net.IPv4(172, 16+16, 0, 1)",
+		"net.IPv4(172, 16-1, 0, 1)",
+		"net.IPv4(172, 16+i, 0, 1)",
+		"net.IPv4(172, octet(16, 16), 0, 1)",
+		"net.IPv4(10+1, 0, 0, 1)",
+		"net.IPv4(10+i, 0, 0, 1)",
+		"net.IPv4(192, 168+1, 0, 1)",
+		"net.IPv4(10)",
+		"net.IPv4(10, 0",
 	} {
 		require.Empty(t, privateAddressFindings("x_test.go", call), call)
 	}
@@ -306,6 +405,59 @@ func TestPrivateAddressFindingsFlagFormattedAddresses(t *testing.T) {
 		"10.4.%d",
 	} {
 		require.Empty(t, privateAddressFindings(name, `fmt.Sprintf("`+addr+`/32", n)`), addr)
+	}
+}
+
+// TestPrivateAddressFindingsFlagEveryVerbForm covers each form in which fmt
+// accepts a verb: flags, width, precision, "*" and an argument index.
+func TestPrivateAddressFindingsFlagEveryVerbForm(t *testing.T) {
+	const name = "x_test.go"
+	private := netip.AddrFrom4([4]byte{192, 168, 7, 0}).String()
+	private = strings.TrimSuffix(private, "0")
+	for _, verb := range []string{
+		"%d",
+		"%s",
+		"%v",
+		"%-d",
+		"%+v",
+		"%#v",
+		"% d",
+		"%03d",
+		"%-3d",
+		"%3d",
+		"%*d",
+		"%-*d",
+		"%.d",
+		"%.1d",
+		"%3.1d",
+		"%03.1d",
+		"%.*d",
+		"%3.*d",
+		"%*.1d",
+		"%*.*d",
+		"%[1]d",
+		"%-[1]d",
+		"%3[1]d",
+		"%[1]*d",
+		"%[2]*[1]d",
+		"%.1[1]d",
+		"%.[1]*d",
+		"%.[2]*[1]d",
+		"%3.[2]*[1]d",
+		"%[3]*.[2]*[1]d",
+		"%-[3]*.[2]*[1]d",
+	} {
+		t.Run(verb, func(t *testing.T) {
+			for _, addr := range []string{
+				private + verb,
+				private + "2" + verb,
+				strings.TrimSuffix(private, "7.") + verb + ".9",
+			} {
+				line := `fmt.Sprintf("` + addr + `/32", args...)`
+				require.Equal(t, []string{name + ":2: " + addr}, privateAddressFindings(name, "\n"+line))
+			}
+			require.Empty(t, privateAddressFindings(name, `fmt.Sprintf("198.18.7.`+verb+`/32", args...)`))
+		})
 	}
 }
 

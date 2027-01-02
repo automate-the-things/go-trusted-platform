@@ -33,18 +33,19 @@ func newRenewCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 		Use:   "renew <serial>",
 		Short: "Renew an existing certificate",
 		Long: `Renew an existing certificate by issuing a new certificate with the same
-subject and key attributes.
+subject and key name.
 
-The original certificate remains valid until the new certificate is issued.
-The old certificate is NOT automatically revoked.
+The old certificate is revoked, and its key gets new material under the same
+key name. A certificate can be renewed at any time before or after it expires.
 
-By default, renewal is only allowed for certificates that are close to expiration.
-Use --force to renew certificates that are not yet near expiration.
+The new certificate keeps the SANs of the old one.
+With --force the new certificate has no SANs, so do not use --force for a TLS
+server certificate.
 
 Renewal process:
-  1. Validate the existing certificate
-  2. Issue new certificate with same subject/SANs
-  3. Return the new certificate
+  1. Revoke the old certificate
+  2. Give its key new material under the same key name
+  3. Issue and return the new certificate on that key
 
 Examples:
   # Renew certificate by serial number
@@ -53,7 +54,7 @@ Examples:
   # Renew with custom validity period (2 years)
   platformctl ca renew 123456789 --days 730
 
-  # Force renewal even if not expiring soon
+  # Leave the SANs of the old certificate out of the new one
   platformctl ca renew 123456789 --force
 
   # Output in JSON format
@@ -66,7 +67,7 @@ Examples:
 	}
 
 	cmd.Flags().IntVar(&days, "days", 365, "Validity period for renewed certificate in days")
-	cmd.Flags().BoolVar(&force, "force", false, "Force renewal even if certificate is not near expiration")
+	cmd.Flags().BoolVar(&force, "force", false, "Leave the SANs of the old certificate out of the new one")
 
 	return cmd
 }
@@ -89,7 +90,7 @@ func runRenew(flags *cli.CommonFlags, serial string, days int, force bool) error
 	params := &casvc.RenewCertificateParams{
 		Serial:       serial,
 		ValidDays:    int32(days),
-		PreserveSANs: !force, // force=true means renew even if not expiring, preserveSans defaults to true
+		PreserveSANs: !force, // --force leaves the old SANs out
 	}
 
 	ctx := base.Context()

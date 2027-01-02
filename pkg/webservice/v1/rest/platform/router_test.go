@@ -15,8 +15,10 @@ package platform
 
 import (
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gorilla/mux"
@@ -305,5 +307,50 @@ func TestPlatformRouter_NoServiceVerbRoutes(t *testing.T) {
 				t.Fatalf("POST %s: status %d, want 404 or 405", req.URL.Path, rec.Code)
 			}
 		})
+	}
+}
+
+// newTestRouter builds a PlatformRouter mounted under /api/v1.
+func newMountedRouter(t *testing.T) (*PlatformRouter, *mux.Router) {
+	t.Helper()
+	l := logging.NewLogger(slog.LevelDebug, nil)
+	pr := NewPlatformRouter(l, response.NewResponseWriter(l, nil))
+	root := mux.NewRouter()
+	pr.RegisterRoutes(root.PathPrefix("/api/v1").Subrouter())
+	return pr, root
+}
+
+func serve(root http.Handler, method, path, body string, hdr map[string]string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	root.ServeHTTP(rec, req)
+	return rec
+}
+
+// payloadOf decodes the response writer's {"payload": ...} envelope.
+func payloadOf(t *testing.T, rec *httptest.ResponseRecorder, into any) {
+	t.Helper()
+	var env struct {
+		Payload json.RawMessage `json:"payload"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+		t.Fatalf("unmarshal envelope: %v (body %s)", err, rec.Body.String())
+	}
+	if err := json.Unmarshal(env.Payload, into); err != nil {
+		t.Fatalf("unmarshal payload: %v (body %s)", err, rec.Body.String())
+	}
+}
+
+func TestRouterSetVersionInfo_ReachesStatus(t *testing.T) {
+	pr, root := newMountedRouter(t)
+	pr.SetVersionInfo(&VersionInfo{Version: "9.9.9", GitHash: "abc123"})
+	rec := serve(root, http.MethodGet, "/api/v1/platform/status", "", nil)
+	var got StatusResponse
+	payloadOf(t, rec, &got)
+	if got.Version != "9.9.9" || got.GitCommit != "abc123" {
+		t.Errorf("status = %+v, want version 9.9.9 commit abc123", got)
 	}
 }

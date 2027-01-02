@@ -4,6 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestExecute_VersionSubcommand(t *testing.T) {
@@ -296,4 +299,16 @@ func TestInitializeLogger(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestExecute(t *testing.T) {
+	t.Cleanup(func() { rootCmd.SetArgs([]string{}) })
+
+	rootCmd.SetArgs([]string{"version"})
+	assert.NoError(t, Execute())
+
+	rootCmd.SetArgs([]string{"no-such-subcommand"})
+	err := Execute()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "unknown command")
 }

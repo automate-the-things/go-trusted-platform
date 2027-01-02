@@ -19,9 +19,10 @@ package tenant
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
@@ -73,6 +74,9 @@ func (a *CLIAdapter) CreateTenant(ctx context.Context, opts CreateTenantOptions)
 	args := []string{"tenant", "create", "--name", opts.Name}
 	if opts.DisplayName != "" {
 		args = append(args, "--display-name", opts.DisplayName)
+	}
+	if opts.IsolationClass != "" {
+		args = append(args, "--isolation-class", opts.IsolationClass)
 	}
 	t, err := a.runTenant(ctx, "CreateTenant", args...)
 	if err != nil {
@@ -360,23 +364,30 @@ func (a *CLIAdapter) InitTenantBarrier(ctx context.Context, opts InitTenantBarri
 }
 
 // UnsealTenantBarrier unseals a per-tenant barrier via
-// `platformctl tenant barrier unseal <name>`.
+// `platformctl tenant barrier unseal <name> --key-file <file>`. The file holds
+// the key's exact bytes, so the key is in no process table and no reported
+// command line, and it is removed when the command ends.
 func (a *CLIAdapter) UnsealTenantBarrier(ctx context.Context, opts UnsealTenantBarrierOptions) (*UnsealTenantBarrierResult, error) {
 	name, err := a.nameForID(ctx, opts.TenantID)
 	if err != nil {
 		return nil, err
 	}
 
-	args := []string{"tenant", "barrier", "unseal", name}
-	if len(opts.Key) > 0 {
-		args = append(args, "--key-base64", base64.StdEncoding.EncodeToString(opts.Key))
+	keyDir, err := os.MkdirTemp("", "tenant-barrier-key-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(keyDir)
+	keyFile := filepath.Join(keyDir, "key")
+	if err := os.WriteFile(keyFile, opts.Key, 0o600); err != nil {
+		return nil, err
 	}
 
 	var resp struct {
 		TenantName string `json:"tenant_name"`
 		Success    bool   `json:"success"`
 	}
-	if err := a.runJSON(ctx, "UnsealTenantBarrier", &resp, args...); err != nil {
+	if err := a.runJSON(ctx, "UnsealTenantBarrier", &resp, "tenant", "barrier", "unseal", name, "--key-file", keyFile); err != nil {
 		return nil, err
 	}
 	return &UnsealTenantBarrierResult{

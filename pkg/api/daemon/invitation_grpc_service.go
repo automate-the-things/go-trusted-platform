@@ -47,6 +47,15 @@ type InvitationGRPCService struct {
 	// login session carries an email) to its IAM user id, recorded as the
 	// inviter on create and as the revoker on revoke.
 	inviters inviterResolver
+	// systemTenantID is the platform's operating tenant, the one whose
+	// invitations the local operator administers; empty refuses the operator.
+	systemTenantID string
+}
+
+// SetSystemTenant sets the platform's operating (system) tenant, the one whose
+// invitations the local operator administers.
+func (s *InvitationGRPCService) SetSystemTenant(tenantID string) {
+	s.systemTenantID = tenantID
 }
 
 // SetInviterResolver sets the IAM lookup that maps a non-numeric caller
@@ -70,7 +79,8 @@ func (s *InvitationGRPCService) callerUserID(ctx context.Context) (uint64, error
 // verified caller, never a request value. A request value that names
 // another user is refused with PermissionDenied. The one caller without an
 // IAM user, the local Unix-socket operator (no tenant binding, admitted by
-// peer credentials), may name the actor itself, as the CLI does.
+// peer credentials to the system tenant's invitations), may name the actor
+// itself, as the CLI does.
 func (s *InvitationGRPCService) verifiedActor(ctx context.Context, requested uint64, field string) (uint64, error) {
 	if _, bound := callerTenant(ctx); !bound && requested != 0 {
 		if _, ok := callerUserID(ctx); !ok {
@@ -231,7 +241,7 @@ func (s *InvitationGRPCService) CreateInvitation(
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "invitation: request is required")
 	}
-	if err := authorizeIAMTenant(ctx, req.TenantId); err != nil {
+	if err := authorizeIAMAccounts(ctx, s.systemTenantID, req.TenantId); err != nil {
 		return nil, err
 	}
 	inviterID, err := s.verifiedActor(ctx, req.InvitedById, "invited_by_id")
@@ -274,7 +284,7 @@ func (s *InvitationGRPCService) GetInvitation(
 	}
 	// Own-tenant rule, as CreateInvitation and ListInvitations apply it.
 	if inv != nil {
-		if err := authorizeIAMTenant(ctx, inv.TenantID); err != nil {
+		if err := authorizeIAMAccounts(ctx, s.systemTenantID, inv.TenantID); err != nil {
 			return nil, err
 		}
 	}
@@ -316,7 +326,7 @@ func (s *InvitationGRPCService) ListInvitations(
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "invitation: request is required")
 	}
-	if err := authorizeIAMTenant(ctx, req.TenantId); err != nil {
+	if err := authorizeIAMAccounts(ctx, s.systemTenantID, req.TenantId); err != nil {
 		return nil, err
 	}
 	var (
@@ -369,7 +379,7 @@ func (s *InvitationGRPCService) RevokeInvitation(
 		return nil, s.toGRPCError("RevokeInvitation", err)
 	}
 	if inv != nil {
-		if err := authorizeIAMTenant(ctx, inv.TenantID); err != nil {
+		if err := authorizeIAMAccounts(ctx, s.systemTenantID, inv.TenantID); err != nil {
 			return nil, err
 		}
 	}
@@ -442,7 +452,7 @@ func (s *InvitationGRPCService) DeleteInvitation(
 		return nil, s.toGRPCError("DeleteInvitation", err)
 	}
 	if inv != nil {
-		if err := authorizeIAMTenant(ctx, inv.TenantID); err != nil {
+		if err := authorizeIAMAccounts(ctx, s.systemTenantID, inv.TenantID); err != nil {
 			return nil, err
 		}
 	}

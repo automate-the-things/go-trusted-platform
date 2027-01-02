@@ -1,0 +1,22 @@
+# Public names: configuration-keys. Public surface guard public-names (docs/public-surface/README.md).
+# Written by make update-public-surface; review the diff.
+contexts[].local.grpc_addr string
+contexts[].local.quicbaas_addr string
+contexts[].local.quicbaas_ca_cert string
+contexts[].local.quicbaas_client_cert string
+contexts[].local.quicbaas_client_key string
+contexts[].local.quicbaas_transport string
+contexts[].local.socket_path string default="/run/platformd.sock"
+contexts[].name string default="local"
+contexts[].protocol string
+contexts[].remote.ca_cert string
+contexts[].remote.client_cert string
+contexts[].remote.client_key string
+contexts[].remote.protocol string
+contexts[].remote.quicbaas_addr string
+contexts[].remote.quicbaas_transport string
+contexts[].remote.server string
+contexts[].remote.server_name string
+contexts[].remote.token secret string
+contexts[].type string default="local"
+current_context string default="local"

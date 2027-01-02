@@ -82,3 +82,14 @@ func TestTPMUpgradeStrategyGetSSRKHandleDefault(t *testing.T) {
 		t.Errorf("expected default SSRK handle 0x81000001, got 0x%08x", handle)
 	}
 }
+
+func TestCov964bCreateUpgradeSealEmptyKey(t *testing.T) {
+	for _, key := range [][]byte{nil, {}} {
+		tpm := &cov964bTPM{}
+		err := NewTPMUpgradeStrategy(cov964bPlatform(tpm), logging.DefaultLogger()).CreateUpgradeSeal(key)
+		cov964bMessage(t, err, "key cannot be empty")
+		if tpm.sealOpts != nil {
+			t.Error("an empty key reached Seal")
+		}
+	}
+}

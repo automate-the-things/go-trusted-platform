@@ -15,7 +15,6 @@ package mcp
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
 	"math"
 	"strconv"
@@ -149,7 +148,7 @@ func (r *ToolRegistry) executeAttestationListManifests(ctx context.Context, p At
 }
 
 func (r *ToolRegistry) executeAttestationCreateManifest(ctx context.Context, p AttestationManifestProvider, args map[string]interface{}) (interface{}, error) {
-	nonce, err := manifestBase64Arg(getString(args, "nonce"), "nonce")
+	nonce, err := decodeBase64Arg(args, "nonce", invalidManifestBase64)
 	if err != nil {
 		return nil, err
 	}
@@ -176,7 +175,7 @@ func (r *ToolRegistry) executeAttestationCreateManifest(ctx context.Context, p A
 }
 
 func (r *ToolRegistry) executeAttestationVerifyManifest(ctx context.Context, p AttestationManifestProvider, args map[string]interface{}) (interface{}, error) {
-	nonce, err := manifestBase64Arg(getString(args, "expected_nonce"), "expected_nonce")
+	nonce, err := decodeBase64Arg(args, "expected_nonce", invalidManifestBase64)
 	if err != nil {
 		return nil, err
 	}
@@ -188,11 +187,12 @@ func (r *ToolRegistry) executeAttestationVerifyManifest(ctx context.Context, p A
 			if err != nil {
 				return nil, ErrInvalidManifestArgument{Field: "expected_pcrs", Reason: "key " + strconv.Quote(key) + " is not a PCR index"}
 			}
-			encoded, ok := value.(string)
-			if !ok {
+			if _, ok := value.(string); !ok {
 				return nil, ErrInvalidManifestArgument{Field: "expected_pcrs", Reason: "value for PCR " + key + " is not a base64 string"}
 			}
-			digest, err := manifestBase64Arg(encoded, "expected_pcrs["+key+"]")
+			digest, err := decodeBase64Arg(raw, key, func(key string, cause error) error {
+				return invalidManifestBase64("expected_pcrs["+key+"]", cause)
+			})
 			if err != nil {
 				return nil, err
 			}
@@ -211,16 +211,10 @@ func (r *ToolRegistry) executeAttestationVerifyManifest(ctx context.Context, p A
 	})
 }
 
-// manifestBase64Arg decodes a standard base64 argument; empty is nil.
-func manifestBase64Arg(encoded, field string) ([]byte, error) {
-	if encoded == "" {
-		return nil, nil
-	}
-	decoded, err := base64.StdEncoding.DecodeString(encoded)
-	if err != nil {
-		return nil, ErrInvalidManifestArgument{Field: field, Reason: "not valid base64"}
-	}
-	return decoded, nil
+// invalidManifestBase64 is the error of a manifest tool argument that is not
+// base64.
+func invalidManifestBase64(field string, _ error) error {
+	return ErrInvalidManifestArgument{Field: field, Reason: "not valid base64"}
 }
 
 // manifestUint32Arg reads an optional non-negative integer argument.

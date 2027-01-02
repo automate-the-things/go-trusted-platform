@@ -24,10 +24,20 @@ type transferReceiver struct {
 	once         sync.Once
 	transferring atomic.Bool
 	vm           *qemu.VM
+	// checks receives a value each time the lifetime asks for the state.
+	checks chan struct{}
+}
+
+// awaitChecks returns once n more lifetimes have passed.
+func (r *transferReceiver) awaitChecks(t *testing.T, n int) {
+	t.Helper()
+	for range n {
+		awaitSignal(t, r.checks, "a lifetime of the receiver to pass")
+	}
 }
 
 func newTransferReceiver() *transferReceiver {
-	return &transferReceiver{abortedC: make(chan struct{})}
+	return &transferReceiver{abortedC: make(chan struct{}), checks: make(chan struct{}, 1)}
 }
 
 func (r *transferReceiver) Port() int { return 49302 }
@@ -44,6 +54,10 @@ func (r *transferReceiver) Abort(context.Context) error {
 }
 
 func (r *transferReceiver) TransferState(context.Context) receiverTransferState {
+	select {
+	case r.checks <- struct{}{}:
+	default:
+	}
 	if r.transferring.Load() {
 		return transferActive
 	}
@@ -86,7 +100,7 @@ func TestReceiveIncoming_ActiveTransferOutlivesTheLifetime(t *testing.T) {
 	})
 
 	// Several lifetimes pass while QEMU reports the stream still arriving.
-	time.Sleep(150 * time.Millisecond)
+	recv.awaitChecks(t, 8)
 	assert.Equal(t, int32(0), recv.aborts.Load(), "a receiver whose transfer runs is not reaped")
 
 	// The receiver is still owned and finalizable after the lifetimes passed.
@@ -108,7 +122,7 @@ func TestReceiveIncoming_IdleReceiverStillExpires(t *testing.T) {
 		Config: &InstanceConfig{Memory: 1024},
 	})
 
-	time.Sleep(100 * time.Millisecond)
+	recv.awaitChecks(t, 5)
 	recv.transferring.Store(false)
 
 	awaitSignal(t, recv.abortedC, "the idle receiver to be aborted")

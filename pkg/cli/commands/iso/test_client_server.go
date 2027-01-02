@@ -30,9 +30,9 @@ import (
 	"strings"
 	"syscall"
 	"time"
-	"unsafe"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 	"gopkg.in/yaml.v3"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
@@ -45,16 +45,9 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/trust"
 )
 
-// isTerminalFD checks if the given file descriptor is a terminal
-func isTerminalFD(fd uintptr) bool {
-	var termios syscall.Termios
-	_, _, err := syscall.Syscall6(syscall.SYS_IOCTL, fd, syscall.TCGETS, uintptr(unsafe.Pointer(&termios)), 0, 0, 0)
-	return err == 0
-}
-
 // hasInteractiveTTYCS returns true if stdin and stdout are both terminals
 func hasInteractiveTTYCS() bool {
-	return isTerminalFD(os.Stdin.Fd()) && isTerminalFD(os.Stdout.Fd())
+	return term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
 }
 
 // clientServerFlags holds all flags for the client-server test command
@@ -641,6 +634,7 @@ func runCSServerVM(ctx context.Context, logger *logging.Logger, network testenv.
 	// Enroll Secure Boot keys AFTER installation but BEFORE boot.
 	// The installed UKI is signed with our keys, so Secure Boot can verify it.
 	if err := enrollTestSecureBootKeys(ctx, logger, qemuConfig); err != nil {
+		stopTestTPM(logger, tpm)
 		return &WrappedError{Msg: "failed to enroll server Secure Boot keys", Err: err}
 	}
 
@@ -883,10 +877,9 @@ func checkCSPortsAvailable(ctx context.Context, logger *logging.Logger, flags *c
 // waitForCSServerReadyUserNetwork waits for the server to be reachable via localhost port forwarding.
 // This is used with user-mode networking where QEMU forwards ports to the host.
 // The server may reboot during firstboot provisioning, so this function handles
-// the server going down and coming back up.
+// the server going down and coming back up. The timeout starts after the fixed
+// boot wait.
 func waitForCSServerReadyUserNetwork(ctx context.Context, logger *logging.Logger, flags *clientServerFlags, timeout time.Duration) error {
-	deadline := time.Now().Add(timeout)
-
 	// Minimum boot time - don't check ports until VM has had time to boot
 	// This prevents false positives from pre-existing listeners on the host
 	minBootTime := csMinBootTime
@@ -899,6 +892,7 @@ func waitForCSServerReadyUserNetwork(ctx context.Context, logger *logging.Logger
 	case <-time.After(minBootTime):
 		logger.Debug("Minimum boot time elapsed, starting port checks...")
 	}
+	deadline := time.Now().Add(timeout)
 
 	httpsReady := false
 	statusVerified := false
@@ -1439,6 +1433,7 @@ func runCSServerVMUserNetwork(ctx context.Context, logger *logging.Logger, flags
 	// Enroll Secure Boot keys AFTER installation but BEFORE boot.
 	// The installed UKI is signed with our keys, so Secure Boot can verify it.
 	if err := enrollTestSecureBootKeys(ctx, logger, qemuConfig); err != nil {
+		stopTestTPM(logger, tpm)
 		return &WrappedError{Msg: "failed to enroll server Secure Boot keys", Err: err}
 	}
 

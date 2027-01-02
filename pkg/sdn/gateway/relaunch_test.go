@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -83,6 +84,38 @@ type gatewayLauncher struct {
 
 	mu       sync.Mutex
 	children []*gatewayChild
+	// held, when set, keeps every launch waiting until it is closed.
+	held chan struct{}
+}
+
+// holdLaunches makes every launch from now on wait, before it builds its
+// gateway, until the returned release is called. Called once the supervisor
+// is built, its cleanup releases ahead of the supervisor's shutdown, so a
+// test that fails while it holds a launch does not hang there.
+func (l *gatewayLauncher) holdLaunches() (release func()) {
+	held := make(chan struct{})
+	l.mu.Lock()
+	l.held = held
+	l.mu.Unlock()
+	release = sync.OnceFunc(func() { close(held) })
+	l.t.Cleanup(release)
+	return release
+}
+
+// awaitRelease waits while launches are held, or until ctx ends.
+func (l *gatewayLauncher) awaitRelease(ctx context.Context) error {
+	l.mu.Lock()
+	held := l.held
+	l.mu.Unlock()
+	if held == nil {
+		return nil
+	}
+	select {
+	case <-held:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (l *gatewayLauncher) newGateway() (*gateway.Gateway, error) {
@@ -96,7 +129,10 @@ func (l *gatewayLauncher) newGateway() (*gateway.Gateway, error) {
 	return gateway.NewGateway(config)
 }
 
-func (l *gatewayLauncher) Launch(_ context.Context, spec process.Spec) (process.Child, error) {
+func (l *gatewayLauncher) Launch(ctx context.Context, spec process.Spec) (process.Child, error) {
+	if err := l.awaitRelease(ctx); err != nil {
+		return nil, err
+	}
 	gw, err := l.newGateway()
 	if err != nil {
 		return nil, err
@@ -185,10 +221,78 @@ func heldDNAT(gw *gateway.Gateway) []string {
 	return out
 }
 
+// TestAppliedDesired_KeptSectionsReachTheNextGateway runs a datapath child's
+// gateway and its successor over one kept file, with no control plane beside
+// the second: it holds the VIP and the DNAT rule the first was given.
+func TestAppliedDesired_KeptSectionsReachTheNextGateway(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	path := filepath.Join(t.TempDir(), gateway.DesiredConfigFile)
+	desired := &gwstate.DesiredConfig{
+		GatewayID: "relaunch-gw",
+		Version:   "rev-1",
+		LoadBalancer: &gwstate.DesiredLoadBalancer{VIPs: []gwstate.DesiredVIP{
+			{Address: "198.51.100.20", Port: 80, Protocol: "tcp",
+				Backends: []gwstate.DesiredBackend{{Address: "198.51.100.107", Port: 8080}}},
+		}},
+		NAT: &gwstate.DesiredNAT{
+			SNATInternalCIDR: "192.0.2.0/24",
+			DNAT:             []gwstate.DesiredDNAT{{Protocol: "tcp", External: "203.0.113.10:2222", Internal: "192.0.2.5:22"}},
+		},
+		VPN: gateway.TwoLaptopVPNSection(),
+	}
+	start := func(hosted ...string) (*gateway.Gateway, *ipc.Client, *ipc.Server) {
+		config := relaunchGatewayConfig()
+		config.HostedServices = hosted
+		gw, err := gateway.NewGateway(config)
+		require.NoError(t, err)
+		require.NoError(t, gw.Start(ctx))
+		t.Cleanup(func() { assert.NoError(t, gw.Stop(context.Background())) })
+		dir, err := os.MkdirTemp("/tmp", "gwad")
+		require.NoError(t, err)
+		t.Cleanup(func() { assert.NoError(t, os.RemoveAll(dir)) })
+		uid := uint32(os.Getuid())
+		server := ipc.NewServer(gw, ipc.Policy{ControlUIDs: []uint32{uid}, DatapathUIDs: []uint32{uid}})
+		server.KeepDesired(path, gw.AppliedDesired, slog.New(slog.DiscardHandler))
+		require.NoError(t, server.Listen(filepath.Join(dir, "p.sock"), 0o600, -1))
+		served := make(chan error, 1)
+		go func() { served <- server.Serve() }()
+		t.Cleanup(func() {
+			server.Stop()
+			assert.NoError(t, <-served)
+		})
+		client, err := ipc.Dial(server.Addr())
+		require.NoError(t, err)
+		t.Cleanup(func() { assert.NoError(t, client.Close()) })
+		return gw, client, server
+	}
+
+	first, client, _ := start(gateway.ServiceLoadBalancer, gateway.ServiceNAT)
+	assert.Nil(t, first.AppliedDesired())
+	_, err := client.ApplyDesired(ctx, desired)
+	require.NoError(t, err)
+	assert.Nil(t, first.AppliedDesired().VPN)
+
+	second, client, server := start(gateway.ServiceLoadBalancer, gateway.ServiceNAT)
+	require.NoError(t, server.RestoreDesired(ctx))
+	assert.Equal(t, []string{"198.51.100.20:80"}, heldVIPs(second))
+	assert.Equal(t, []string{"192.0.2.5:22"}, heldDNAT(second))
+	state, err := client.ApplyDesired(ctx, desired)
+	require.NoError(t, err)
+	assert.Equal(t, "rev-1", state.Version, "the control plane's document is applied over the kept sections")
+
+	// A section of a service that is not hosted was not applied.
+	natOnly, client, _ := start(gateway.ServiceNAT)
+	_, err = client.ApplyDesired(ctx, desired)
+	require.NoError(t, err)
+	assert.Nil(t, natOnly.AppliedDesired().LoadBalancer)
+	assert.Equal(t, desired.NAT, natOnly.AppliedDesired().NAT)
+}
+
 // newRelaunchSupervisor is a supervisor over launcher that relaunches a dead
 // child at once. The children drop to this test's own credentials, and
 // inherit the data directory in inherited.
-func newRelaunchSupervisor(t *testing.T, launcher *gatewayLauncher, inherited process.Inherited) *process.Supervisor {
+func newRelaunchSupervisor(t *testing.T, launcher process.Launcher, inherited process.Inherited) *process.Supervisor {
 	t.Helper()
 	dir, err := os.MkdirTemp("/tmp", "gwrl")
 	require.NoError(t, err)
@@ -296,11 +400,13 @@ func awaitRelaunch(t *testing.T, supervisor *process.Supervisor, launcher *gatew
 		return b.String()
 	}
 	deadline := time.Now().Add(15 * time.Second)
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
 	for !up() {
 		if time.Now().After(deadline) {
 			require.FailNow(t, "Condition never satisfied", describe())
 		}
-		time.Sleep(10 * time.Millisecond)
+		<-poll.C
 	}
 	return latest()
 }
@@ -344,8 +450,12 @@ func TestSupervisedRelaunch_AKilledChildsSuccessorReconcilesTheBridgeItLeft(t *t
 	firstGenerations := bridge.Generations()
 	require.Len(t, firstGenerations, 2, "the load balancer and NAT each stamp their flows")
 
+	// The successor writes to the same bridge as soon as it starts, so it is
+	// held back until the bridge the kill left has been compared.
+	releaseSuccessor := launcher.holdLaunches()
 	first.kill(t)
 	require.Equal(t, before, bridge.State(), "a killed child withdraws nothing")
+	releaseSuccessor()
 
 	awaitRelaunch(t, supervisor, launcher, gateway.ServiceLoadBalancer, gateway.ServiceNAT)
 	assert.Equal(t, before, bridge.State(), "the successor holds what the killed child held")

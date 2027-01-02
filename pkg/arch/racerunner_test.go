@@ -23,10 +23,10 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// The race job runs on a GitHub-hosted standard runner on every event (owner
-// ruling 999): it exceeds no hosted limit, so neither a push to main nor a
-// same-repository pull request takes the persistent bigdisk runner (the
-// m2403/m2406 route), and fork code never reaches it. These tests evaluate
+// The race job runs on a GitHub-hosted standard runner on every event, unless
+// the preflight's selection names the overflow runner: it exceeds no hosted
+// limit, so neither a push to main nor a same-repository pull request takes
+// the persistent bigdisk runner, and fork code never reaches it. These tests evaluate
 // race's runs-on, an expression or a plain label, not just look for the
 // label in it.
 
@@ -376,7 +376,7 @@ func TestRaceRoutingRejectsAnUnconditionalBigdiskRunsOn(t *testing.T) {
 	unconditional := `${{ fromJSON('["self-hosted","linux","x64","bigdisk"]') }}`
 	mismatches := raceRoutingMismatches(unconditional)
 	require.Contains(t, mismatches, "fork pull request: runs on [self-hosted linux x64 bigdisk], want [ubuntu-latest]")
-	// The bigdisk route ruling 999 retired sends a push to main and a
+	// The retired bigdisk route sends a push to main and a
 	// same-repository pull request to the pool.
 	routed := raceRoutingMismatches(bigdiskRoute)
 	require.Contains(t, routed, "push to main: runs on [self-hosted linux x64 bigdisk], want [ubuntu-latest]")

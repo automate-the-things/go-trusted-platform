@@ -90,6 +90,21 @@ func (e ErrInvalidSlot) Error() string {
 	return fmt.Sprintf("luks: invalid --slot %d (must be 0-31)", e.Slot)
 }
 
+// ErrInvalidPCR indicates --pcrs named an index the TPM does not have (outside
+// 0-23), or the same index twice.
+type ErrInvalidPCR struct {
+	PCR      int32
+	Repeated bool
+}
+
+// Error implements the error interface.
+func (e ErrInvalidPCR) Error() string {
+	if e.Repeated {
+		return fmt.Sprintf("luks: invalid --pcrs: %d is given twice", e.PCR)
+	}
+	return fmt.Sprintf("luks: invalid --pcrs: %d (must be 0-%d)", e.PCR, maxPCR)
+}
+
 // ErrRecoveryKeyWrite indicates writing the recovery key to --key-file failed.
 type ErrRecoveryKeyWrite struct {
 	Path  string

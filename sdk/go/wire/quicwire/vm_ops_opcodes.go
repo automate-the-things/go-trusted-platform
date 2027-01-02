@@ -35,8 +35,8 @@ package quicwire
 // server-side against the QEMU migration manager and it returns a terminal
 // status, and the
 // destination-side PrepareMigration and FinalizeMigration are plain unary
-// calls; interactive console and log-follow remain streaming-only and
-// daemon-native.
+// calls; OpVMLogs reads a VM's log in pages. The interactive console and the
+// log follow remain streaming-only and daemon-native.
 const (
 	// OpVMMetrics samples a running VM's resource-usage metrics.
 	OpVMMetrics byte = 0xCC
@@ -59,6 +59,9 @@ const (
 
 	// OpVMFinalizeMigration commits or aborts a prepared migration receiver.
 	OpVMFinalizeMigration byte = 0xD2
+
+	// OpVMLogs reads one page of a VM's log.
+	OpVMLogs byte = 0xD6
 )
 
 // vmSubOpcodes is the set of operational VM opcodes accepted as compute
@@ -75,6 +78,8 @@ var vmSubOpcodes = map[byte]bool{
 
 	OpVMPrepareMigration:  true,
 	OpVMFinalizeMigration: true,
+
+	OpVMLogs: true,
 }
 
 // IsVMSubOpcode reports whether op is an operational VM sub-opcode routed to

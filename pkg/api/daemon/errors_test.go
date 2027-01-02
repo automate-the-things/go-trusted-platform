@@ -14,6 +14,7 @@
 package daemon
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 
@@ -517,4 +518,143 @@ func TestErrorClasses_UnclassifiedStaysUnknown(t *testing.T) {
 	if got := status.Code(ErrServiceAlreadyRunning{ServiceName: "dns"}); got != codes.Unknown {
 		t.Errorf("status.Code(ErrServiceAlreadyRunning) = %s, want Unknown", got)
 	}
+}
+
+func TestCoverageFinalUncoveredErrors(t *testing.T) {
+	t.Parallel()
+
+	sentinel := errors.New("sentinel")
+
+	tests := []struct {
+		name     string
+		err      error
+		contains string
+	}{
+		// Compute adapter errors
+		{"ErrNilOrchestrator", ErrNilOrchestrator{}, "orchestrator cannot be nil"},
+		{"ErrLogsNotSupported", ErrLogsNotSupported{}, "container logs operation not supported"},
+		{"ErrAttestNotSupported", ErrAttestNotSupported{}, "container attestation operation not supported"},
+		{"ErrVerifyAttestationNotSupported", ErrVerifyAttestationNotSupported{}, "verify attestation operation not supported"},
+		{"ErrEvaluatePolicyNotSupported", ErrEvaluatePolicyNotSupported{}, "evaluate policy operation not supported"},
+		{"ErrPullImageNotSupported", ErrPullImageNotSupported{}, "pull image operation not supported"},
+		{"ErrVerifyImageNotSupported", ErrVerifyImageNotSupported{}, "verify image operation not supported"},
+
+		// Container errors
+		{"ErrContainerServiceNotAvailable", ErrContainerServiceNotAvailable{}, "container service not available"},
+		{"ErrContainerNotFound", ErrContainerNotFound{ContainerID: "c-1"}, "container not found: c-1"},
+		{"ErrContainerOperationFailed", ErrContainerOperationFailed{Operation: "start", Cause: sentinel}, "container operation start failed"},
+		{"ErrContainerLogsNotSupported", ErrContainerLogsNotSupported{}, "container logs not supported"},
+		{"ErrContainerAttestNotSupported", ErrContainerAttestNotSupported{}, "container attestation not implemented"},
+		{"ErrContainerInvalidParameter", ErrContainerInvalidParameter{Parameter: "image", Reason: "empty"}, "invalid container parameter image: empty"},
+
+		// Authentication/Token errors
+		{"ErrQuicBaaSServiceUnavailable", ErrQuicBaaSServiceUnavailable{}, "QuicBaaS service not available"},
+		{"ErrTokenValidationFailed_with_cause", ErrTokenValidationFailed{Cause: sentinel}, "token validation failed: sentinel"},
+		{"ErrTokenValidationFailed_nil_cause", ErrTokenValidationFailed{}, "token validation failed"},
+
+		// Overlay/Gateway errors
+		{"ErrOverlayServiceNotAvailable", ErrOverlayServiceNotAvailable{}, "overlay network service not available"},
+		{"ErrGatewayServiceNotAvailable", ErrGatewayServiceNotAvailable{}, "gateway service not available"},
+
+		// TPM errors
+		{"ErrTPMInvalidSize", ErrTPMInvalidSize{Max: 64, Requested: 128}, "requested size 128 exceeds maximum 64 bytes"},
+
+		// mTLS errors
+		{"ErrMTLSNoPeerInfo", ErrMTLSNoPeerInfo{}, ""},
+		{"ErrMTLSNoTLSInfo", ErrMTLSNoTLSInfo{}, ""},
+		{"ErrMTLSNoCertificates", ErrMTLSNoCertificates{}, ""},
+
+		// IAM authorizer errors
+		{"ErrPEPClientNotAvailable", ErrPEPClientNotAvailable{}, ""},
+
+		// TPM2/IDevID errors
+		{"ErrInvalidCertificatePEM", ErrInvalidCertificatePEM{}, "invalid PEM-encoded certificate"},
+		{"ErrTPM2ServiceNotAvailable", ErrTPM2ServiceNotAvailable{}, "TPM2 service not available"},
+		{"ErrIDevIDNotFound", ErrIDevIDNotFound{}, "IDevID not found in TPM"},
+		{"ErrIAKNotFound", ErrIAKNotFound{}, "IAK not found in TPM"},
+		{"ErrIDevIDCertificateNotFound", ErrIDevIDCertificateNotFound{}, "IDevID certificate not installed"},
+		{"ErrIAKCertificateNotFound", ErrIAKCertificateNotFound{}, "IAK certificate not installed"},
+		{"ErrTPM2OperationFailed", ErrTPM2OperationFailed{Operation: "read", Cause: sentinel}, "TPM2 operation read failed"},
+
+		// KMS errors
+		{"ErrKMSOperationNotImplemented", ErrKMSOperationNotImplemented{Operation: "ImportKey"}, "KMS operation not implemented: ImportKey"},
+
+		// Service unavailable
+		{"ErrServiceUnavailable", ErrServiceUnavailable{Service: "ca"}, "service unavailable: ca"},
+
+		// Device errors
+		{"ErrDeviceOperationFailed", ErrDeviceOperationFailed{Operation: "provision", Cause: sentinel}, "device operation provision failed"},
+		{"ErrDeviceProfileServiceNotAvailable", ErrDeviceProfileServiceNotAvailable{}, "device: profile service not available"},
+		{"ErrDeviceProfileLookupFailed", ErrDeviceProfileLookupFailed{DeviceID: "7", Cause: sentinel}, "device profile lookup failed for device 7"},
+		{"ErrAttestationFailed with cause", ErrAttestationFailed{Reason: "peer verification did not complete", Err: sentinel}, "attestation failed: peer verification did not complete: "},
+
+		// TLS config
+		{"ErrTLSConfigFailed", ErrTLSConfigFailed{Reason: "missing cert"}, "tls config failed: missing cert"},
+
+		// Tenant DEK errors
+		{"ErrTenantDEKProvision", ErrTenantDEKProvision{TenantID: "t1", Cause: sentinel}, "failed to provision DEK for tenant t1"},
+		{"ErrTenantDEKDeprovision", ErrTenantDEKDeprovision{TenantID: "t2", Cause: sentinel}, "failed to deprovision DEK for tenant t2"},
+
+		// PXE errors
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			msg := tc.err.Error()
+			if tc.contains != "" && !containsStr(msg, tc.contains) {
+				t.Errorf("Error() = %q, expected to contain %q", msg, tc.contains)
+			}
+			if msg == "" {
+				t.Errorf("Error() returned empty string for %T", tc.err)
+			}
+		})
+	}
+}
+
+func TestCoverageFinalUnwrapMethods(t *testing.T) {
+	t.Parallel()
+
+	sentinel := errors.New("inner")
+
+	unwrapCases := []struct {
+		name  string
+		err   error
+		inner error
+	}{
+		{"ErrTokenValidationFailed", ErrTokenValidationFailed{Cause: sentinel}, sentinel},
+		{"ErrTPM2OperationFailed", ErrTPM2OperationFailed{Operation: "x", Cause: sentinel}, sentinel},
+		{"ErrContainerOperationFailed", ErrContainerOperationFailed{Operation: "x", Cause: sentinel}, sentinel},
+		{"ErrDeviceOperationFailed", ErrDeviceOperationFailed{Operation: "x", Cause: sentinel}, sentinel},
+		{"ErrDeviceProfileLookupFailed", ErrDeviceProfileLookupFailed{DeviceID: "x", Cause: sentinel}, sentinel},
+		{"ErrAttestationFailed", ErrAttestationFailed{Reason: "x", Err: sentinel}, sentinel},
+		{"ErrTenantDEKProvision", ErrTenantDEKProvision{TenantID: "t", Cause: sentinel}, sentinel},
+		{"ErrTenantDEKDeprovision", ErrTenantDEKDeprovision{TenantID: "t", Cause: sentinel}, sentinel},
+	}
+
+	for _, tc := range unwrapCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			unwrapper, ok := tc.err.(interface{ Unwrap() error })
+			if !ok {
+				t.Fatalf("%T does not implement Unwrap()", tc.err)
+			}
+			if unwrapper.Unwrap() != tc.inner {
+				t.Errorf("Unwrap() = %v, want %v", unwrapper.Unwrap(), tc.inner)
+			}
+		})
+	}
+}
+
+func containsStr(s, substr string) bool {
+	return len(s) >= len(substr) && (s == substr || len(substr) == 0 || indexStr(s, substr) >= 0)
+}
+
+func indexStr(s, substr string) int {
+	for i := 0; i <= len(s)-len(substr); i++ {
+		if s[i:i+len(substr)] == substr {
+			return i
+		}
+	}
+	return -1
 }

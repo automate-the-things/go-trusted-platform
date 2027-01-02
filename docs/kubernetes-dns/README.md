@@ -3,7 +3,7 @@
 > **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
-Planned, built in part. `pkg/kubedns` derives the records of a service; nothing in the daemon calls it yet. Today the platform DNS (`pkg/dns`, `platformctl dns zone` and `platformctl dns record`) serves the zones and records it is given. Nothing creates or fills a Kubernetes cluster zone.
+Built in part. `pkg/kubedns` derives the records of a service; nothing in the daemon calls it yet. Today the platform DNS (`pkg/dns`, `platformctl dns zone` and `platformctl dns record`) serves the zones and records it is given. Nothing creates or fills a Kubernetes cluster zone.
 
 ## Scope
 
@@ -29,7 +29,7 @@ A `loadBalancer` exposure is named like `cluster`. A port with no name has no SR
 
 **The tag.** The names are compiled only under `kubernetes`. Without the tag `Built` is false and only the errors `ErrNotBuilt` and `InvalidNameError` remain; `make test-nokubernetes` tests that state.
 
-**Status.** The names are built. Writing them to the zone and serving the address are not: the [plan](../plans/2975.md) has their slices and the open questions.
+**Status.** The names are built. Writing them to the zone and serving the address are not: the [plan](../plans/2975.md) has their slices.
 
 ## Acceptance
 

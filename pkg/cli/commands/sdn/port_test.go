@@ -5,6 +5,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	sdnsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/sdn"
 )
 
@@ -165,4 +169,44 @@ func TestPortStatsCommandRequiredFlags(t *testing.T) {
 	if cmd.Args == nil {
 		t.Error("Args validation should not be nil")
 	}
+}
+
+// parsePortType is called BEFORE NewBaseCommand, so invalid type errors first.
+
+func TestRunPortAdd_NoContext(t *testing.T) {
+	// parsePortType succeeds with "internal", then NewBaseCommand fails
+	err := runPortAdd(noContextFlags(), "br0", "port-1", "eth0", "internal",
+		100, "eth0", "aa:bb:cc:dd:ee:ff", 1500, "up")
+	assertNoContextError(t, err)
+}
+
+func TestRunPortAdd_InvalidPortType(t *testing.T) {
+	// parsePortType fails before NewBaseCommand is called
+	err := runPortAdd(noContextFlags(), "br0", "port-1", "eth0", "invalid-port-type",
+		0, "", "", 0, "")
+	require.Error(t, err)
+	assert.IsType(t, ErrInvalidPortType{}, err)
+}
+
+func TestRunPortDelete_NoContext(t *testing.T) {
+	err := runPortDelete(noContextFlags(), "br0", "port-1")
+	assertNoContextError(t, err)
+}
+
+func TestRunPortGetState_NoContext(t *testing.T) {
+	err := runPortGetState(noContextFlags(), "br0", "port-1")
+	assertNoContextError(t, err)
+}
+
+func TestRunPortSetState_NoContext(t *testing.T) {
+	err := runPortSetState(noContextFlags(), &platformv1.SetPortStateRequest{
+		BridgeId: "br0", PortId: "port-1", AdminState: "up",
+		IngressRate: 1000, IngressBurst: 2000, EgressRate: 3000, EgressBurst: 4000,
+	})
+	assertNoContextError(t, err)
+}
+
+func TestRunPortGetStats_NoContext(t *testing.T) {
+	err := runPortGetStats(noContextFlags(), "br0", "port-1")
+	assertNoContextError(t, err)
 }

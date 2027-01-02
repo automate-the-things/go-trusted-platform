@@ -41,7 +41,7 @@ func runImageTarget(t *testing.T, target, tool, fail string) (calls, out string,
 	makeBin, err := exec.LookPath("make")
 	require.NoError(t, err)
 	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, tool), []byte(imageBuildStandIn), 0o755))
+	require.NoError(t, writeExecutable(filepath.Join(dir, tool), []byte(imageBuildStandIn), 0o755))
 	log := filepath.Join(dir, "calls.log")
 
 	cmd := exec.Command(makeBin, "--no-print-directory", target, "APT_REFRESH=test")
@@ -61,6 +61,7 @@ func runImageTarget(t *testing.T, target, tool, fail string) (calls, out string,
 // and then prints how long that took still fails when any one of its builds
 // fails.
 func TestImageTargetsFailWithTheirBuild(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("make"); err != nil {
 		t.Skip("make is not installed")
 	}

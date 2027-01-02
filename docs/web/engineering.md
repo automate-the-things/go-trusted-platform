@@ -353,10 +353,8 @@ reaches the node's disk (§7) and is not served.
    the build
 2. `public_html.tar.gz` in the current directory
 3. `public_html/` in the current directory, when it is not empty
-4. `make build-public-html`
 
-The Makefile of this repository has no `build-public-html` target, so step 4
-fails and stops the ISO build. Supply one of the first three.
+With none of the three the ISO build stops, and the message names `--webui`.
 
 ### 8.3 Make targets
 
