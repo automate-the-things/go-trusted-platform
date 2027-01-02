@@ -19,8 +19,8 @@ import (
 	"net"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -498,14 +498,46 @@ func TestClient_SetBridgeFailMode_ReportsAConfigurationNeverApplied(t *testing.T
 	require.NoError(t, err)
 	server.holdCurCfg.Store(true)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
+	// The deadline passes at the first read of cur_cfg, which the client
+	// sends only after it has the answer to the committed transaction.
+	ctx := newSignalDeadlineContext()
+	server.selectError = func(op *Operation) string {
+		if op.Table == ovsTable && slices.Equal(op.Columns, []string{"cur_cfg"}) {
+			ctx.expire()
+		}
+		return ""
+	}
 	err = client.SetBridgeFailMode(ctx, "br-stuck", "secure")
 	var notApplied *ErrConfigNotApplied
 	require.ErrorAs(t, err, &notApplied)
 	assert.Equal(t, int64(2), notApplied.Target)
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
 	assert.Contains(t, err.Error(), "did not apply configuration 2")
+}
+
+// signalDeadlineContext is a context whose deadline passes when expire is
+// called, not at a time: a test ends it at an event.
+type signalDeadlineContext struct {
+	context.Context
+	done chan struct{}
+	once sync.Once
+}
+
+func newSignalDeadlineContext() *signalDeadlineContext {
+	return &signalDeadlineContext{Context: context.Background(), done: make(chan struct{})}
+}
+
+func (c *signalDeadlineContext) expire() { c.once.Do(func() { close(c.done) }) }
+
+func (c *signalDeadlineContext) Done() <-chan struct{} { return c.done }
+
+func (c *signalDeadlineContext) Err() error {
+	select {
+	case <-c.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
 }
 
 // TestClient_CreateBridge_WaitsForVswitchd: until vswitchd applies the new
