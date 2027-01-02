@@ -916,6 +916,11 @@ func (m *MCPAdapter) PortGetStats(ctx context.Context, bridgeID, portID string) 
 
 // FlowAdd adds a flow to a bridge via MCP.
 func (m *MCPAdapter) FlowAdd(ctx context.Context, opts FlowAddOptions) (*FlowAddResult, error) {
+	table, err := flowTableToProto(opts.Table)
+	if err != nil {
+		return nil, err
+	}
+
 	// sdn_add_flow takes the gRPC FlowConfig fields under their proto names,
 	// with the bridge as bridge_name, and decodes them strictly
 	// (docs/sdn/api-reference-mcp.md, Flows): the flow is built exactly as the
@@ -925,7 +930,7 @@ func (m *MCPAdapter) FlowAdd(ctx context.Context, opts FlowAddOptions) (*FlowAdd
 		actions = append(actions, flowActionToProto(a))
 	}
 	config := &platformv1.FlowConfig{
-		Table:       flowTableToProto(opts.Table),
+		Table:       table,
 		Priority:    uint32(opts.Priority),
 		Match:       flowMatchToProto(opts.Match),
 		Actions:     actions,
@@ -977,6 +982,10 @@ func (m *MCPAdapter) FlowDelete(ctx context.Context, bridgeID, flowID string) (*
 
 // FlowList lists flows on a bridge via MCP.
 func (m *MCPAdapter) FlowList(ctx context.Context, bridgeID string, opts FlowListOptions) (*FlowListResult, error) {
+	if _, err := flowTableToProto(opts.Table); err != nil {
+		return nil, err
+	}
+
 	args := map[string]interface{}{
 		"bridge_name": bridgeID,
 	}
