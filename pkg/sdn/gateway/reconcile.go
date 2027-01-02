@@ -172,6 +172,10 @@ func (g *Gateway) applyLoadBalancer(ctx context.Context, desired *gwstate.Desire
 		if err != nil {
 			return err
 		}
+		if vip.Algorithm == "" {
+			// The live VIP reports the default it runs with.
+			vip.Algorithm = g.config.LoadBalancer.Algorithm
+		}
 		want[v.Key()] = vip
 		order = append(order, v.Key())
 	}
@@ -196,7 +200,8 @@ func (g *Gateway) applyLoadBalancer(ctx context.Context, desired *gwstate.Desire
 				return err
 			}
 		case !strings.EqualFold(current.VIP.Algorithm, vip.Algorithm):
-			// The algorithm is part of the group definition; replace the VIP.
+			// The algorithm is part of the group definition; replace the VIP,
+			// which ends its connections.
 			if err := svc.RemoveVIP(ctx, vip.Protocol, netip.AddrPortFrom(vip.Address, vip.Port)); err != nil {
 				return err
 			}
