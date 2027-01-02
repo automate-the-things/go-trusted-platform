@@ -231,7 +231,9 @@ func (c *Client) ListFlows(ctx context.Context, bridgeID string, table platformv
 	return resp.Flows, pageResult, nil
 }
 
-// FlushFlows removes all flows from a bridge or table.
+// FlushFlows removes all flows from a table, or from the bridge when table is
+// unset. It returns the number of flows listed there just before the delete,
+// so flushes that overlap can count the same flow.
 func (c *Client) FlushFlows(ctx context.Context, bridgeID string, table platformv1.FlowTable) (uint32, error) {
 	resp, err := c.grpc.FlushFlows(ctx, &platformv1.FlushFlowsRequest{
 		BridgeId: bridgeID,
