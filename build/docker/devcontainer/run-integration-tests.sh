@@ -1503,6 +1503,17 @@ start_platformd() {
         return 1
     fi
     if [ -S "${PLATFORMD_SOCK_PATH}" ]; then
+        # The TPM of this harness holds no platform key to seal the node's
+        # store with, so the first socket is the gate's: platformd waits
+        # there for the operator's secret before it builds the node.
+        if ! "${PROGRAM_DIR}/platformctl" init \
+            --gate-endpoint "unix://${PLATFORMD_SOCK_PATH}" \
+            --so-pin 123456 --user-pin 123456 --hostname localhost \
+            --admin-bundle /tmp/platformd-integration/init-admin-bundle.pem < /dev/null; then
+            echo "FATAL: platformd's gate refused the operator's init"
+            report_platformd_startup_failure
+            return 1
+        fi
         echo "platformd started successfully"
         echo "=== platformd startup log (stdout/stderr) ==="
         cat "${PLATFORMD_STARTUP_LOG}" 2>/dev/null || true
@@ -1514,8 +1525,8 @@ start_platformd() {
         # admin client-bundle.pem exists only because platformd is
         # built with the integration tag
         # (pkg/daemon/commands/harness_admin_bundle_integration.go); a
-        # production platformd mints no admin key, and this harness has
-        # no barrier, so it has no /init step to take one from.
+        # production platformd mints no admin key, and hands the one it
+        # issues only to the operator who sends /init.
         if wait_for 10 "platformd mTLS certificates" platformd_tls_ready; then
             echo "mTLS certificates ready"
         fi

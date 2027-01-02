@@ -65,6 +65,9 @@ const (
 	// logTail is how much of the daemon's output a failed start or stop prints.
 	logTail = 16 << 10
 
+	// operatorSecret opens the node's store, which no TPM of this suite seals.
+	operatorSecret = "123456"
+
 	// serving is what platformd prints once every web service has bound its
 	// listeners. platformd registers for SIGTERM before it, and reports
 	// SYSTEM_STATUS_READY before it registers.
@@ -228,15 +231,16 @@ func startNode(t *testing.T, want declared) *node {
 	n.proxy = platformv1.NewProxyServiceClient(n.conn)
 	n.gateway = platformv1.NewGatewayServiceClient(n.conn)
 	n.sdn = platformv1.NewSDNServiceClient(n.conn)
-	n.waitReady(t)
+	n.waitReady(t, socketPath)
 	return n
 }
 
-// waitReady returns once platformd reports SYSTEM_STATUS_READY and has printed
+// waitReady gives the gate on the daemon's socket the operator's secret and
+// returns once platformd reports SYSTEM_STATUS_READY and has printed
 // serving, so that a SIGTERM from then on reaches its graceful stop. It fails
 // the test with the daemon's output when platformd exits or does not get there
 // in time.
-func (n *node) waitReady(t *testing.T) {
+func (n *node) waitReady(t *testing.T, socketPath string) {
 	t.Helper()
 	deadline := time.After(startTimeout)
 	tick := time.NewTicker(pollInterval)
@@ -250,6 +254,8 @@ func (n *node) waitReady(t *testing.T) {
 			t.Fatalf("platformd was not ready after %s\n%s", startTimeout, n.output(t))
 		case <-tick.C:
 			ctx, cancel := context.WithTimeout(t.Context(), callTimeout)
+			_, err := helpers.AnswerGate(ctx, socketPath, operatorSecret)
+			require.NoError(t, err, "the gate refused the operator")
 			resp, err := n.daemon.GetStatus(ctx, &platformv1.GetStatusRequest{})
 			cancel()
 			if err != nil || resp.GetStatus() != platformv1.SystemStatus_SYSTEM_STATUS_READY {

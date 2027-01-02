@@ -26,8 +26,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
+	"google.golang.org/grpc"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/fips"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
 )
 
 // Environment the Makefile target sets.
@@ -41,6 +44,10 @@ const (
 // socketPath is where platformd listens and where platformctl, running as
 // root, looks first (pkg/cli.AutoDetectContext).
 const socketPath = "/run/platformd.sock"
+
+// operatorSecret opens the node's store: the daemon starts on a TPM without the
+// platform key, which cannot seal it.
+const operatorSecret = "123456"
 
 // Persistent handles the suite configuration provisions.
 const (
@@ -157,13 +164,29 @@ func startDaemon(t *testing.T, in inputs) *daemon {
 			d.cmd = nil
 			t.Fatal(&DaemonError{Reason: "exited during startup: " + errString(err), Log: d.tail()})
 		case <-deadline.C:
-			t.Fatal(&DaemonError{Reason: "never created " + socketPath, Log: d.tail()})
+			t.Fatal(&DaemonError{Reason: "never answered on " + socketPath, Log: d.tail()})
 		case <-ticker.C:
-			if info, err := os.Stat(socketPath); err == nil && info.Mode()&os.ModeSocket != 0 {
+			if d.answers(t) {
 				return d
 			}
 		}
 	}
+}
+
+// answers gives the gate the operator's secret when it asks for one, and
+// reports whether the daemon behind it serves its API on the socket.
+func (d *daemon) answers(t *testing.T) bool {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), commandTimeout)
+	defer cancel()
+	if _, err := helpers.AnswerGate(ctx, socketPath, operatorSecret); err != nil {
+		t.Fatal(&DaemonError{Reason: "refused the operator at its gate: " + err.Error(), Log: d.tail()})
+	}
+	conn, err := grpc.NewClient("unix://"+socketPath, helpers.GRPCUnixCredentials())
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, conn.Close()) }()
+	_, err = platformv1.NewPlatformDaemonClient(conn).GetStatus(ctx, &platformv1.GetStatusRequest{})
+	return err == nil
 }
 
 func (d *daemon) stop() {

@@ -237,8 +237,8 @@ func parseCertificates(t *testing.T, raw []byte) []*x509.Certificate {
 
 // startIdentityDaemon starts a TPM and a platformd whose config has the iak
 // and idevid sections, so that its CA issues the device identity at first
-// boot. It points this test's adapters at that daemon and returns once the
-// daemon reports itself ready. Both processes end with the test.
+// boot. It points this test's adapters at that daemon, gives its gate the
+// operator's secret, and returns once the daemon reports itself ready. Both processes end with the test.
 func startIdentityDaemon(t *testing.T, ctx context.Context) {
 	t.Helper()
 	platformd := os.Getenv(envPlatformdPath)
@@ -282,6 +282,10 @@ func startIdentityDaemon(t *testing.T, ctx context.Context) {
 	}
 
 	waitFor(t, ctx, exited, "platformd to report itself ready", func() bool {
+		gateCtx, cancelGate := context.WithTimeout(ctx, 30*time.Second)
+		defer cancelGate()
+		_, err := helpers.AnswerGate(gateCtx, socket, "123456")
+		require.NoError(t, err, "the gate refused the operator")
 		if !helpers.MTLSEnabled() {
 			return false
 		}

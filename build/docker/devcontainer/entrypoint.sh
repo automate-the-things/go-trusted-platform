@@ -177,6 +177,9 @@ start_platformd() {
     local socket="${PLATFORM_SOCKET_PATH:-/run/platformd.sock}"
     if wait_for 30 "platformd socket ${socket}" test -S "$socket"; then
         echo "Platform daemon started successfully (PID: $PLATFORMD_PID)"
+        echo "On a TPM without the platform key it waits for the operator:"
+        echo "  first start:  platformctl init --gate-endpoint unix://${socket} --help"
+        echo "  later starts: POST /unseal on the same socket"
         echo "=== Platform Daemon Started ==="
         return 0
     fi
