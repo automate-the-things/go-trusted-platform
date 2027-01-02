@@ -136,8 +136,8 @@ func TestCARevokeRefusesTheUnassignedReason(t *testing.T) {
 // cannot read is refused, not taken as no selection.
 func TestVTPMToolsRefusePCRsThatAreNoList(t *testing.T) {
 	data := base64.StdEncoding.EncodeToString([]byte("sealed data"))
-	for _, tool := range []string{"vtpm_quote", "vtpm_seal"} {
-		for _, pcrs := range []interface{}{float64(7), "7", []interface{}{nil}} {
+	for _, tool := range []string{"vtpm_quote", "vtpm_bundle_quote", "vtpm_seal", "vtpm_bundle_seal"} {
+		for _, pcrs := range []interface{}{nil, float64(7), "7", []interface{}{nil}} {
 			var received []interface{}
 			registry := newNumberRecordingRegistry(func(value interface{}) { received = append(received, value) })
 			_, err := registry.ExecuteTool(context.Background(), tool, map[string]interface{}{"data": data, "pcrs": pcrs})
