@@ -108,7 +108,10 @@ A tunnel with `transport: ipsec` adds IKE to the inventory
 (`relayIKEListeners`): UDP 500 and 4500 on every interface, each with the
 `remote` of every such tunnel as its only sources, so the filter renders one
 rule per port and relay address, and the inventory opens IKE to no other
-address. Without an `ipsec` tunnel there is no IKE listener. ESP and GRE are
+address. Without an `ipsec` tunnel there is no IKE listener, and the overlay's
+IPsec declares none: the operator admits its IKE on the fabric interface under
+`extra:`, which is another key than the relays' every-interface listeners, so
+the filter does not refuse it as a duplicate. ESP and GRE are
 not in the inventory: they stay with the `peers` of the `hostfw:` section. The
 tunnel also requires the `tunnel-ipsec:` section (`ErrTunnelIPsecRequired`,
 section type `ipsecconfig.TunnelsConfig`), and its `local` may not be the

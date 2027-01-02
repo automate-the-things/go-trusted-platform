@@ -36,6 +36,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/proxysvc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/secrets"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/hostfw"
+	ipsecconfig "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipsec/config"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/tunnel"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/trust"
@@ -1115,6 +1116,42 @@ func TestBuildHostRuntime_IKEFromTheRelaysOnly(t *testing.T) {
 				t.Fatalf("the host filter refuses the inventory: %v", err)
 			}
 		})
+	}
+}
+
+// An overlay that runs IPsec puts no IKE port into the inventory: the operator
+// admits it on the fabric interface, which the relays' ports do not repeat.
+func TestBuildHostRuntime_OverlayIKEIsNotDeclaredTwice(t *testing.T) {
+	overlay := &gateway.OverlayServiceConfig{
+		Enabled:   true,
+		LocalVTEP: netip.MustParseAddr("192.0.2.20"),
+		IPsec:     &ipsecconfig.Config{Enabled: true, FabricInterface: "fabric0", LocalAddress: "192.0.2.20"},
+	}
+	relay := gateway.TunnelConfig{Name: "relay", Type: "gre", Transport: tunnel.TransportIPsec, Local: "198.51.100.6", Remote: "203.0.113.100"}
+	listeners := func(tunnels ...gateway.TunnelConfig) []hostfw.Listener {
+		t.Helper()
+		host, err := buildHostRuntime(&ServeConfig{Gateway: &gateway.GatewayConfig{Overlay: overlay, Tunnels: tunnels}}, nil, testLogger())
+		if err != nil {
+			t.Fatalf("buildHostRuntime: %v", err)
+		}
+		if host.Listeners == nil {
+			return nil
+		}
+		return host.Listeners.Listeners()
+	}
+
+	if got := listeners(); len(got) != 0 {
+		t.Fatalf("listeners of an overlay with IPsec and no tunnel = %+v, want none", got)
+	}
+	got := listeners(relay)
+	if len(got) != 2 || got[0].Port != 500 || got[1].Port != 4500 {
+		t.Fatalf("listeners = %+v, want UDP 500 and 4500 once each", got)
+	}
+	for _, port := range []uint16{500, 4500} {
+		got = append(got, hostfw.Listener{Interface: overlay.IPsec.FabricInterface, Protocol: hostfw.ProtocolUDP, Port: port})
+	}
+	if err := (hostfw.Ruleset{Listeners: got}).Validate(); err != nil {
+		t.Fatalf("the overlay's IKE on the fabric interface collides with the relays': %v", err)
 	}
 }
 

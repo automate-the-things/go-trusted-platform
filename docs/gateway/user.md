@@ -732,7 +732,9 @@ Field reference:
   runs IPsec on. With `hostfw:` enabled, the gateway accepts IKE (UDP 500 and
   4500) from the `remote` of each `ipsec` tunnel by itself, so do not declare
   those ports for every interface under `extra:`; the same port declared twice
-  is refused. ESP still needs the relay under `peers:`.
+  is refused. ESP still needs the relay under `peers:`. An overlay that runs
+  IPsec opens no port by itself: declare its UDP 500 and 4500 under `extra:`
+  with the fabric interface as `interface`.
 - **Pinning a tunnel to an ISP.** Declare each WAN's routing table under
   `routing-uplinks:` and name it from the tunnel with `uplink:`, so the
   tunnel's outer packets always leave on the ISP they were sourced from:

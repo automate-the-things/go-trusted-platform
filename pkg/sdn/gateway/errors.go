@@ -571,6 +571,14 @@ type ErrOverlayIPsecConfigInvalid struct {
 	Cause error
 }
 
+func (e *ErrOverlayIPsecConfigInvalid) Error() string {
+	return fmt.Sprintf("gateway overlay ipsec configuration invalid: %v", e.Cause)
+}
+
+func (e *ErrOverlayIPsecConfigInvalid) Unwrap() error {
+	return e.Cause
+}
+
 // ErrTunnelIPsecRequired reports an ipsec tunnel in a gateway section that
 // has no tunnel-ipsec section.
 type ErrTunnelIPsecRequired struct {
@@ -590,14 +598,6 @@ type ErrTunnelIPsecLocalConflict struct {
 
 func (e *ErrTunnelIPsecLocalConflict) Error() string {
 	return fmt.Sprintf("tunnel %q uses transport ipsec from %s, the local-address of gateway.overlay.ipsec", e.Tunnel, e.Local)
-}
-
-func (e *ErrOverlayIPsecConfigInvalid) Error() string {
-	return fmt.Sprintf("gateway overlay ipsec configuration invalid: %v", e.Cause)
-}
-
-func (e *ErrOverlayIPsecConfigInvalid) Unwrap() error {
-	return e.Cause
 }
 
 // ErrServiceUnhealthy reports a supervised service whose owning process is
