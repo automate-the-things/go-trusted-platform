@@ -2118,6 +2118,10 @@ func optionalUint64Arg(args map[string]interface{}, key string) (uint64, error) 
 func parseUint64Arg(s string, invalid ErrInvalidArgument) (uint64, error) {
 	n, err := strconv.ParseUint(s, 10, 64)
 	if err != nil {
+		// ParseUint reports the range before it has read the text to its end.
+		if !isDigits(s) {
+			err = strconv.ErrSyntax
+		}
 		invalid.Cause = err
 		return 0, invalid
 	}

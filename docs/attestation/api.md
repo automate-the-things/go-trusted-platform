@@ -442,8 +442,8 @@ others carry no server stream, so they long-poll one RPC,
 
 An empty cursor answers at once with the current position and no verdicts —
 that is how a follow starts "from now on". Each later poll passes the cursor the
-previous reply returned and waits up to `wait_ms` (a whole number, clamped to
-20 s) for a
+previous reply returned and waits up to `wait_ms` (a whole number of any size,
+clamped to 20 s; one below 0 waits 0) for a
 verdict it may see before answering an empty page. Always pass the returned
 cursor on: it moves past verdicts of tenants the caller may not see, even on
 an empty page. The reply is the

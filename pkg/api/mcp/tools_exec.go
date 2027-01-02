@@ -1189,8 +1189,8 @@ func isNegativeWholeNumber(v interface{}) bool {
 		whole, ok := wholeNumberText(n.String())
 		return ok && isNegativeWholeNumber(whole)
 	case string:
-		parsed, err := strconv.ParseInt(strings.TrimSpace(n), 10, 64)
-		return err == nil && parsed < 0
+		digits, negative := strings.CutPrefix(strings.TrimSpace(n), "-")
+		return negative && isDigits(digits) && strings.Trim(digits, "0") != ""
 	default:
 		return false
 	}

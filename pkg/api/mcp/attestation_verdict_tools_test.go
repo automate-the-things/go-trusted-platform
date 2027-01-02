@@ -85,8 +85,29 @@ func TestAttestationVerdictTool_ClampsTheWait(t *testing.T) {
 	assert.Equal(t, []uint32{0, math.MaxUint32, math.MaxUint32, 0, math.MaxUint32, 2500, 0, 0}, p.waits)
 }
 
+// A whole number no machine integer holds is clamped like any other, whether
+// it is sent as a string or as a JSON number.
+func TestAttestationVerdictTool_ClampsAWaitBeyondMachineIntegers(t *testing.T) {
+	for wait, want := range map[interface{}]uint32{
+		"18446744073709551616":              math.MaxUint32,
+		" 18446744073709551616 ":            math.MaxUint32,
+		json.Number("18446744073709551616"): math.MaxUint32,
+		json.Number("1e300"):                math.MaxUint32,
+		"-9223372036854775809":              0,
+		json.Number("-9223372036854775809"): 0,
+		json.Number("-1e300"):               0,
+	} {
+		p := &verdictPollProvider{mockServiceProvider: newMockServiceProvider(), page: json.RawMessage(`{"cursor":"18f.0"}`)}
+		r := newReportRegistry(t, p)
+		_, err := r.ExecuteTool(context.Background(), "attestation_device_verdicts_poll", map[string]interface{}{"wait_ms": wait})
+		require.NoErrorf(t, err, "wait_ms %v", wait)
+		assert.Equalf(t, []uint32{want}, p.waits, "wait_ms %v", wait)
+	}
+}
+
 func TestAttestationVerdictTool_RefusesAWaitThatIsNoWholeNumber(t *testing.T) {
-	for _, wait := range []interface{}{1.5, -1.5, "1.5", "not a number", "", true} {
+	for _, wait := range []interface{}{1.5, -1.5, "1.5", "not a number", "", true,
+		"18446744073709551616x", "-9223372036854775809x", json.Number("1.00000000000000000000001")} {
 		p := &verdictPollProvider{mockServiceProvider: newMockServiceProvider(), page: json.RawMessage(`{"cursor":"18f.0"}`)}
 		r := newReportRegistry(t, p)
 		_, err := r.ExecuteTool(context.Background(), "attestation_device_verdicts_poll", map[string]interface{}{"wait_ms": wait})
