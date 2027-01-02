@@ -36,36 +36,3 @@ func (e *ErrListNodesFailed) Error() string {
 }
 
 func (e *ErrListNodesFailed) Unwrap() error { return e.Cause }
-
-// ErrBootstrapFailed is returned when cluster bootstrap fails.
-type ErrBootstrapFailed struct {
-	Cause error
-}
-
-func (e *ErrBootstrapFailed) Error() string {
-	return fmt.Sprintf("failed to bootstrap cluster: %v", e.Cause)
-}
-
-func (e *ErrBootstrapFailed) Unwrap() error { return e.Cause }
-
-// ErrJoinFailed is returned when joining a cluster fails.
-type ErrJoinFailed struct {
-	Cause error
-}
-
-func (e *ErrJoinFailed) Error() string {
-	return fmt.Sprintf("failed to join cluster: %v", e.Cause)
-}
-
-func (e *ErrJoinFailed) Unwrap() error { return e.Cause }
-
-// ErrLeaveFailed is returned when leaving a cluster fails.
-type ErrLeaveFailed struct {
-	Cause error
-}
-
-func (e *ErrLeaveFailed) Error() string {
-	return fmt.Sprintf("failed to leave cluster: %v", e.Cause)
-}
-
-func (e *ErrLeaveFailed) Unwrap() error { return e.Cause }

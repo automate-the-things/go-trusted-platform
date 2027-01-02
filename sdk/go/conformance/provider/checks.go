@@ -32,7 +32,7 @@ import (
 // WireVersion is the number of the platform's gRPC API contract that this
 // suite checks. It equals WireVersion of the platform's package
 // pkg/api/wireversion and rises with it.
-const WireVersion uint32 = 1
+const WireVersion uint32 = 2
 
 // The names of the platform's checks that are not about one service.
 const (

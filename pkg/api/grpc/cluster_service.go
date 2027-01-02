@@ -44,118 +44,6 @@ func NewClusterGRPCService(
 	}
 }
 
-// Bootstrap initializes a new cluster with this node as the initial leader.
-func (s *ClusterGRPCService) Bootstrap(
-	ctx context.Context,
-	req *platformv1.BootstrapClusterRequest,
-) (*platformv1.BootstrapClusterResponse, error) {
-
-	if s.service == nil {
-		return nil, status.Error(codes.FailedPrecondition, ErrNilClusterService{}.Error())
-	}
-
-	if req.GetClusterName() == "" {
-		return nil, status.Error(codes.InvalidArgument, ErrMissingClusterName{}.Error())
-	}
-
-	if req.GetNodeName() == "" {
-		return nil, status.Error(codes.InvalidArgument, ErrMissingNodeName{}.Error())
-	}
-
-	clusterReq := &ClusterBootstrapRequest{
-		ClusterName:      req.GetClusterName(),
-		NodeName:         req.GetNodeName(),
-		BindAddress:      req.GetBindAddress(),
-		BindPort:         req.GetBindPort(),
-		AdvertiseAddress: req.GetAdvertiseAddress(),
-		AdvertisePort:    req.GetAdvertisePort(),
-		Labels:           req.GetLabels(),
-		Metadata:         req.GetMetadata(),
-	}
-
-	resp, err := s.service.Bootstrap(ctx, clusterReq)
-	if err != nil {
-		return nil, s.mapError("Bootstrap", err)
-	}
-
-	return &platformv1.BootstrapClusterResponse{
-		Status:  clusterSuccessStatus("cluster bootstrapped successfully"),
-		Cluster: clusterInfoToProto(resp.Cluster),
-		Node:    clusterNodeToProto(resp.Node),
-	}, nil
-}
-
-// Join adds this node to an existing cluster.
-func (s *ClusterGRPCService) Join(
-	ctx context.Context,
-	req *platformv1.JoinClusterRequest,
-) (*platformv1.JoinClusterResponse, error) {
-
-	if s.service == nil {
-		return nil, status.Error(codes.FailedPrecondition, ErrNilClusterService{}.Error())
-	}
-
-	if req.GetNodeName() == "" {
-		return nil, status.Error(codes.InvalidArgument, ErrMissingNodeName{}.Error())
-	}
-
-	if len(req.GetSeedAddresses()) == 0 {
-		return nil, status.Error(codes.InvalidArgument, ErrMissingSeedAddresses{}.Error())
-	}
-
-	clusterReq := &ClusterJoinRequest{
-		NodeName:         req.GetNodeName(),
-		BindAddress:      req.GetBindAddress(),
-		BindPort:         req.GetBindPort(),
-		AdvertiseAddress: req.GetAdvertiseAddress(),
-		AdvertisePort:    req.GetAdvertisePort(),
-		SeedAddresses:    req.GetSeedAddresses(),
-		Labels:           req.GetLabels(),
-		Metadata:         req.GetMetadata(),
-	}
-
-	resp, err := s.service.Join(ctx, clusterReq)
-	if err != nil {
-		return nil, s.mapError("Join", err)
-	}
-
-	return &platformv1.JoinClusterResponse{
-		Status:  clusterSuccessStatus("node joined cluster successfully"),
-		Cluster: clusterInfoToProto(resp.Cluster),
-		Node:    clusterNodeToProto(resp.Node),
-	}, nil
-}
-
-// Leave gracefully removes this node from the cluster.
-func (s *ClusterGRPCService) Leave(
-	ctx context.Context,
-	req *platformv1.LeaveClusterRequest,
-) (*platformv1.LeaveClusterResponse, error) {
-
-	if s.service == nil {
-		return nil, status.Error(codes.FailedPrecondition, ErrNilClusterService{}.Error())
-	}
-
-	// NodeID can be empty to indicate local node
-	clusterReq := &ClusterLeaveRequest{
-		NodeID:         req.GetNodeId(),
-		Force:          req.GetForce(),
-		TimeoutSeconds: req.GetTimeoutSeconds(),
-	}
-
-	resp, err := s.service.Leave(ctx, clusterReq)
-	if err != nil {
-		return nil, s.mapError("Leave", err)
-	}
-
-	return &platformv1.LeaveClusterResponse{
-		Status: &platformv1.Status{
-			Success: resp.Success,
-			Message: resp.Message,
-		},
-	}, nil
-}
-
 // GetStatus returns the current cluster status including leader and health.
 func (s *ClusterGRPCService) GetStatus(
 	ctx context.Context,
@@ -259,13 +147,6 @@ func (s *ClusterGRPCService) ListNodes(
 // Helper Functions
 // =============================================================================
 
-func clusterSuccessStatus(message string) *platformv1.Status {
-	return &platformv1.Status{
-		Success: true,
-		Message: message,
-	}
-}
-
 func clusterInfoToProto(info *ClusterInfoData) *platformv1.ClusterInfo {
 	if info == nil {
 		return nil
@@ -330,26 +211,10 @@ func ClusterErrorStatus(err error) error {
 		return e.GRPCStatus().Err()
 	case ErrClusterServiceUnavailable:
 		return status.Error(codes.Unavailable, e.Error())
-	case ErrLeaveNodeNotLocal:
-		return status.Error(codes.InvalidArgument, e.Error())
 	case ErrUnsupportedNodeSortField:
 		return status.Error(codes.InvalidArgument, e.Error())
 	case ErrClusterNotInitialized:
 		return status.Error(codes.FailedPrecondition, e.Error())
-	case ErrClusterAlreadyInitialized:
-		return status.Error(codes.AlreadyExists, e.Error())
-	case ErrNodeAlreadyInCluster:
-		return status.Error(codes.AlreadyExists, e.Error())
-	case ErrNodeNotInCluster:
-		return status.Error(codes.NotFound, e.Error())
-	case ErrCannotLeaveAsLeader:
-		return status.Error(codes.FailedPrecondition, e.Error())
-	case ErrNoSeedReachable:
-		return status.Error(codes.Unavailable, e.Error())
-	case ErrJoinTimeout:
-		return status.Error(codes.DeadlineExceeded, e.Error())
-	case ErrLeaveTimeout:
-		return status.Error(codes.DeadlineExceeded, e.Error())
 	case ErrClusterOperationFailed:
 		return status.Errorf(codes.Internal, "cluster operation %s failed: %s", e.Operation, e.Reason)
 	}

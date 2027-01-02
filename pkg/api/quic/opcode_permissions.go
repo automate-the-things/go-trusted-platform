@@ -298,8 +298,7 @@ var (
 	bmcMedia = OpcodePermission{Resource: "bmc", Action: actionMedia}
 	bmcAdmin = OpcodePermission{Resource: "bmc", Action: actionAdmin}
 
-	clusterRead  = OpcodePermission{Resource: "cluster", Action: actionRead}
-	clusterWrite = OpcodePermission{Resource: "cluster", Action: actionWrite}
+	clusterRead = OpcodePermission{Resource: "cluster", Action: actionRead}
 
 	pxeRead   = OpcodePermission{Resource: "pxe", Action: actionRead}
 	pxeWrite  = OpcodePermission{Resource: "pxe", Action: actionWrite}
@@ -881,9 +880,6 @@ var categoryPermissions = map[byte]map[byte]OpcodePermission{
 	},
 
 	quicwire.OpClusterCategory: {
-		quicwire.ClusterSubBootstrap: clusterWrite,
-		quicwire.ClusterSubJoin:      clusterWrite,
-		quicwire.ClusterSubLeave:     clusterWrite,
 		quicwire.ClusterSubGetStatus: clusterRead,
 		quicwire.ClusterSubListNodes: clusterRead,
 	},

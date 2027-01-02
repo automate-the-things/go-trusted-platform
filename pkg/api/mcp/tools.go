@@ -145,7 +145,7 @@ func (r *ToolRegistry) registerTools() {
 	// Register PXE provisioning tools mirroring the gRPC PXEService surface.
 	r.registerPXETools()
 
-	// Register Cluster lifecycle tools mirroring the gRPC ClusterService
+	// Register the Cluster read tools mirroring the gRPC ClusterService
 	// surface.
 	r.registerClusterTools()
 

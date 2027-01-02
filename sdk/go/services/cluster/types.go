@@ -79,24 +79,3 @@ type ListNodesResponse struct {
 	Nodes []*NodeInfo `json:"nodes" yaml:"nodes"`
 	Total uint32      `json:"total" yaml:"total"`
 }
-
-// BootstrapResponse contains the result of bootstrapping a cluster.
-type BootstrapResponse struct {
-	ClusterID string `json:"cluster_id" yaml:"cluster_id"`
-	NodeID    string `json:"node_id" yaml:"node_id"`
-	Message   string `json:"message" yaml:"message"`
-}
-
-// JoinResponse contains the result of joining a cluster.
-type JoinResponse struct {
-	ClusterID  string `json:"cluster_id" yaml:"cluster_id"`
-	NodeID     string `json:"node_id" yaml:"node_id"`
-	LeaderID   string `json:"leader_id" yaml:"leader_id"`
-	LeaderAddr string `json:"leader_addr" yaml:"leader_addr"`
-	Message    string `json:"message" yaml:"message"`
-}
-
-// LeaveResponse contains the result of leaving a cluster.
-type LeaveResponse struct {
-	Message string `json:"message" yaml:"message"`
-}

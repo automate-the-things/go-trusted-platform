@@ -32,18 +32,12 @@ func newClusterRESTHandlers(svc platformv1.ClusterServiceServer) *clusterRESTHan
 //
 // Routes mirror the gRPC method set:
 //
-//	GET  /cluster/status
-//	GET  /cluster/nodes
-//	POST /cluster/bootstrap
-//	POST /cluster/join
-//	POST /cluster/leave
+//	GET /cluster/status
+//	GET /cluster/nodes
 func (h *clusterRESTHandlers) registerClusterRoutes(router *mux.Router) {
 	r := router.PathPrefix("/cluster").Subrouter()
 	r.HandleFunc("/status", h.status).Methods(http.MethodGet)
 	r.HandleFunc("/nodes", h.nodes).Methods(http.MethodGet)
-	r.HandleFunc("/bootstrap", h.bootstrap).Methods(http.MethodPost)
-	r.HandleFunc("/join", h.join).Methods(http.MethodPost)
-	r.HandleFunc("/leave", h.leave).Methods(http.MethodPost)
 }
 
 // clusterErrorToHTTP maps gRPC codes/sentinels into HTTP statuses so
@@ -96,60 +90,6 @@ func (h *clusterRESTHandlers) nodes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp, err := h.service.ListNodes(r.Context(), &platformv1.ListClusterNodesRequest{})
-	if err != nil {
-		writeRESTJSON(w, clusterErrorToHTTP(err), restErrorBody(err))
-		return
-	}
-	writeRESTJSON(w, http.StatusOK, resp)
-}
-
-func (h *clusterRESTHandlers) bootstrap(w http.ResponseWriter, r *http.Request) {
-	if h.service == nil {
-		writeRESTJSON(w, http.StatusServiceUnavailable, restErrorBody(ErrClusterNotConfigured{}))
-		return
-	}
-	var in platformv1.BootstrapClusterRequest
-	if err := decodeRESTBody(r, &in); err != nil {
-		writeRESTJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
-	}
-	resp, err := h.service.Bootstrap(r.Context(), &in)
-	if err != nil {
-		writeRESTJSON(w, clusterErrorToHTTP(err), restErrorBody(err))
-		return
-	}
-	writeRESTJSON(w, http.StatusOK, resp)
-}
-
-func (h *clusterRESTHandlers) join(w http.ResponseWriter, r *http.Request) {
-	if h.service == nil {
-		writeRESTJSON(w, http.StatusServiceUnavailable, restErrorBody(ErrClusterNotConfigured{}))
-		return
-	}
-	var in platformv1.JoinClusterRequest
-	if err := decodeRESTBody(r, &in); err != nil {
-		writeRESTJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
-	}
-	resp, err := h.service.Join(r.Context(), &in)
-	if err != nil {
-		writeRESTJSON(w, clusterErrorToHTTP(err), restErrorBody(err))
-		return
-	}
-	writeRESTJSON(w, http.StatusOK, resp)
-}
-
-func (h *clusterRESTHandlers) leave(w http.ResponseWriter, r *http.Request) {
-	if h.service == nil {
-		writeRESTJSON(w, http.StatusServiceUnavailable, restErrorBody(ErrClusterNotConfigured{}))
-		return
-	}
-	var in platformv1.LeaveClusterRequest
-	if err := decodeRESTBody(r, &in); err != nil {
-		writeRESTJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
-	}
-	resp, err := h.service.Leave(r.Context(), &in)
 	if err != nil {
 		writeRESTJSON(w, clusterErrorToHTTP(err), restErrorBody(err))
 		return

@@ -68,21 +68,6 @@ type clusterTool struct {
 
 // clusterTools are the cluster tools bound to the gRPC ClusterService.
 var clusterTools = map[string]clusterTool{
-	"platform_cluster_bootstrap": {
-		method:      platformv1.ClusterService_Bootstrap_FullMethodName,
-		description: "Initialize a new cluster with this node as the initial leader",
-		binding:     clusterToolMethod(platformv1.ClusterServiceServer.Bootstrap, "cluster_name", "node_name"),
-	},
-	"platform_cluster_join": {
-		method:      platformv1.ClusterService_Join_FullMethodName,
-		description: "Join this node to an existing cluster by dialing one or more seed addresses (host:port)",
-		binding:     clusterToolMethod(platformv1.ClusterServiceServer.Join, "node_name", "seed_addresses"),
-	},
-	"platform_cluster_leave": {
-		method:      platformv1.ClusterService_Leave_FullMethodName,
-		description: "Gracefully remove this node from the cluster, transferring leadership if necessary; node_id, when set, must be this node",
-		binding:     clusterToolMethod(platformv1.ClusterServiceServer.Leave),
-	},
 	"platform_cluster_status": {
 		method:      platformv1.ClusterService_GetStatus_FullMethodName,
 		description: "Return the current cluster status (state, leader, term, quorum). Set include_nodes=true to also enumerate members.",
@@ -102,12 +87,11 @@ func clusterToolMethod[Req any, PReq interface {
 	proto.Message
 }, Resp proto.Message](
 	call func(platformv1.ClusterServiceServer, context.Context, PReq) (Resp, error),
-	required ...string,
 ) clusterToolBinding {
 	descriptor := PReq(new(Req)).ProtoReflect().Descriptor()
 	return clusterToolBinding{
 		schema: func() map[string]interface{} {
-			return appToolSchema(descriptor, required...)
+			return appToolSchema(descriptor)
 		},
 		call: func(server platformv1.ClusterServiceServer, ctx context.Context, args map[string]interface{}) (interface{}, error) {
 			request := PReq(new(Req))

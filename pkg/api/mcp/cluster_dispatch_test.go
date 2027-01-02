@@ -39,8 +39,7 @@ func (p clusterTestProvider) ClusterServiceServer() platformv1.ClusterServiceSer
 }
 
 // fakeMCPCluster answers GetStatus and records the request it was given; it
-// refuses Join as unreachable seeds do, and every other method answers
-// Unimplemented.
+// refuses ListNodes as a node without a cluster coordinator does.
 type fakeMCPCluster struct {
 	platformv1.UnimplementedClusterServiceServer
 	got *platformv1.GetClusterStatusRequest
@@ -53,8 +52,8 @@ func (f *fakeMCPCluster) GetStatus(_ context.Context, req *platformv1.GetCluster
 	}, nil
 }
 
-func (f *fakeMCPCluster) Join(context.Context, *platformv1.JoinClusterRequest) (*platformv1.JoinClusterResponse, error) {
-	return nil, status.Error(codes.Unavailable, "no seed addresses are reachable")
+func (f *fakeMCPCluster) ListNodes(context.Context, *platformv1.ListClusterNodesRequest) (*platformv1.ListClusterNodesResponse, error) {
+	return nil, status.Error(codes.Unavailable, "cluster service not configured")
 }
 
 func newClusterTestRegistry(server platformv1.ClusterServiceServer) *ToolRegistry {
@@ -82,8 +81,8 @@ func TestClusterTools_CoverEveryMethodWithItsGRPCScope(t *testing.T) {
 	assert.Len(t, clusterTools, len(platformv1.ClusterService_ServiceDesc.Methods))
 }
 
-// Every tool is advertised with a schema, and Bootstrap and Join require the
-// fields gRPC refuses to go without.
+// Every tool is advertised with a schema, and neither read requires a field,
+// as gRPC requires none.
 func TestClusterTools_AreRegisteredWithTheirSchema(t *testing.T) {
 	registered := make(map[string]map[string]interface{})
 	for _, def := range newClusterTestRegistry(nil).ListTools() {
@@ -94,8 +93,8 @@ func TestClusterTools_AreRegisteredWithTheirSchema(t *testing.T) {
 		_, ok := registered[name]
 		require.True(t, ok, "%s is not registered", name)
 	}
-	assert.ElementsMatch(t, []string{"cluster_name", "node_name"}, registered["platform_cluster_bootstrap"]["required"])
-	assert.ElementsMatch(t, []string{"node_name", "seed_addresses"}, registered["platform_cluster_join"]["required"])
+	assert.Empty(t, registered["platform_cluster_status"]["required"])
+	assert.Empty(t, registered["platform_cluster_list_nodes"]["required"])
 }
 
 // The tool decodes its arguments into the gRPC request and answers the gRPC
@@ -117,13 +116,12 @@ func TestClusterTools_CallTheServicer(t *testing.T) {
 
 // A servicer refusal reaches the caller with its gRPC status unchanged.
 func TestClusterTools_PassTheServicerStatusThrough(t *testing.T) {
-	registry := newClusterTestRegistry(&fakeMCPCluster{})
-
-	_, err := registry.ExecuteTool(context.Background(), "platform_cluster_join",
-		map[string]interface{}{"node_name": "node-2", "seed_addresses": []interface{}{"192.0.2.1:7000"}})
+	_, err := newClusterTestRegistry(&fakeMCPCluster{}).
+		ExecuteTool(context.Background(), "platform_cluster_list_nodes", map[string]interface{}{})
 	assert.Equal(t, codes.Unavailable, status.Code(err), "err = %v", err)
 
-	_, err = registry.ExecuteTool(context.Background(), "platform_cluster_leave", map[string]interface{}{})
+	_, err = newClusterTestRegistry(platformv1.UnimplementedClusterServiceServer{}).
+		ExecuteTool(context.Background(), "platform_cluster_list_nodes", map[string]interface{}{})
 	assert.Equal(t, codes.Unimplemented, status.Code(err), "err = %v", err)
 }
 

@@ -318,9 +318,6 @@ POST /api/v1/ceremony/claim-share/begin
 POST /api/v1/ceremony/claim-share/complete
 POST /api/v1/ceremony/init
 POST /api/v1/ceremony/sign-csr
-POST /api/v1/cluster/bootstrap
-POST /api/v1/cluster/join
-POST /api/v1/cluster/leave
 POST /api/v1/compute/containers
 POST /api/v1/compute/containers/{id}/attest
 POST /api/v1/compute/containers/{id}/exec

@@ -35,7 +35,7 @@ func TestRESTServer_ClusterRoutesMounted_NoBackend(t *testing.T) {
 	}
 }
 
-// clusterRESTCases are valid requests for the five cluster routes.
+// clusterRESTCases are valid requests for the two cluster routes.
 var clusterRESTCases = []struct {
 	method string
 	path   string
@@ -43,9 +43,6 @@ var clusterRESTCases = []struct {
 }{
 	{http.MethodGet, "/api/v1/cluster/status", nil},
 	{http.MethodGet, "/api/v1/cluster/nodes", nil},
-	{http.MethodPost, "/api/v1/cluster/bootstrap", map[string]string{"cluster_name": "alpha", "node_name": "node-1"}},
-	{http.MethodPost, "/api/v1/cluster/join", map[string]interface{}{"node_name": "node-1", "seed_addresses": []string{"198.18.0.2:7001"}}},
-	{http.MethodPost, "/api/v1/cluster/leave", map[string]string{}},
 }
 
 // newClusterRESTServer mounts the cluster routes over the gRPC service the
@@ -86,10 +83,6 @@ func TestRESTServer_ClusterRoutes_ServicerResults(t *testing.T) {
 			}
 		})
 	}
-	if fake.bootstrapCalled != 1 || fake.joinCalled != 1 || fake.leaveCalled != 1 {
-		t.Errorf("calls bootstrap=%d join=%d leave=%d, want 1 each",
-			fake.bootstrapCalled, fake.joinCalled, fake.leaveCalled)
-	}
 
 	code, body := doJSONAs(t, s, s6OperatorToken, http.MethodGet, "/api/v1/cluster/nodes", nil)
 	if code != http.StatusOK {
@@ -108,8 +101,8 @@ func TestRESTServer_ClusterRoutes_ServicerResults(t *testing.T) {
 	}
 }
 
-// TestRESTServer_ClusterRoutes_Errors verifies request and servicer
-// errors reach REST with their mapped HTTP status.
+// TestRESTServer_ClusterRoutes_Errors verifies a servicer error
+// reaches REST with its mapped HTTP status.
 func TestRESTServer_ClusterRoutes_Errors(t *testing.T) {
 	fake := &fakeClusterServicer{nodeID: 1, statusErr: errors.New("raft down")}
 	s := newClusterRESTServer(t, fake)
@@ -121,10 +114,7 @@ func TestRESTServer_ClusterRoutes_Errors(t *testing.T) {
 		body   interface{}
 		want   int
 	}{
-		{"bootstrap without names", http.MethodPost, "/api/v1/cluster/bootstrap", map[string]string{}, http.StatusBadRequest},
-		{"leave of another node", http.MethodPost, "/api/v1/cluster/leave", map[string]string{"node_id": "2"}, http.StatusBadRequest},
 		{"status failure", http.MethodGet, "/api/v1/cluster/status", nil, http.StatusInternalServerError},
-		{"malformed body", http.MethodPost, "/api/v1/cluster/join", "not an object", http.StatusBadRequest},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -133,9 +123,6 @@ func TestRESTServer_ClusterRoutes_Errors(t *testing.T) {
 				t.Errorf("want %d, got %d (body=%s)", tt.want, code, body)
 			}
 		})
-	}
-	if fake.leaveCalled != 0 {
-		t.Errorf("Leave called %d times for another node, want 0", fake.leaveCalled)
 	}
 }
 

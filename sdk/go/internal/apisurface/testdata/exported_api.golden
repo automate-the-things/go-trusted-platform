@@ -393,7 +393,7 @@ sdk/go/conformance/provider.UnhealthyError type struct
 sdk/go/conformance/provider.UnhealthyError.Components field []string
 sdk/go/conformance/provider.UnhealthyError.Error method (*UnhealthyError) func() string
 sdk/go/conformance/provider.UnhealthyError.Status field string
-sdk/go/conformance/provider.WireVersion const uint32 = 1
+sdk/go/conformance/provider.WireVersion const uint32 = 2
 sdk/go/plugin/unit.AddressError type struct
 sdk/go/plugin/unit.AddressError.Addr field string
 sdk/go/plugin/unit.AddressError.Error method (*AddressError) func() string
@@ -1469,37 +1469,18 @@ sdk/go/services/ceremony.StatusResponse.OfficersRequired field int32
 sdk/go/services/ceremony.StatusResponse.State field CeremonyState
 sdk/go/services/ceremony.StatusResponse.Threshold field string
 sdk/go/services/ceremony.TimestampOrNil func(time.Time) *timestamppb.Timestamp
-sdk/go/services/cluster.BootstrapResponse type struct
-sdk/go/services/cluster.BootstrapResponse.ClusterID field string
-sdk/go/services/cluster.BootstrapResponse.Message field string
-sdk/go/services/cluster.BootstrapResponse.NodeID field string
 sdk/go/services/cluster.Client type struct
-sdk/go/services/cluster.Client.BootstrapDomain method (*Client) func(context.Context, string, string, string, uint32, string, uint32) (*BootstrapResponse, error)
 sdk/go/services/cluster.Client.GetStatusDomain method (*Client) func(context.Context, bool) (*StatusResponse, error)
-sdk/go/services/cluster.Client.JoinDomain method (*Client) func(context.Context, string, string, uint32, string, uint32, []string) (*JoinResponse, error)
-sdk/go/services/cluster.Client.LeaveDomain method (*Client) func(context.Context, string, bool, uint32) (*LeaveResponse, error)
 sdk/go/services/cluster.Client.ListNodesDomain method (*Client) func(context.Context) (*ListNodesResponse, error)
 sdk/go/services/cluster.ClusterState type string
 sdk/go/services/cluster.ClusterStateFromProto func(platformv1.ClusterState) ClusterState
 sdk/go/services/cluster.ClusterStateHealthy const ClusterState = "healthy"
 sdk/go/services/cluster.ClusterStateUnhealthy const ClusterState = "unhealthy"
 sdk/go/services/cluster.ClusterStateUnknown const ClusterState = "unknown"
-sdk/go/services/cluster.ErrBootstrapFailed type struct
-sdk/go/services/cluster.ErrBootstrapFailed.Cause field error
-sdk/go/services/cluster.ErrBootstrapFailed.Error method (*ErrBootstrapFailed) func() string
-sdk/go/services/cluster.ErrBootstrapFailed.Unwrap method (*ErrBootstrapFailed) func() error
 sdk/go/services/cluster.ErrGetStatusFailed type struct
 sdk/go/services/cluster.ErrGetStatusFailed.Cause field error
 sdk/go/services/cluster.ErrGetStatusFailed.Error method (*ErrGetStatusFailed) func() string
 sdk/go/services/cluster.ErrGetStatusFailed.Unwrap method (*ErrGetStatusFailed) func() error
-sdk/go/services/cluster.ErrJoinFailed type struct
-sdk/go/services/cluster.ErrJoinFailed.Cause field error
-sdk/go/services/cluster.ErrJoinFailed.Error method (*ErrJoinFailed) func() string
-sdk/go/services/cluster.ErrJoinFailed.Unwrap method (*ErrJoinFailed) func() error
-sdk/go/services/cluster.ErrLeaveFailed type struct
-sdk/go/services/cluster.ErrLeaveFailed.Cause field error
-sdk/go/services/cluster.ErrLeaveFailed.Error method (*ErrLeaveFailed) func() string
-sdk/go/services/cluster.ErrLeaveFailed.Unwrap method (*ErrLeaveFailed) func() error
 sdk/go/services/cluster.ErrListNodesFailed type struct
 sdk/go/services/cluster.ErrListNodesFailed.Cause field error
 sdk/go/services/cluster.ErrListNodesFailed.Error method (*ErrListNodesFailed) func() string
@@ -1507,14 +1488,6 @@ sdk/go/services/cluster.ErrListNodesFailed.Unwrap method (*ErrListNodesFailed) f
 sdk/go/services/cluster.FormatAddress func(string, uint32) string
 sdk/go/services/cluster.IsLeader func(NodeRole) bool
 sdk/go/services/cluster.IsVoter func(NodeRole) bool
-sdk/go/services/cluster.JoinResponse type struct
-sdk/go/services/cluster.JoinResponse.ClusterID field string
-sdk/go/services/cluster.JoinResponse.LeaderAddr field string
-sdk/go/services/cluster.JoinResponse.LeaderID field string
-sdk/go/services/cluster.JoinResponse.Message field string
-sdk/go/services/cluster.JoinResponse.NodeID field string
-sdk/go/services/cluster.LeaveResponse type struct
-sdk/go/services/cluster.LeaveResponse.Message field string
 sdk/go/services/cluster.ListNodesResponse type struct
 sdk/go/services/cluster.ListNodesResponse.Nodes field []*NodeInfo
 sdk/go/services/cluster.ListNodesResponse.Total field uint32
@@ -7570,10 +7543,7 @@ sdk/go/wire/quicwire.ClientConfig.TLSConfig field *tls.Config
 sdk/go/wire/quicwire.ClientConfig.Timeout field time.Duration
 sdk/go/wire/quicwire.ClientConfig.Validate method (*ClientConfig) func() error
 sdk/go/wire/quicwire.ClientOption type func(*clientOptions)
-sdk/go/wire/quicwire.ClusterSubBootstrap const byte = 0x01
 sdk/go/wire/quicwire.ClusterSubGetStatus const byte = 0x04
-sdk/go/wire/quicwire.ClusterSubJoin const byte = 0x02
-sdk/go/wire/quicwire.ClusterSubLeave const byte = 0x03
 sdk/go/wire/quicwire.ClusterSubListNodes const byte = 0x05
 sdk/go/wire/quicwire.DecodePayload func([]byte, interface{}) error
 sdk/go/wire/quicwire.DecodePayloadWithCodec func([]byte, interface{}, codec.Type) error

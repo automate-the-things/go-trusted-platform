@@ -26,9 +26,6 @@ import (
 // gRPC ClusterService servicer, so QUIC answers exactly as gRPC does — down
 // to Unavailable when no cluster servicer is wired (the !cluster build).
 var clusterQUICHandlers = map[byte]appQUICHandler{
-	quicwire.ClusterSubBootstrap: appQUICCall("ClusterBootstrap", quicClusterServer, platformv1.ClusterServiceServer.Bootstrap),
-	quicwire.ClusterSubJoin:      appQUICCall("ClusterJoin", quicClusterServer, platformv1.ClusterServiceServer.Join),
-	quicwire.ClusterSubLeave:     appQUICCall("ClusterLeave", quicClusterServer, platformv1.ClusterServiceServer.Leave),
 	quicwire.ClusterSubGetStatus: appQUICCall("ClusterGetStatus", quicClusterServer, platformv1.ClusterServiceServer.GetStatus),
 	quicwire.ClusterSubListNodes: appQUICCall("ClusterListNodes", quicClusterServer, platformv1.ClusterServiceServer.ListNodes),
 }

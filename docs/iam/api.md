@@ -655,9 +655,6 @@ gets `PermissionDenied` (`-32003`) and the tool never runs:
 | `switch_set_vlan` | `switch:write` | `SetPortVLAN` |
 | `platform_cluster_status` | `cluster:read` | `GetStatus` |
 | `platform_cluster_list_nodes` | `cluster:read` | `ListNodes` |
-| `platform_cluster_bootstrap` | `cluster:write` | `Bootstrap` |
-| `platform_cluster_join` | `cluster:write` | `Join` |
-| `platform_cluster_leave` | `cluster:write` | `Leave` |
 | `platform_registry_status` | `registry:read` | `Status` |
 | `platform_registry_list` | `registry:read` | `List` |
 | `platform_registry_inspect` | `registry:read` | `Inspect` |

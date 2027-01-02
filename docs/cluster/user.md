@@ -22,12 +22,8 @@ reads the cluster; it does not change it.**
 - Node health is not reported: every node state is "unknown" and the healthy
   count is 0. The cluster state is "unknown" with a leader, "degraded" without
   one and "uninitialized" with no members.
-- Bootstrap answers "already initialized" (REST **409**) when a leader is
-  known and "not initialized" (REST **409**) otherwise.
-- Leave answers `Unavailable` (REST **503**): a follower cannot remove itself
-  through its own replica.
-- Join answers `Unavailable` (REST **503**): the pinned go-quicbaas has no call
-  that adds a node.
+- No call founds, joins or leaves a cluster. A node founds or joins by its
+  configuration at start.
 - A daemon without an embedded QuicBaaS service answers every cluster call with
   `Unavailable` and "cluster service not configured" (REST **503**).
 
@@ -175,8 +171,7 @@ Quorum is a majority, `(total / 2) + 1`:
 
 ### Permissions
 
-Status and the node list need `cluster:read`. Bootstrap, join and leave need
-`cluster:write`. The scopes are the same on REST, gRPC, QUIC and MCP
+Status and the node list need `cluster:read`. The scope is the same on REST, gRPC, QUIC and MCP
 ([api.md](api.md) §7).
 
 ---
@@ -193,13 +188,9 @@ The daemon has no cluster servicer: it was built or started without an
 embedded QuicBaaS service, so `appbackends.WireSDKBackends` set none. Serve and
 embedded hosts with the embedded service answer status and nodes.
 
-**Join or leave returns 503 / `Unavailable`.**
-Expected. The platform cannot add or remove a member. Membership is the
-`join-addresses` list in the configuration.
-
-**Bootstrap returns 409.**
-Expected: "already initialized" when the cluster has a leader, "not
-initialized" otherwise. Form the cluster in the `quicbaas:` configuration.
+**A call to bootstrap, join or leave does not exist.**
+Expected. The API only reads. Membership is the `join-addresses` list in the
+`quicbaas:` configuration, read at start.
 
 **Every node reads State "unknown" and the healthy count is 0.**
 Expected. The API reports membership, not liveness.

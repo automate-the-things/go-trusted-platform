@@ -33,8 +33,8 @@ import (
 //
 // serve sets the ClusterServicer through appbackends.WireSDKBackends over the
 // embedded go-quicbaas service, so status and node reads answer from the Raft
-// cluster that service runs. Join and Leave still answer Unavailable until
-// runtime membership is wired. See #334.
+// cluster that service runs. The service only reads: a node founds or joins a
+// cluster by its configuration at start.
 
 // ErrClusterNotConfigured indicates that no cluster service is wired into a
 // daemon surface. Callers should treat this the same way the gRPC
@@ -99,19 +99,6 @@ type ClusterNodesInfo struct {
 // through appbackends.WireSDKBackends. While none is set, every transport
 // answers Unavailable.
 type ClusterServicer interface {
-	// Bootstrap initializes a new cluster with this node as the first
-	// member. Should only be called once on the first node in a new
-	// cluster.
-	Bootstrap(ctx context.Context) error
-
-	// Join adds this node to an existing cluster by dialing one or more
-	// seed addresses.
-	Join(ctx context.Context, addresses []string) error
-
-	// Leave gracefully removes this node from the cluster, transferring
-	// leadership if necessary.
-	Leave(ctx context.Context) error
-
 	// Status returns the current cluster status (state, leader, term,
 	// quorum).
 	Status(ctx context.Context) (*ClusterStatusInfo, error)

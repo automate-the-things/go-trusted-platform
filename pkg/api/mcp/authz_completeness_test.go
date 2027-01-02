@@ -399,9 +399,6 @@ func TestSwitchClusterRegistryToolsAreClassified(t *testing.T) {
 
 		"platform_cluster_status":     "cluster:read",
 		"platform_cluster_list_nodes": "cluster:read",
-		"platform_cluster_bootstrap":  "cluster:write",
-		"platform_cluster_join":       "cluster:write",
-		"platform_cluster_leave":      "cluster:write",
 
 		"platform_registry_status":  "registry:read",
 		"platform_registry_list":    "registry:read",

@@ -93,9 +93,6 @@ var s6RouteScopes = []struct {
 	{http.MethodGet, "/api/v1/proxy/zone-matrix", "/api/v1/proxy/zone-matrix", "proxy:read"},
 	{http.MethodGet, "/api/v1/cluster/status", "/api/v1/cluster/status", "cluster:read"},
 	{http.MethodGet, "/api/v1/cluster/nodes", "/api/v1/cluster/nodes", "cluster:read"},
-	{http.MethodPost, "/api/v1/cluster/bootstrap", "/api/v1/cluster/bootstrap", "cluster:write"},
-	{http.MethodPost, "/api/v1/cluster/join", "/api/v1/cluster/join", "cluster:write"},
-	{http.MethodPost, "/api/v1/cluster/leave", "/api/v1/cluster/leave", "cluster:write"},
 }
 
 // s6Scopes is every scope the PIV, LUKS and FIDO2 routes use.

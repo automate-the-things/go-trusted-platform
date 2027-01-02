@@ -2065,12 +2065,6 @@ var grpcMethodToRESTMap = map[string]struct {
 	// (provisioning_gateway.go).
 
 	// Cluster Service — proto: pkg/api/grpc/proto/cluster.proto
-	// REST routes are best-effort; gRPC/Unix remain the canonical
-	// transports for cluster lifecycle (Bootstrap/Join/Leave produce
-	// streaming-style state transitions that don't fit plain REST).
-	"/platform.v1.ClusterService/Bootstrap": {"/api/v1/cluster/bootstrap", http.MethodPost},
-	"/platform.v1.ClusterService/Join":      {"/api/v1/cluster/join", http.MethodPost},
-	"/platform.v1.ClusterService/Leave":     {"/api/v1/cluster/leave", http.MethodPost},
 	"/platform.v1.ClusterService/GetStatus": {"/api/v1/cluster/status", http.MethodGet},
 	"/platform.v1.ClusterService/ListNodes": {"/api/v1/cluster/nodes", http.MethodGet},
 

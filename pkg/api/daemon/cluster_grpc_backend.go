@@ -16,7 +16,6 @@ package daemon
 import (
 	"cmp"
 	"context"
-	"errors"
 	"math"
 	"net"
 	"slices"
@@ -107,84 +106,6 @@ func (b *clusterGRPCBackend) servicer() (ClusterServicer, error) {
 	return ref.svc, nil
 }
 
-// Bootstrap initializes a new cluster with this node as its first member.
-// The node's addresses come from the daemon's cluster configuration; the
-// request's cluster and node names are echoed in the response.
-func (b *clusterGRPCBackend) Bootstrap(
-	ctx context.Context,
-	req *grpcapi.ClusterBootstrapRequest,
-) (*grpcapi.ClusterBootstrapResponse, error) {
-	svc, err := b.servicer()
-	if err != nil {
-		return nil, err
-	}
-	if err := svc.Bootstrap(ctx); err != nil {
-		return nil, err
-	}
-	st, err := svc.Status(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return &grpcapi.ClusterBootstrapResponse{
-		Cluster: clusterInfoToGRPC(req.ClusterName, st, nil),
-		Node:    localClusterNode(svc, req.NodeName),
-	}, nil
-}
-
-// Join adds this node to the cluster reachable through the seed addresses.
-func (b *clusterGRPCBackend) Join(
-	ctx context.Context,
-	req *grpcapi.ClusterJoinRequest,
-) (*grpcapi.ClusterJoinResponse, error) {
-	svc, err := b.servicer()
-	if err != nil {
-		return nil, err
-	}
-	if err := svc.Join(ctx, req.SeedAddresses); err != nil {
-		return nil, err
-	}
-	st, err := svc.Status(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return &grpcapi.ClusterJoinResponse{
-		Cluster: clusterInfoToGRPC("", st, nil),
-		Node:    localClusterNode(svc, req.NodeName),
-	}, nil
-}
-
-// Leave removes this node from the cluster. An empty NodeID means this
-// node; any other node must be asked directly. A non-zero TimeoutSeconds
-// bounds the leave, and running out of it reports ErrLeaveTimeout.
-func (b *clusterGRPCBackend) Leave(
-	ctx context.Context,
-	req *grpcapi.ClusterLeaveRequest,
-) (*grpcapi.ClusterLeaveResponse, error) {
-	svc, err := b.servicer()
-	if err != nil {
-		return nil, err
-	}
-	local := formatClusterNodeID(svc.NodeID())
-	if req.NodeID != "" && req.NodeID != local {
-		return nil, grpcapi.ErrLeaveNodeNotLocal{NodeID: req.NodeID, LocalNodeID: local}
-	}
-	if req.TimeoutSeconds > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, time.Duration(req.TimeoutSeconds)*time.Second)
-		defer cancel()
-	}
-	if err := svc.Leave(ctx); err != nil {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return nil, grpcapi.ErrLeaveTimeout{}
-		}
-		return nil, err
-	}
-	return &grpcapi.ClusterLeaveResponse{
-		Success: true,
-		Message: "node " + local + " left the cluster",
-	}, nil
-}
-
 // GetStatus reports the cluster state and this node; with IncludeNodes it
 // also lists every member. Membership is read for every request, so both
 // forms report the same local node: this node's member record, or, when it
@@ -210,7 +131,7 @@ func (b *clusterGRPCBackend) GetStatus(
 		Timestamp: b.now().Unix(),
 	}
 	if !req.IncludeNodes {
-		resp.Cluster = clusterInfoToGRPC("", st, nil)
+		resp.Cluster = clusterInfoToGRPC(st, nil)
 		return resp, nil
 	}
 
@@ -222,7 +143,7 @@ func (b *clusterGRPCBackend) GetStatus(
 			resp.Nodes = append(resp.Nodes, clusterNodeToGRPC(n))
 		}
 	}
-	resp.Cluster = clusterInfoToGRPC("", st, leader)
+	resp.Cluster = clusterInfoToGRPC(st, leader)
 	return resp, nil
 }
 
@@ -352,12 +273,11 @@ var clusterNodeConditions = map[string]clusterNodeCondition{
 
 // clusterInfoToGRPC builds the cluster summary from the servicer status.
 // leader, when known, supplies the leader's address.
-func clusterInfoToGRPC(name string, st *ClusterStatusInfo, leader *ClusterNodeInfo) *grpcapi.ClusterInfoData {
+func clusterInfoToGRPC(st *ClusterStatusInfo, leader *ClusterNodeInfo) *grpcapi.ClusterInfoData {
 	if st == nil {
 		st = &ClusterStatusInfo{}
 	}
 	info := &grpcapi.ClusterInfoData{
-		Name:         name,
 		State:        clusterStates[st.State],
 		TotalNodes:   clusterCount(st.NodeCount),
 		HealthyNodes: clusterCount(st.HealthyCount),
@@ -395,22 +315,6 @@ func clusterNodeToGRPC(n ClusterNodeInfo) *grpcapi.ClusterNodeInfo {
 		JoinedAt:      unixOrZero(n.JoinTime),
 		LastHeartbeat: unixOrZero(n.LastSeen),
 		Metadata:      n.Metadata,
-	}
-}
-
-// localClusterNode describes the serving node only after a successful
-// membership change (the Bootstrap and Join responses), which is why its
-// state is ACTIVE. GetStatus reads the node from membership instead.
-func localClusterNode(svc ClusterServicer, name string) *grpcapi.ClusterNodeInfo {
-	role := grpcapi.NodeRoleFollower
-	if svc.IsLeader() {
-		role = grpcapi.NodeRoleLeader
-	}
-	return &grpcapi.ClusterNodeInfo{
-		ID:    formatClusterNodeID(svc.NodeID()),
-		Name:  name,
-		Role:  role,
-		State: grpcapi.NodeStateActive,
 	}
 }
 

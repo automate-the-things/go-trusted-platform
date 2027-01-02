@@ -21,8 +21,6 @@ import (
 	"time"
 
 	quicbaasservice "github.com/jeremyhahn/go-quicbaas/sdk/go/service"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
@@ -36,13 +34,11 @@ type fakeClusterSurface struct {
 	leader    *quicbaasservice.GetLeaderResponse
 	leaderErr error
 
-	statusCalls int
 	leaderCalls int
 	leaderReq   *quicbaasservice.GetLeaderRequest
 }
 
 func (f *fakeClusterSurface) ClusterStatus(_ context.Context, _ *quicbaasservice.ClusterStatusRequest) (*quicbaasservice.ClusterStatusResponse, error) {
-	f.statusCalls++
 	if f.statusErr != nil {
 		return nil, f.statusErr
 	}
@@ -76,24 +72,6 @@ func threeNodeStatus() *quicbaasservice.ClusterStatusResponse {
 			{NodeID: 2, Address: "192.0.2.2:7000", HealthStatus: quicbaasservice.HealthStatusUnhealthy},
 		},
 		Shards:    []*quicbaasservice.ShardInfo{{ShardID: 1, LeaderID: 1, Replicas: []uint64{1, 2, 3}}},
-		Timestamp: clusterTestTimestamp,
-	}
-}
-
-// twoShardStatus is a three-node cluster running two shards: shard 3 is
-// replicated on nodes 2 and 3 and led by node 3, shard 1 is replicated on
-// every node and led by node 1. The shards are listed out of order.
-func twoShardStatus() *quicbaasservice.ClusterStatusResponse {
-	return &quicbaasservice.ClusterStatusResponse{
-		Nodes: []*quicbaasservice.NodeInfo{
-			{NodeID: 1, Address: "192.0.2.1:7000"},
-			{NodeID: 2, Address: "192.0.2.2:7000"},
-			{NodeID: 3, Address: "192.0.2.3:7000"},
-		},
-		Shards: []*quicbaasservice.ShardInfo{
-			{ShardID: 3, LeaderID: 3, Replicas: []uint64{2, 3}},
-			{ShardID: 1, LeaderID: 1, Replicas: []uint64{1, 2, 3}},
-		},
 		Timestamp: clusterTestTimestamp,
 	}
 }
@@ -268,72 +246,14 @@ func TestClusterBackend_StandaloneIsNotLeader(t *testing.T) {
 	})
 }
 
-func TestClusterBackend_Bootstrap(t *testing.T) {
-	ctx := context.Background()
-
-	err := NewClusterBackend(&fakeClusterSurface{status: threeNodeStatus()}, 1, "").Bootstrap(ctx)
-	var already grpcapi.ErrClusterAlreadyInitialized
-	if !errors.As(err, &already) {
-		t.Errorf("Bootstrap with a leader = %v, want ErrClusterAlreadyInitialized", err)
-	}
-
-	err = NewClusterBackend(&fakeClusterSurface{}, 1, "").Bootstrap(ctx)
-	var notInit grpcapi.ErrClusterNotInitialized
-	if !errors.As(err, &notInit) {
-		t.Errorf("Bootstrap without a leader = %v, want ErrClusterNotInitialized", err)
-	}
-}
-
-func TestClusterBackend_JoinNotWired(t *testing.T) {
-	ctx := context.Background()
-	fake := &fakeClusterSurface{status: twoShardStatus()}
-	b := NewClusterBackend(fake, 1, "")
-
-	var unavailable grpcapi.ErrClusterServiceUnavailable
-	if err := b.Join(ctx, []string{"192.0.2.9:7000"}); !errors.As(err, &unavailable) {
-		t.Errorf("Join = %v, want ErrClusterServiceUnavailable", err)
-	}
-	if fake.statusCalls != 0 || fake.leaderCalls != 0 {
-		t.Errorf("Join made SDK calls: status %d, leader %d", fake.statusCalls, fake.leaderCalls)
-	}
-}
-
-func TestClusterBackend_LeaveIsUnavailable(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		id   uint64
-	}{
-		{"leader of shard 1", 1},
-		{"follower", 2},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			fake := &fakeClusterSurface{status: twoShardStatus()}
-			b := NewClusterBackend(fake, tc.id, "")
-
-			err := b.Leave(context.Background())
-			var unavailable grpcapi.ErrClusterServiceUnavailable
-			if !errors.As(err, &unavailable) {
-				t.Fatalf("Leave = %v, want ErrClusterServiceUnavailable", err)
-			}
-			if got := status.Code(grpcapi.ClusterErrorStatus(err)); got != codes.Unavailable {
-				t.Errorf("Leave status code = %v, want %v", got, codes.Unavailable)
-			}
-			if fake.statusCalls != 0 || fake.leaderCalls != 0 {
-				t.Errorf("Leave made SDK calls: status %d, leader %d", fake.statusCalls, fake.leaderCalls)
-			}
-		})
-	}
-}
-
 func TestClusterBackend_SDKErrors(t *testing.T) {
 	ctx := context.Background()
 	sdkErr := errors.New("raft: shard 1 unavailable")
 	b := NewClusterBackend(&fakeClusterSurface{statusErr: sdkErr}, 1, "")
 
 	calls := map[string]func() error{
-		"status":    func() error { _, err := b.Status(ctx); return err },
-		"nodes":     func() error { _, err := b.Nodes(ctx); return err },
-		"bootstrap": func() error { return b.Bootstrap(ctx) },
+		"status": func() error { _, err := b.Status(ctx); return err },
+		"nodes":  func() error { _, err := b.Nodes(ctx); return err },
 	}
 	for op, call := range calls {
 		t.Run(op, func(t *testing.T) {

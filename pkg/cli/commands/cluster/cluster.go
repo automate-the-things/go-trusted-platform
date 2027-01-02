@@ -11,8 +11,8 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// Package cluster provides CLI commands for cluster management operations
-// including bootstrap, join, leave, status, and node listing.
+// Package cluster provides the CLI commands that read the cluster: its status
+// and its nodes.
 package cluster
 
 import (
@@ -21,45 +21,17 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 )
 
-// NewCommand creates the cluster root command for cluster management operations
+// NewCommand creates the cluster root command
 func NewCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "cluster",
-		Short: "Cluster management operations",
-		Long: `Manage cluster membership, status, and node operations.
+		Short: "Show the cluster's status and nodes",
+		Long: `Show the status and the nodes of the cluster this node belongs to.
 
-The cluster subsystem provides Raft-based consensus for high availability:
-  - Bootstrap a new cluster as the initial leader
-  - Join existing clusters as a follower node
-  - Graceful or forced leave from the cluster
-  - Monitor cluster health and status
-  - View cluster node membership
-
-The cluster uses Raft consensus to ensure:
-  - Strong consistency for state machine replication
-  - Automatic leader election on failure
-  - Durable log-based replication
-  - Membership changes without downtime
+Both commands only read. A node founds or joins a cluster by its
+configuration at start.
 
 Examples:
-  # Bootstrap a new single-node cluster
-  platformctl cluster bootstrap --node-id node1 --listen-addr 198.51.100.1:7946
-
-  # Bootstrap with custom data directory
-  platformctl cluster bootstrap --node-id node1 --listen-addr 198.51.100.1:7946 --data-dir /var/lib/platform/raft
-
-  # Join an existing cluster
-  platformctl cluster join --node-id node2 --listen-addr 198.51.100.2:7946 --join 198.51.100.1:7946
-
-  # Join with multiple seed nodes
-  platformctl cluster join --node-id node3 --listen-addr 198.51.100.3:7946 --join 198.51.100.1:7946,198.51.100.2:7946
-
-  # Leave the cluster gracefully
-  platformctl cluster leave
-
-  # Force leave (for unresponsive nodes)
-  platformctl cluster leave --force
-
   # Show cluster status
   platformctl cluster status
 
@@ -74,9 +46,6 @@ Examples:
 	}
 
 	// Add subcommands
-	cmd.AddCommand(NewBootstrapCommand(getFlags))
-	cmd.AddCommand(NewJoinCommand(getFlags))
-	cmd.AddCommand(NewLeaveCommand(getFlags))
 	cmd.AddCommand(NewStatusCommand(getFlags))
 	cmd.AddCommand(NewNodesCommand(getFlags))
 

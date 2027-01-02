@@ -18,15 +18,15 @@ The rest of this file documents the command tree as written in the code.
 ## 2. The command tree as written
 
 ```
-cluster              Cluster management operations
-  bootstrap          Bootstrap a new cluster
-  join               Join an existing cluster
-  leave              Leave the cluster
+cluster              Show the cluster's status and nodes
   status             Show cluster status
   nodes              List cluster nodes
 ```
 
-`cluster.NewCommand(getFlags)` builds the group and adds all five verbs. No verb
+Both commands only read. A node founds or joins a cluster by its configuration
+at start ([user.md](user.md#configuring-a-cluster)).
+
+`cluster.NewCommand(getFlags)` builds the group and adds both verbs. Neither verb
 takes a positional argument.
 
 Every verb goes through `cli.NewBaseCommand(flags)` and then
@@ -34,7 +34,7 @@ Every verb goes through `cli.NewBaseCommand(flags)` and then
 client is nil. Each then wraps the gRPC client in
 `clustersvc.NewClientFromGRPC` (`sdk/go/services/cluster`).
 
-**All five are client verbs**: they call the daemon's cluster service over the
+**Both are client verbs**: they call the daemon's cluster service over the
 selected transport. The answers are in [api.md](api.md) §3.
 
 ### Global flags
@@ -56,92 +56,6 @@ built-in default**:
 An unrecognised `--output` yields `cli.ErrInvalidOutputFormat`.
 
 ## 3. Verbs and flags
-
-### `cluster bootstrap`
-
-Bootstrap a new cluster with this node as the initial leader.
-
-| Flag | Type | Default | Required | Meaning |
-|---|---|---|---|---|
-| `--node-id` | **string** | `""` | **yes** (`MarkFlagRequired`) | Unique identifier for this node |
-| `--listen-addr` | string | `""` | **yes** (`MarkFlagRequired`) | Address to listen on, `host:port` |
-| `--advertise-addr` | string | `""` | no | Address to advertise; defaults to `--listen-addr` |
-| `--data-dir` | string | `""` | no | Directory for Raft data |
-
-Client-side validation before any RPC: `--node-id` non-empty
-(`ErrMissingNodeID`), `--listen-addr` non-empty (`ErrMissingListenAddr`) and
-parseable as `host:port` with both parts non-empty (`ErrInvalidListenAddr`);
-`--advertise-addr` validated the same way when supplied.
-
-Both addresses are split into host and port and passed as separate fields.
-`BootstrapDomain(ctx, clusterName, nodeName, bindHost, bindPort, advHost, advPort)`
-receives **`--node-id` for both `clusterName` and `nodeName`** — there is no way
-to name the cluster separately from this verb.
-
-**`--data-dir` is never sent.** It is echoed back in the printed
-`BootstrapResult` and nothing else; the RPC has no field for it.
-
-```bash
-platformctl cluster bootstrap \
-    --node-id node-a \
-    --listen-addr node-a.example.com:7000
-
-# Behind NAT or in a container
-platformctl cluster bootstrap \
-    --node-id node-a \
-    --listen-addr 0.0.0.0:7000 \
-    --advertise-addr node-a.example.com:7000
-```
-
-### `cluster join`
-
-Join this node to an existing cluster as a follower.
-
-| Flag | Type | Default | Required | Meaning |
-|---|---|---|---|---|
-| `--node-id` | **string** | `""` | **yes** | Unique identifier for this node |
-| `--listen-addr` | string | `""` | **yes** | Address to listen on, `host:port` |
-| `--advertise-addr` | string | `""` | no | Defaults to `--listen-addr` |
-| `--join` | **string** | `""` | **yes** | **Comma-separated** list of existing member addresses |
-
-`--join` is a single string split on commas by `parseAddressList`, which trims
-whitespace and drops empty entries. Every resulting address must be `host:port`
-(`ErrInvalidJoinAddr`), and an empty result is `ErrMissingJoinAddrs`.
-
-**`--join` is not repeatable.** Passing it twice sets the value twice; only the
-last wins. Use one flag with commas.
-
-```bash
-platformctl cluster join \
-    --node-id node-b \
-    --listen-addr node-b.example.com:7000 \
-    --join node-a.example.com:7000
-
-# Multiple seeds, one flag
-platformctl cluster join \
-    --node-id node-c \
-    --listen-addr node-c.example.com:7000 \
-    --join node-a.example.com:7000,node-b.example.com:7000
-```
-
-### `cluster leave`
-
-Remove the node that answers from the cluster.
-
-| Flag | Type | Default | Required | Meaning |
-|---|---|---|---|---|
-| `--force` | bool | `false` | no | Force leave without graceful shutdown |
-| `--node-id` | string | `""` | no | ID of the node that answers, a decimal number; empty means the same node. The daemon refuses the ID of any other node |
-| `--timeout` | uint32 | **`30`** | no | Seconds to allow for a graceful leave |
-
-`--timeout` is a plain integer of **seconds**, not a duration string. `--timeout
-30s` is a parse error.
-
-```bash
-platformctl cluster leave
-platformctl cluster leave --force
-platformctl cluster leave --node-id 2 --timeout 60
-```
 
 ### `cluster status`
 
@@ -225,12 +139,8 @@ the timestamps. `platformd` always sends them, but as the zero time: see
 names. No field is ever left out: a value the daemon does not send is printed as
 an empty string, `0` or `false`.
 
-The daemon sends no cluster ID, so `cluster_id` is always `""` in the documents
-that have it. Node IDs are decimal numbers written as strings.
-
-`bootstrap`, `join` and `leave` print their document only when the call
-succeeds. The `platformd` of today refuses all three ([api.md](api.md) §3), so
-against it they end in an error.
+The daemon sends no cluster ID, so `cluster_id` is always `""`. Node IDs are
+decimal numbers written as strings.
 
 ### `cluster status`
 
@@ -303,76 +213,11 @@ against it they end in an error.
 }
 ```
 
-### `cluster bootstrap`
-
-| Field | Type | Meaning | Left out |
-|---|---|---|---|
-| `node_id` | string | ID of the node that answers, from its own configuration; the value of `--node-id` when the daemon sends none | never |
-| `listen_addr` | string | The value of `--advertise-addr`, or of `--listen-addr` when that flag is not set | never |
-| `data_dir` | string | The value of `--data-dir`; `""` when it is not set | never |
-| `success` | boolean | Always `true`: a failure prints an error instead | never |
-| `message` | string | Message for the operator | never |
-
-```json
-{
-  "cluster_id": "",
-  "node_id": "1",
-  "listen_addr": "192.0.2.11:7000",
-  "data_dir": "",
-  "success": true,
-  "message": "cluster bootstrapped successfully"
-}
-```
-
-### `cluster join`
-
-| Field | Type | Meaning | Left out |
-|---|---|---|---|
-| `node_id` | string | ID of the node that answers, from its own configuration; the value of `--node-id` when the daemon sends none | never |
-| `leader_id` | string | ID of the leader; `""` when there is none | never |
-| `joined_from` | array of strings | The addresses given with `--join` | never |
-| `success` | boolean | Always `true`: a failure prints an error instead | never |
-| `message` | string | Message for the operator | never |
-
-`leader_addr` is printed too and is always `""`: the answer to a join carries no
-leader address.
-
-```json
-{
-  "node_id": "2",
-  "cluster_id": "",
-  "leader_id": "1",
-  "leader_addr": "",
-  "joined_from": ["192.0.2.11:7000"],
-  "success": true,
-  "message": "node joined cluster successfully"
-}
-```
-
-### `cluster leave`
-
-| Field | Type | Meaning | Left out |
-|---|---|---|---|
-| `node_id` | string | The value of `--node-id`; `""` when it is not set | never |
-| `force` | boolean | The value of `--force` | never |
-| `success` | boolean | Always `true`: a failure prints an error instead | never |
-| `message` | string | Message for the operator | never |
-
-```json
-{
-  "node_id": "",
-  "force": false,
-  "success": true,
-  "message": "node 2 left the cluster"
-}
-```
-
 ## 4. Exit codes and output
 
 `0` on success, `1` on failure. Errors are wrapped per verb:
-`ErrClusterBootstrapFailed`, `ErrClusterJoinFailed`, `ErrClusterLeaveFailed`,
-`ErrClusterStatusFailed`, `ErrClusterNodesFailed`, each carrying the underlying
-error.
+`ErrClusterStatusFailed` and `ErrClusterNodesFailed`, each carrying the
+underlying error.
 
 `--output json` is the form to parse; the `table` renderer is for humans and its
 columns are not a stable interface.

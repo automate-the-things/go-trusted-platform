@@ -641,9 +641,6 @@ func platformToolTable() map[string]string {
 
 	permissions["platform_cluster_status"] = "cluster:read"
 	permissions["platform_cluster_list_nodes"] = "cluster:read"
-	permissions["platform_cluster_bootstrap"] = "cluster:write"
-	permissions["platform_cluster_join"] = "cluster:write"
-	permissions["platform_cluster_leave"] = "cluster:write"
 
 	permissions["platform_registry_status"] = "registry:read"
 	permissions["platform_registry_list"] = "registry:read"

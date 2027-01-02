@@ -769,9 +769,6 @@ func buildGRPCMethodPermissions() map[string]string {
 		// ---------------------------------------------------------------------
 		"/platform.v1.ClusterService/GetStatus": scope(cluster, read),
 		"/platform.v1.ClusterService/ListNodes": scope(cluster, read),
-		"/platform.v1.ClusterService/Bootstrap": scope(cluster, write),
-		"/platform.v1.ClusterService/Join":      scope(cluster, write),
-		"/platform.v1.ClusterService/Leave":     scope(cluster, write),
 
 		// ---------------------------------------------------------------------
 		// Compute (ComputeService). Containers and VMs are separate resources,

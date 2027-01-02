@@ -85,10 +85,24 @@ func TestClusterDocs_NameTheProductionWiring(t *testing.T) {
 		"docs/cluster/api.md does not name registry.Cluster")
 }
 
-// TestClusterDocs_LeaveAnswersUnavailable pins that the API and user docs say Leave answers Unavailable.
-func TestClusterDocs_LeaveAnswersUnavailable(t *testing.T) {
-	for _, doc := range []string{"api.md", "user.md"} {
-		assert.Contains(t, readClusterDoc(t, doc), "Leave answers `Unavailable`",
-			"docs/cluster/%s does not say Leave answers Unavailable", doc)
+// TestClusterDocs_ServiceOnlyReads pins that the API and user docs say that no
+// call changes membership and where a node founds or joins instead, and that no
+// cluster page names a removed call.
+func TestClusterDocs_ServiceOnlyReads(t *testing.T) {
+	for _, doc := range []string{"api.md", "user.md", "architecture.md"} {
+		assert.Contains(t, readClusterDoc(t, doc),
+			"founds, joins or leaves a cluster. A node founds or joins by its configuration at start",
+			"docs/cluster/%s does not say that the service only reads", doc)
+	}
+	for _, doc := range []string{"api.md", "architecture.md", "cli.md", "engineering.md", "user.md"} {
+		body := readClusterDoc(t, doc)
+		for _, removed := range []string{
+			"`Bootstrap`", "`Join`", "`Leave`",
+			"/api/v1/cluster/bootstrap", "/api/v1/cluster/join", "/api/v1/cluster/leave",
+			"platform_cluster_bootstrap", "platform_cluster_join", "platform_cluster_leave",
+			"cluster:write",
+		} {
+			assert.NotContains(t, body, removed, "docs/cluster/%s names a removed call", doc)
+		}
 	}
 }

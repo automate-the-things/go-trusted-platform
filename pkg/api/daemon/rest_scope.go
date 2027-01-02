@@ -160,11 +160,8 @@ var catalogRouteRPCs = map[string]string{
 	"GET /api/v1/services":           "/platform.v1.PlatformDaemon/ListServices",
 	"GET /api/v1/services/{service}": "/platform.v1.PlatformDaemon/GetServiceStatus",
 
-	"GET /api/v1/cluster/status":     "/platform.v1.ClusterService/GetStatus",
-	"GET /api/v1/cluster/nodes":      "/platform.v1.ClusterService/ListNodes",
-	"POST /api/v1/cluster/bootstrap": "/platform.v1.ClusterService/Bootstrap",
-	"POST /api/v1/cluster/join":      "/platform.v1.ClusterService/Join",
-	"POST /api/v1/cluster/leave":     "/platform.v1.ClusterService/Leave",
+	"GET /api/v1/cluster/status": "/platform.v1.ClusterService/GetStatus",
+	"GET /api/v1/cluster/nodes":  "/platform.v1.ClusterService/ListNodes",
 
 	// Switch port operations (the switchapi router on the daemon listener).
 	"GET /api/v1/switches/{switch}/ports":                 "/platform.v1.SwitchService/ListPorts",

@@ -74,10 +74,7 @@
 /platform.v1.CeremonyService/Init ceremony:initialize
 /platform.v1.CeremonyService/SignCSR ceremony:sign_csr
 /platform.v1.CeremonyService/Status ceremony:status
-/platform.v1.ClusterService/Bootstrap cluster:write
 /platform.v1.ClusterService/GetStatus cluster:read
-/platform.v1.ClusterService/Join cluster:write
-/platform.v1.ClusterService/Leave cluster:write
 /platform.v1.ClusterService/ListNodes cluster:read
 /platform.v1.ComputeService/AttachContainer container:write
 /platform.v1.ComputeService/AttachDisk vm:write

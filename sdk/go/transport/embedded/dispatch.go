@@ -1352,15 +1352,6 @@ func registerClusterHandlers(m map[string]handlerFunc, reg *ServiceRegistry) {
 	}
 	svc := reg.Cluster
 
-	m[platformv1.ClusterService_Bootstrap_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
-		return svc.Bootstrap(ctx, req.(*platformv1.BootstrapClusterRequest))
-	}
-	m[platformv1.ClusterService_Join_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
-		return svc.Join(ctx, req.(*platformv1.JoinClusterRequest))
-	}
-	m[platformv1.ClusterService_Leave_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
-		return svc.Leave(ctx, req.(*platformv1.LeaveClusterRequest))
-	}
 	m[platformv1.ClusterService_GetStatus_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
 		return svc.GetStatus(ctx, req.(*platformv1.GetClusterStatusRequest))
 	}

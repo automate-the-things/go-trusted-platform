@@ -32,16 +32,11 @@ const (
 // Cluster sub-opcodes for the OpClusterCategory (0x90) category opcode. These
 // constants are the canonical wire-format definition and are consumed by the
 // SDK QUIC adapter (sdk/go/transport/quic/aab_cluster.go).
+//
+// The numbers 0x01, 0x02 and 0x03 named calls that founded, joined and left a
+// cluster. Those calls are gone; their numbers stay unassigned and must not be
+// used again, so an older client never reaches a different operation.
 const (
-	// ClusterSubBootstrap forms a new single-node cluster.
-	ClusterSubBootstrap byte = 0x01
-
-	// ClusterSubJoin joins an existing cluster through its seeds.
-	ClusterSubJoin byte = 0x02
-
-	// ClusterSubLeave removes this node from the cluster.
-	ClusterSubLeave byte = 0x03
-
 	// ClusterSubGetStatus returns the cluster state as this node sees it.
 	ClusterSubGetStatus byte = 0x04
 

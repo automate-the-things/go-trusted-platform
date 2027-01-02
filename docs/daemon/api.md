@@ -359,7 +359,7 @@ routes them to a dedicated handler (`pkg/api/daemon/quic_service.go`):
 | `0x61` | `OpDNSCategory` | DNS sub-operations ([`docs/dns/api.md`](../dns/api.md)) |
 | `0x69` | `OpVMExtendedCategory` | VM verbs (create, delete, start, stop, get, list `0x60`–`0x65`; reboot, suspend, resume `0xB6`–`0xB8`), snapshot get, create, restore, delete, list (`0xBA`–`0xBE`), attest and verify attestation (`0xB9`, `0xBF`) and operational sub-opcodes (`0xCC`–`0xD2`, including the destination-side prepare and finalize migration `0xD1`, `0xD2`), each answered by `ComputeService` ([`docs/compute/api.md`](../compute/api.md) §2, §3, §5, §6). `0x66`/`0x67` are the attestation manifest list/delete opcodes; the top-level bytes `0x62`–`0x65` and `0x68` are unassigned and refused as unclassified |
 | `0x6A` | `OpSDNGetTopology` | The network topology of every host (`SDNService.GetNetworkTopology`), scope `sdn:read`; the other SDN opcodes fill `0x40`–`0x4F` |
-| `0x90` | `OpClusterCategory` | Cluster; sub-opcodes `ClusterSub*` `0x01`–`0x05`, one per `ClusterService` RPC, scopes `cluster:read`/`cluster:write` ([`docs/cluster/api.md`](../cluster/api.md)) |
+| `0x90` | `OpClusterCategory` | Cluster; sub-opcodes `ClusterSub*` `0x04` and `0x05`, one per `ClusterService` RPC, scope `cluster:read`; `0x01`–`0x03` are not used again ([`docs/cluster/api.md`](../cluster/api.md)) |
 | `0x99` | `OpTPM2Category` | Physical TPM |
 | `0x9A` | `OpCeremonyCategory` | Bootstrap ceremony; per-sub-opcode scopes in [`docs/cli/cli.md`](../barrier/cli.md#platformctl-ceremony) |
 | `0x9B` | `OpPIVCategory` | PIV smartcards; scopes in [`docs/cli/cli.md`](../auth/cli.md#platformctl-piv) |
@@ -661,7 +661,6 @@ routes still mount, behind the guard, and answer 503.
 | `POST /proxy/routes`, `PUT /proxy/routes/{id}`, `POST /proxy/pools`, `PUT /proxy/pools/{id}`, `POST /proxy/reload` | `proxy:write` |
 | `DELETE /proxy/routes/{id}`, `DELETE /proxy/pools/{id}` | `proxy:delete` |
 | `GET /cluster/status`, `GET /cluster/nodes` | `cluster:read` |
-| `POST /cluster/bootstrap`, `POST /cluster/join`, `POST /cluster/leave` | `cluster:write` |
 
 A missing credential answers 401 and a missing scope 403. A failed mount (no
 scope guard: `ErrCeremonyRESTUnavailable`, `ErrPIVRESTUnavailable`,
