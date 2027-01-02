@@ -811,10 +811,11 @@ func kernelHasRIBEntries() (bool, error) {
 // service in its own process.
 const hostedRoutePoll = time.Second
 
-// hostedRoutes is the tunnels producer's way to the rib service of the same
-// gateway.
+// hostedRoutes is the way of one producer, the tunnels or the BGP speaker, to
+// the rib service of the same gateway.
 type hostedRoutes struct {
-	gateway *Gateway
+	gateway  *Gateway
+	producer rib.Producer
 
 	mu      sync.Mutex
 	backend *ribBackend
@@ -822,8 +823,8 @@ type hostedRoutes struct {
 	session uint64
 }
 
-// WaitSession implements tunnel.RouteOwner: every start of the service is a
-// session.
+// WaitSession implements tunnel.RouteOwner and bgp.RouteOwner: every start of
+// the service is a session.
 func (h *hostedRoutes) WaitSession(ctx context.Context, after uint64) (uint64, error) {
 	for {
 		session, err := h.current()
@@ -869,7 +870,7 @@ func (h *hostedRoutes) Register(context.Context) error {
 	if err != nil {
 		return err
 	}
-	return owner.Register(rib.Tunnels)
+	return owner.Register(h.producer)
 }
 
 func (h *hostedRoutes) SyncRoutes(_ context.Context, table int, routes []rib.Route, rules []rib.Rule) ([]rib.RouteStatus, error) {
@@ -877,7 +878,7 @@ func (h *hostedRoutes) SyncRoutes(_ context.Context, table int, routes []rib.Rou
 	if err != nil {
 		return nil, err
 	}
-	return owner.SyncRoutes(rib.Tunnels, table, routes, rules)
+	return owner.SyncRoutes(h.producer, table, routes, rules)
 }
 
 func (h *hostedRoutes) AddRoutes(_ context.Context, routes []rib.Route, rules []rib.Rule) ([]rib.RouteStatus, error) {
@@ -885,7 +886,7 @@ func (h *hostedRoutes) AddRoutes(_ context.Context, routes []rib.Route, rules []
 	if err != nil {
 		return nil, err
 	}
-	return owner.AddRoutes(rib.Tunnels, routes, rules)
+	return owner.AddRoutes(h.producer, routes, rules)
 }
 
 func (h *hostedRoutes) WithdrawRoutes(_ context.Context, keys []rib.RouteKey, rules []rib.Rule) error {
@@ -893,7 +894,7 @@ func (h *hostedRoutes) WithdrawRoutes(_ context.Context, keys []rib.RouteKey, ru
 	if err != nil {
 		return err
 	}
-	return owner.WithdrawRoutes(rib.Tunnels, keys, rules)
+	return owner.WithdrawRoutes(h.producer, keys, rules)
 }
 
 func (h *hostedRoutes) EndOfSync(context.Context) error {
@@ -901,16 +902,25 @@ func (h *hostedRoutes) EndOfSync(context.Context) error {
 	if err != nil {
 		return err
 	}
-	return owner.EndOfSync(rib.Tunnels)
+	return owner.EndOfSync(h.producer)
 }
 
-// Stopped tells rib that the tunnels service stops as planned.
+// WatchInstalled implements bgp.RouteOwner.
+func (h *hostedRoutes) WatchInstalled(ctx context.Context, each func(rib.FeedEvent) error) error {
+	owner, err := h.owner()
+	if err != nil {
+		return err
+	}
+	return owner.WatchInstalled(ctx, h.producer, each)
+}
+
+// Stopped tells rib that the producer's service stops as planned.
 func (h *hostedRoutes) Stopped(context.Context) error {
 	owner, err := h.owner()
 	if err != nil {
 		return err
 	}
-	return owner.Stopped(rib.Tunnels)
+	return owner.Stopped(h.producer)
 }
 
 // fhrpAddressOwner reports whether the group runs at the address-owner
@@ -1214,7 +1224,7 @@ func buildTunnels(g *Gateway) (backedService, error) {
 		}
 		owner := host.RouteOwner
 		if owner == nil {
-			owner = &hostedRoutes{gateway: g}
+			owner = &hostedRoutes{gateway: g, producer: rib.Tunnels}
 		}
 		netlinkUplinks := tunnel.NewUplinkManagerWithRoutes(host.Logger, owner)
 		uplinks = netlinkUplinks
@@ -1746,6 +1756,9 @@ type transitBackend struct {
 	resolver bgp.SecretResolver
 	server   bgp.BGPServerInterface
 	logger   *slog.Logger
+	// routes owns the kernel's routes: it gets the learned ones and names
+	// those the speaker may advertise.
+	routes bgp.RouteOwner
 	// anycast, when set, is the prefix the speaker originates through the
 	// anycast owner, gated on verdicts.
 	anycast  *AnycastConfig
@@ -1791,7 +1804,7 @@ func (b *transitBackend) Start(ctx context.Context) error {
 	if err := cfg.ResolveSecrets(ctx, b.resolver); err != nil {
 		return err
 	}
-	var opts []bgp.SpeakerOption
+	opts := []bgp.SpeakerOption{bgp.WithRouteOwner(b.routes)}
 	if b.server != nil {
 		opts = append(opts, bgp.WithBGPServer(b.server))
 	}
@@ -1877,7 +1890,9 @@ func (b *transitBackend) Speaker() *bgp.Speaker {
 // buildTransit prepares the BGP speaker for the `bgp:` section. The GoBGP
 // server and the secret resolver come from HostRuntime when the daemon (or
 // a test) injected them; otherwise the speaker runs its own server and a
-// peer that references a secret is refused by bgp.ResolveSecrets.
+// peer that references a secret is refused by bgp.ResolveSecrets. The learned
+// routes go to the rib process of HostRuntime, or to the rib service of this
+// gateway.
 func buildTransit(g *Gateway) (backedService, error) {
 	if g.config.BGP == nil {
 		return nil, &ErrServiceUnavailable{Service: ServiceTransit, Reason: "the transit service needs a bgp: section"}
@@ -1886,8 +1901,12 @@ func buildTransit(g *Gateway) (backedService, error) {
 	if g.config.Anycast != nil && host.AnycastVerdicts == nil {
 		return nil, &ErrRuntimeMissing{Service: ServiceTransit}
 	}
+	routes := host.BGPRouteOwner
+	if routes == nil {
+		routes = &hostedRoutes{gateway: g, producer: rib.BGP}
+	}
 	return &transitBackend{
-		config: g.config.BGP, resolver: host.SecretResolver, server: host.BGPServer, logger: host.Logger,
+		config: g.config.BGP, resolver: host.SecretResolver, server: host.BGPServer, logger: host.Logger, routes: routes,
 		anycast: g.config.Anycast, verdicts: host.AnycastVerdicts,
 	}, nil
 }

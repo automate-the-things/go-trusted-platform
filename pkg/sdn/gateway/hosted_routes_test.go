@@ -16,12 +16,15 @@ package gateway
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
+	api "github.com/osrg/gobgp/v4/api"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/bgp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/rib"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/tunnel"
 )
@@ -112,7 +115,7 @@ func ribGateway(t *testing.T) *Gateway {
 // which the producer has to register again.
 func TestHostedRoutes_EveryStartOfRibIsASession(t *testing.T) {
 	gw := ribGateway(t)
-	routes := &hostedRoutes{gateway: gw}
+	routes := &hostedRoutes{gateway: gw, producer: rib.Tunnels}
 	ctx, stop := context.WithTimeout(context.Background(), 10*time.Second)
 	defer stop()
 
@@ -179,4 +182,78 @@ func TestBuildTunnels_UplinksUseTheRouteOwnerOfTheDaemon(t *testing.T) {
 	require.NoError(t, err)
 	uplinks := service.(*tunnelsBackend).uplinks.(routeSource)
 	require.ErrorIs(t, uplinks.EndOfSync(context.Background()), refused)
+}
+
+// The transit service's speaker registers with the rib service of the same
+// gateway as the BGP producer, and follows that producer's feed.
+func TestBuildTransit_SpeakerUsesTheRibServiceOfTheGateway(t *testing.T) {
+	gw := startGateway(t, transitGatewayConfig(&fakeBGPServer{}))
+	t.Cleanup(func() { _ = gw.Stop(context.Background()) })
+	owner, err := gw.RouteOwner()
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return owner.EndOfSync(rib.BGP) == nil }, 10*time.Second, 10*time.Millisecond,
+		"the speaker never registered")
+
+	enough := errors.New("enough")
+	var first rib.FeedEvent
+	err = (&hostedRoutes{gateway: gw, producer: rib.BGP}).WatchInstalled(t.Context(), func(event rib.FeedEvent) error {
+		first = event
+		return enough
+	})
+	require.ErrorIs(t, err, enough)
+	assert.Equal(t, rib.FeedEvent{Sequence: 1, SnapshotEnd: true}, first)
+}
+
+// learnedRoutesOwner is a route owner that reports its first registration.
+type learnedRoutesOwner struct {
+	bgp.RouteOwner
+	registered chan struct{}
+}
+
+func (o learnedRoutesOwner) WaitSession(context.Context, uint64) (uint64, error) { return 1, nil }
+
+func (o learnedRoutesOwner) Register(ctx context.Context) error {
+	select {
+	case o.registered <- struct{}{}:
+	default:
+	}
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// The daemon's route owner is the one the speaker uses, and the export policy
+// is gated before the speaker has a peer.
+func TestBuildTransit_SpeakerUsesTheRouteOwnerOfTheDaemon(t *testing.T) {
+	server := &gatedBeforePeers{fakeBGPServer: &fakeBGPServer{}}
+	cfg := transitGatewayConfig(server)
+	owner := learnedRoutesOwner{registered: make(chan struct{}, 1)}
+	cfg.Host.BGPRouteOwner = owner
+	service, err := buildTransit(&Gateway{config: cfg})
+	require.NoError(t, err)
+	require.NoError(t, service.Start(t.Context()))
+	select {
+	case <-owner.registered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the speaker never registered")
+	}
+	require.NoError(t, service.Stop(context.Background()))
+	assert.Equal(t, []bool{true}, server.gated, "one peer, added behind the gate")
+}
+
+// gatedBeforePeers records for every peer whether the installed export policy
+// had a statement for learned routes when the peer was added.
+type gatedBeforePeers struct {
+	*fakeBGPServer
+	gated []bool
+}
+
+func (g *gatedBeforePeers) AddPeer(ctx context.Context, req *api.AddPeerRequest) error {
+	g.mu.Lock()
+	gated := false
+	for _, set := range g.policies.GetDefinedSets() {
+		gated = gated || strings.Contains(set.GetName(), "-installed") && len(set.GetPrefixes()) == 0
+	}
+	g.gated = append(g.gated, gated)
+	g.mu.Unlock()
+	return g.fakeBGPServer.AddPeer(ctx, req)
 }
