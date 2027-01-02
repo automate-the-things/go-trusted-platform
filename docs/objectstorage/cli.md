@@ -101,8 +101,8 @@ platformctl objectstorage list --prefix docs:notes/ --limit 50
 ```
 
 On the embedded data plane the reply sets `has_more` when there are more
-objects, but `next_cursor` stays empty. Use a narrower `--prefix` to see the
-rest.
+objects, but `next_cursor` stays empty. Raise `--limit`, or use a narrower
+`--prefix`, to see the rest.
 
 ## 6. `copy`
 
