@@ -174,7 +174,7 @@ func TestDeleteCommand_HelpStatesWhatDeleteRemoves(t *testing.T) {
 		"Containers: the container and its files are removed. Mounted volumes are kept.",
 		"AWS: the volumes marked to be deleted with the instance are removed. The others are kept.",
 		"GCP: the disks marked to be deleted with the instance are removed. The others are kept.",
-		"Azure: the disks are kept.",
+		"Azure: the disks whose delete option is Delete are removed. Those with Detach are kept.",
 		"--force and --delete-disks are accepted and change nothing",
 	} {
 		if !strings.Contains(help, want) {
