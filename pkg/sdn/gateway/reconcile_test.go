@@ -153,6 +153,27 @@ func TestApply_SameVersionIsANoOp(t *testing.T) {
 	assert.Len(t, vipAddrs(gw), 2, "the same version must not be re-applied")
 }
 
+// TestApply_KeepsAVIPWithTheDefaultAlgorithm: a VIP of the document that names
+// no algorithm runs with the default, so the next revision of the document
+// does not replace it, which would end its connections.
+func TestApply_KeepsAVIPWithTheDefaultAlgorithm(t *testing.T) {
+	cfg := reconcileGatewayConfig()
+	gw := startGateway(t, cfg)
+	defer gw.Stop(context.Background())
+	require.NoError(t, gw.Apply(context.Background(), desiredDoc("rev-1")))
+	bridge := cfg.Runtime.OVS.(*fakeOVSClient)
+	table := cfg.Runtime.Conntrack.(*fakeConntrack)
+	// The first document removes the VIP of the gateway's own section.
+	deletes := len(bridge.strictDeletes)
+	table.matches = nil
+
+	require.NoError(t, gw.Apply(context.Background(), desiredDoc("rev-2")))
+
+	assert.Equal(t, "rev-2", gw.DesiredConfigState().Version, "the second document is applied, not skipped")
+	assert.Len(t, bridge.strictDeletes, deletes, "no flow is deleted")
+	assert.Empty(t, table.matches, "no conntrack entry is removed")
+}
+
 // TestApply_CompletesAFailedEntryRemoval: an apply that could not remove the
 // conntrack entries of a retired backend, or of a VIP, reports it, and the
 // same document applied again completes the removal.
