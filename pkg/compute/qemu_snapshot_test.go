@@ -21,6 +21,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/qemu"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/vtpm"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -142,7 +143,7 @@ func addFakeVMInstance(t *testing.T, orch *QEMUOrchestrator, id string, running 
 	}
 
 	orch.mu.Lock()
-	orch.instances[id] = &qemuInstance{instance: inst}
+	orch.instances[id] = &qemuInstance{instance: inst, binding: vtpm.BundleBinding{TenantID: fakeHostTenant}}
 	orch.mu.Unlock()
 
 	require.NoError(t, orch.lifecycle.SetState(id, StateCreating))

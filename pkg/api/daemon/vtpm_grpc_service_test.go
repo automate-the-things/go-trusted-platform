@@ -165,6 +165,10 @@ func (m *mockVTPMService) GetNVRAMPath(id string) string {
 	return ""
 }
 
+func (m *mockVTPMService) HoldBundle(ctx context.Context, bundleID string) (*vtpm.BundleRuntime, func(), error) {
+	return holdMockBundle(ctx, m, bundleID)
+}
+
 func (m *mockVTPMService) Start(ctx context.Context, bundleID string) error {
 	if m.startFunc != nil {
 		return m.startFunc(ctx, bundleID)

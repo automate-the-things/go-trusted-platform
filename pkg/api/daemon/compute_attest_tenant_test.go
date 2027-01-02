@@ -49,6 +49,14 @@ import (
 // not run.
 func newQEMUMachine(t *testing.T) (*compute.QEMUOrchestrator, string) {
 	t.Helper()
+	orchestrator, machine, _ := newQEMUMachineWithManifest(t)
+	return orchestrator, machine
+}
+
+// newQEMUMachineWithManifest is newQEMUMachine with the path of the manifest
+// of the machine's bundle.
+func newQEMUMachineWithManifest(t *testing.T) (*compute.QEMUOrchestrator, string, string) {
+	t.Helper()
 	tenants := newVTPMTenantFixture(t)
 	bundles := &bundleStore{probingVTPMService: tenants.inner, t: t, config: &vtpm.Config{BaseDir: tenants.baseDir}}
 	generator, err := vtpm.NewGenerator(nil, bundles, nil)
@@ -78,7 +86,7 @@ func newQEMUMachine(t *testing.T) (*compute.QEMUOrchestrator, string) {
 	machine, err := orchestrator.Create(callerOf(vtpmTenantA)["gRPC"], &entities.DeviceProfile{Name: "machine-a"})
 	require.NoError(t, err)
 	require.Equal(t, "machine-"+vtpmTenantA, machine.Metadata["vtpm_bundle_id"])
-	return orchestrator, machine.ID
+	return orchestrator, machine.ID, filepath.Join(bundles.config.BundlePath(machine.Metadata["vtpm_bundle_id"]), "manifest.json")
 }
 
 // attestCall asks for the attestation of a machine, or for its verification,
@@ -108,8 +116,11 @@ func attestCalls(t *testing.T, orchestrator compute.Orchestrator) map[string]att
 				Opcode: quicwire.OpVMExtendedCategory, Payload: append([]byte{opcode}, payload...),
 			})
 			code := codes.Unknown
-			if resp.Status == quicwire.StatusNotFound {
+			switch resp.Status {
+			case quicwire.StatusNotFound:
 				code = codes.NotFound
+			case quicwire.StatusInternalError:
+				code = codes.Internal
 			}
 			return vtpmAnswer{code: code, text: string(resp.Payload)}
 		}
@@ -123,8 +134,11 @@ func attestCalls(t *testing.T, orchestrator compute.Orchestrator) map[string]att
 			resp, _ := callMCPToolAs(t, provider, "vm:read", tenant, tool, args)
 			require.NotNil(t, resp.Error)
 			code := codes.Unknown
-			if resp.Error.Code == mcpwire.NotFound {
+			switch resp.Error.Code {
+			case mcpwire.NotFound:
 				code = codes.NotFound
+			case mcpwire.InternalError:
+				code = codes.Internal
 			}
 			return vtpmAnswer{code: code, text: resp.Error.Message}
 		}
@@ -148,8 +162,11 @@ func attestCalls(t *testing.T, orchestrator compute.Orchestrator) map[string]att
 			rec := httptest.NewRecorder()
 			router.ServeHTTP(rec, req)
 			code := codes.Unknown
-			if rec.Code == http.StatusNotFound {
+			switch rec.Code {
+			case http.StatusNotFound:
 				code = codes.NotFound
+			case http.StatusInternalServerError:
+				code = codes.Internal
 			}
 			return vtpmAnswer{code: code, text: bodyTimestamp.ReplaceAllString(rec.Body.String(), "")}
 		}
@@ -172,6 +189,39 @@ func attestCalls(t *testing.T, orchestrator compute.Orchestrator) map[string]att
 		"REST attest": overREST("/attest", map[string]string{"nonce": encoded(nonce)}),
 		"REST verify": overREST("/attest/verify", evidence),
 	}
+}
+
+// A bundle that cannot be read is a fault of the server on every transport, not
+// a machine that does not exist. Another tenant learns nothing of it, and a
+// bundle that is gone is answered like an absent machine.
+func TestAttestMachine_UnreadableBundleIsNotAbsent(t *testing.T) {
+	orchestrator, machine, manifest := newQEMUMachineWithManifest(t)
+	calls := attestCalls(t, orchestrator)
+	service := NewComputeGRPCService(logging.DefaultLogger(), orchestrator)
+	start := func() vtpmAnswer {
+		return errorAnswer(service.StartVM(callerOf(vtpmTenantA)["gRPC"], &platformv1.StartVMRequest{Id: machine}))
+	}
+	good, err := os.ReadFile(manifest)
+	require.NoError(t, err)
+
+	require.NoError(t, os.WriteFile(manifest, good[:len(good)/2], 0600))
+	for name, call := range calls {
+		answer := call(t, vtpmTenantA, machine)
+		assert.Equal(t, codes.Internal, answer.code, "%s: %s", name, answer.text)
+		assert.Contains(t, answer.text, compute.ErrVTPMBundleUnreadable.Error(), name)
+		answer = call(t, vtpmTenantB, machine)
+		assert.Equal(t, codes.NotFound, answer.code, "%s: %s", name, answer.text)
+	}
+	assert.Equal(t, codes.Internal, start().code)
+
+	require.NoError(t, os.RemoveAll(filepath.Dir(manifest)))
+	for name, call := range calls {
+		answer := call(t, vtpmTenantA, machine)
+		assert.Equal(t, codes.NotFound, answer.code, "%s: %s", name, answer.text)
+	}
+	refused := start()
+	assert.Equal(t, codes.FailedPrecondition, refused.code)
+	assert.Contains(t, refused.text, compute.ErrVTPMBundleChanged.Error())
 }
 
 // TestAttestMachine_OtherTenantsMachineNotFound: on every transport, the

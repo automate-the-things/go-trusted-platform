@@ -140,6 +140,22 @@ func (m *mcpMockVTPMService) GetNVRAMPath(id string) string {
 	return "/var/lib/vtpm/bundles/" + id + "/OVMF_VARS.fd"
 }
 
+func (m *mcpMockVTPMService) HoldBundle(ctx context.Context, bundleID string) (*vtpm.BundleRuntime, func(), error) {
+	return holdMockBundle(ctx, m, bundleID)
+}
+
+// holdMockBundle is HoldBundle for a mock: it answers from the mock's other
+// methods, and its release does nothing.
+func holdMockBundle(ctx context.Context, svc vtpm.VTPMService, id string) (*vtpm.BundleRuntime, func(), error) {
+	if _, err := svc.GetBundle(ctx, id); err != nil {
+		return nil, nil, err
+	}
+	return &vtpm.BundleRuntime{
+		Binding: vtpm.BundleBinding{BundleID: id}, Running: svc.IsRunning(id),
+		BundlePath: svc.GetBundlePath(id), SocketPath: svc.GetTPMSocketPath(id), NVRAMPath: svc.GetNVRAMPath(id),
+	}, func() {}, nil
+}
+
 func (m *mcpMockVTPMService) Start(ctx context.Context, bundleID string) error {
 	if _, ok := m.bundles[bundleID]; !ok {
 		return vtpm.ErrBundleNotFound{ID: bundleID}

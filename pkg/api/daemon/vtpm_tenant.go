@@ -188,6 +188,14 @@ func (s *tenantVTPMService) Stop(ctx context.Context, bundleID string) error {
 	return s.inner.Stop(ctx, bundleID)
 }
 
+func (s *tenantVTPMService) HoldBundle(ctx context.Context, bundleID string) (*vtpm.BundleRuntime, func(), error) {
+	ctx, err := vtpmTenantContext(ctx, s.systemTenant)
+	if err != nil {
+		return nil, nil, err
+	}
+	return s.inner.HoldBundle(ctx, bundleID)
+}
+
 func (s *tenantVTPMService) Quote(ctx context.Context, bundleID string, nonce []byte, pcrs []int) (*vtpm.QuoteResult, error) {
 	ctx, err := vtpmTenantContext(ctx, s.systemTenant)
 	if err != nil {
@@ -346,6 +354,20 @@ func (g *tenantVTPMGenerator) GetEKFingerprint(ctx context.Context, id string) (
 		return "", err
 	}
 	return g.inner.GetEKFingerprint(ctx, id)
+}
+
+func (g *tenantVTPMGenerator) CallerTenant(ctx context.Context) (string, error) {
+	ctx, err := vtpmTenantContext(ctx, g.systemTenant)
+	if err != nil {
+		return "", err
+	}
+	return g.inner.CallerTenant(ctx)
+}
+
+// HoldBinding is not bound to the caller: the binding names the tenant, and a
+// machine starts again without a caller.
+func (g *tenantVTPMGenerator) HoldBinding(ctx context.Context, binding vtpm.BundleBinding) (func(), error) {
+	return g.inner.HoldBinding(ctx, binding)
 }
 
 func (g *tenantVTPMGenerator) IsRunning(id string) bool {

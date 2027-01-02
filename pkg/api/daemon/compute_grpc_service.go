@@ -387,6 +387,7 @@ func vmOpsErrToStatus(err error) error {
 		errors.Is(err, compute.ErrInstanceNotSuspended),
 		errors.Is(err, compute.ErrInstanceAlreadyRunning),
 		errors.Is(err, compute.ErrInvalidState),
+		errors.Is(err, compute.ErrVTPMBundleChanged),
 		errors.Is(err, compute.ErrConsoleUnavailable),
 		errors.Is(err, compute.ErrVMMetricsUnavailable),
 		errors.Is(err, compute.ErrVMLogsUnavailable),

@@ -172,6 +172,16 @@ func (m *mockVTPMService) Close() error {
 	return nil
 }
 
+func (m *mockVTPMService) HoldBundle(ctx context.Context, bundleID string) (*vtpm.BundleRuntime, func(), error) {
+	if _, err := m.GetBundle(ctx, bundleID); err != nil {
+		return nil, nil, err
+	}
+	return &vtpm.BundleRuntime{
+		Binding: vtpm.BundleBinding{BundleID: bundleID}, Running: m.IsRunning(bundleID),
+		BundlePath: m.GetBundlePath(bundleID), SocketPath: m.GetTPMSocketPath(bundleID), NVRAMPath: m.GetNVRAMPath(bundleID),
+	}, func() {}, nil
+}
+
 // Runtime TPM operations (required for VTPMService interface)
 func (m *mockVTPMService) Start(ctx context.Context, bundleID string) error {
 	if m.startFn != nil {

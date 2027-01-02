@@ -236,6 +236,42 @@ type VTPMInstance struct {
 
 	// Running indicates if the vTPM is currently running.
 	Running bool `json:"running"`
+
+	// Binding names exactly this bundle: HoldBinding finds no other by it.
+	Binding BundleBinding `json:"-"`
+}
+
+// BundleBinding names one bundle for good. An ID is free again after a delete,
+// so the tenant and the generation tell the bundle from a later one of its ID.
+type BundleBinding struct {
+	// BundleID is the ID of the bundle.
+	BundleID string
+
+	// TenantID is the tenant the bundle belongs to.
+	TenantID string
+
+	// Generation is the generation of the bundle's manifest. It is empty for
+	// a bundle written before manifests had one.
+	Generation string
+}
+
+// BundleRuntime is what a call read of a bundle while it held it, so all of it
+// is of the one bundle the call checked.
+type BundleRuntime struct {
+	// Binding names the bundle.
+	Binding BundleBinding
+
+	// Running tells whether the vTPM of the bundle runs.
+	Running bool
+
+	// BundlePath is the directory of the bundle.
+	BundlePath string
+
+	// SocketPath is the TPM socket path.
+	SocketPath string
+
+	// NVRAMPath is the OVMF NVRAM path.
+	NVRAMPath string
 }
 
 // Generator provides vTPM instance generation operations.
@@ -276,6 +312,18 @@ type Generator interface {
 
 	// GetEKFingerprint returns the EK certificate fingerprint.
 	GetEKFingerprint(ctx context.Context, id string) (string, error)
+
+	// CallerTenant returns the tenant ctx is bound to. A call that is bound
+	// to no tenant is refused.
+	CallerTenant(ctx context.Context) (string, error)
+
+	// HoldBinding keeps the bundle binding names in place until the returned
+	// function is called. The binding says whose bundle it is, not ctx: a
+	// caller that serves a request compares the tenant of the binding with
+	// CallerTenant first. A bundle that is gone or belongs to another tenant
+	// is ErrVTPMNotFound, and a later bundle of the tenant under the same ID
+	// is ErrBundleReplaced.
+	HoldBinding(ctx context.Context, binding BundleBinding) (release func(), err error)
 
 	// Close releases resources held by the generator.
 	Close() error
@@ -336,6 +384,11 @@ type Manifest struct {
 
 	// TenantID is the tenant that owns this bundle, set by the service at creation.
 	TenantID string `json:"tenant_id"`
+
+	// Generation is made anew by every create, clone and import, so that a
+	// bundle is told from an earlier one of the same ID. A bundle written
+	// before this field existed has none.
+	Generation string `json:"generation,omitempty"`
 
 	// Description is an optional template description.
 	Description string `json:"description,omitempty"`
@@ -644,6 +697,11 @@ type VTPMService interface {
 
 	// IsRunning checks if the vTPM for the specified bundle is running.
 	IsRunning(bundleID string) bool
+
+	// HoldBundle returns the runtime of a bundle and keeps the bundle in
+	// place until the returned function is called: a delete and an import of
+	// its ID wait for that.
+	HoldBundle(ctx context.Context, bundleID string) (*BundleRuntime, func(), error)
 
 	// Quote generates a TPM quote over the specified PCRs.
 	// The nonce provides freshness and prevents replay attacks.

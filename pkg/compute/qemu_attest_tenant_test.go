@@ -36,19 +36,23 @@ type tenantGenerator struct {
 	owners map[string]string
 }
 
-func (g *tenantGenerator) Get(ctx context.Context, id string) (*vtpm.VTPMInstance, error) {
+func (g *tenantGenerator) CallerTenant(ctx context.Context) (string, error) {
 	tenantID, _ := ctx.Value(ownerContextKey{}).(string)
 	if tenantID == "" {
-		return nil, vtpm.ErrTenantRequired{}
+		return "", vtpm.ErrTenantRequired{}
 	}
-	owner, known := g.owners[id]
+	return tenantID, nil
+}
+
+func (g *tenantGenerator) HoldBinding(_ context.Context, binding vtpm.BundleBinding) (func(), error) {
+	owner, known := g.owners[binding.BundleID]
 	if known && owner == "" {
-		return nil, vtpm.ErrBundleUnreadable{ID: id, Cause: errors.New("the manifest is damaged")}
+		return nil, vtpm.ErrBundleUnreadable{ID: binding.BundleID, Cause: errors.New("the manifest is damaged")}
 	}
-	if owner != tenantID {
-		return nil, vtpm.ErrVTPMNotFound{ID: id}
+	if owner != binding.TenantID {
+		return nil, vtpm.ErrVTPMNotFound{ID: binding.BundleID}
 	}
-	return &vtpm.VTPMInstance{ID: id}, nil
+	return func() {}, nil
 }
 
 // Attestation and verification open the TPM of a machine for the tenant that
@@ -68,6 +72,7 @@ func TestQEMUOrchestrator_AttestationIsForTheOwnerOfTheBundle(t *testing.T) {
 	} {
 		addFakeVMInstance(t, orch, id, id != "stopped", "/vms/"+id+"/disk.qcow2", "/tmp/"+id+".sock")
 		orch.instances[id].instance.Metadata["vtpm_bundle_id"] = bundle
+		orch.instances[id].binding = vtpm.BundleBinding{BundleID: bundle, TenantID: "tenant-a"}
 	}
 	nonce := []byte("nonce")
 	report, err := orch.AttestVM(asTenant("tenant-a"), "running", nonce, nil)

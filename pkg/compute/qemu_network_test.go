@@ -484,14 +484,20 @@ func TestFakeQEMUProcess(t *testing.T) {
 // result reads the command line of the last start.
 func newStartableMachine(t *testing.T, spec VMSpec) (*QEMUOrchestrator, *fakeNetHost, string, func() string) {
 	t.Helper()
-	orch := newSWTPMTestOrchestrator(t, &fakeHost{})
+	return newStartableMachineOn(t, context.Background(), newSWTPMTestOrchestrator(t, &fakeHost{}), spec)
+}
+
+// newStartableMachineOn is newStartableMachine on an orchestrator of the test,
+// created by the caller of ctx.
+func newStartableMachineOn(t *testing.T, ctx context.Context, orch *QEMUOrchestrator, spec VMSpec) (*QEMUOrchestrator, *fakeNetHost, string, func() string) {
+	t.Helper()
 	host := &fakeNetHost{}
 	host.install(orch)
 	dir := t.TempDir()
 	argsFile := filepath.Join(dir, "args")
 	orch.config.QEMUBinary = writeTestFile(t, dir, "qemu-system-x86_64",
 		"#!/bin/sh\n"+fakeQEMUEnv+"='"+argsFile+"' exec '"+os.Args[0]+"' -test.run='^TestFakeQEMUProcess$' -- \"$@\"\n", 0o755)
-	inst, err := orch.CreateWithSpec(context.Background(), &entities.DeviceProfile{ID: 1, Name: "gateway"}, spec)
+	inst, err := orch.CreateWithSpec(ctx, &entities.DeviceProfile{ID: 1, Name: "gateway"}, spec)
 	require.NoError(t, err)
 	nvram := (&qemu.Config{WorkDir: inst.Config.WorkDir, NVRAMFormat: qemu.DiskFormatQCOW2}).GetNVRAMPath()
 	require.NoError(t, os.MkdirAll(filepath.Dir(nvram), 0o755))
