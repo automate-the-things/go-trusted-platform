@@ -313,7 +313,7 @@ func TestCoverage964_PublishDANETLSA(t *testing.T) {
 	_, err := a.ServiceRegistry()
 	require.NoError(t, err)
 	// platformd's DNS server stores its configured zones when it starts.
-	require.NoError(t, a.DNSService.Save(ctx, &a.DNSConfig.InternalServer.Zone))
+	require.NoError(t, a.DNSService.CreateZoneFrom(ctx, &a.DNSConfig.InternalServer.Zone))
 	a.WebServices = []*v1.Config{harnessWebService("web", "web.integration.internal")}
 	require.NoError(t, a.InitWebServer(ctx))
 	zone, err := a.DNSService.Zone(ctx, a.DNSConfig.InternalServer.Zone.Name)

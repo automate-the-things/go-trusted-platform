@@ -15,6 +15,7 @@ package dns
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
@@ -147,6 +148,42 @@ func TestZoneChange_KeepsAnEarlierChangeALaggingReadMisses(t *testing.T) {
 			assert.Equal(t, uint32(21), zone.RecordSet.SOARecord.Serial, "the serial does not follow the stored one")
 		})
 	}
+}
+
+// TestSave_DoesNotBringBackADeletedZone: a zone read before a delete cannot be
+// saved after it, also when a lagging replica still answers with the zone.
+func TestSave_DoesNotBringBackADeletedZone(t *testing.T) {
+	ctx := context.Background()
+	saves := map[string]func(*Service, *entities.Zone) error{
+		"Save":        func(svc *Service, zone *entities.Zone) error { return svc.Save(ctx, zone) },
+		"SaveAndSign": func(svc *Service, zone *entities.Zone) error { return svc.SaveAndSign(ctx, zone) },
+	}
+	for name, save := range saves {
+		for _, lagging := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/lagging=%t", name, lagging), func(t *testing.T) {
+				svc, storage := newLaggingService(t)
+				zone, err := svc.Zone(ctx, serialZone)
+				require.NoError(t, err)
+				require.NoError(t, save(svc, zone), "a stored zone is saved")
+				if lagging {
+					storage.hold(t, serialZone)
+				}
+				require.NoError(t, svc.DeleteZone(ctx, serialZone))
+
+				assert.ErrorIs(t, save(svc, zone), ErrZoneNotFound)
+				assert.Nil(t, storage.current(t, serialZone), "the zone is stored again")
+			})
+		}
+	}
+}
+
+// TestSave_OtherTenantLearnsNothingOfTheStore: the tenant of a zone is checked
+// before the zone is looked up.
+func TestSave_OtherTenantLearnsNothingOfTheStore(t *testing.T) {
+	svc, _ := newLaggingService(t)
+	zone := serialTestZone("absent.example.", 7)
+	zone.TenantID = "other"
+	assert.ErrorIs(t, svc.Save(context.Background(), zone), ErrUnauthorizedZoneAccess)
 }
 
 // earlierChange is zone with a record and a serial a lagging read misses.

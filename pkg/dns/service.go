@@ -210,6 +210,9 @@ func (s *Service) ensureZoneTenantID(zone *entities.Zone) error {
 // automatically signed before saving. Authorization is checked to ensure
 // the caller owns the zone. A zone that changes the stored records has the
 // stored SOA serial raised by one, unless the caller set a newer serial.
+//
+// Save replaces a stored zone only: one that is not stored, or was deleted
+// since it was read, is ErrZoneNotFound. CreateZoneFrom stores a new zone.
 func (s *Service) Save(ctx context.Context, zone *entities.Zone) error {
 	zoneChangeMu.Lock()
 	defer zoneChangeMu.Unlock()
@@ -262,13 +265,23 @@ func (s *Service) saveLocked(ctx context.Context, zone *entities.Zone, action st
 	if err := s.authorizeZoneAccess(zone, action); err != nil {
 		return err
 	}
-	return s.storeLocked(ctx, zone)
+	return s.storeLocked(ctx, zone, updateZone)
 }
+
+// zoneStore tells storeLocked whether the zone may be a new one.
+type zoneStore int
+
+const (
+	// updateZone replaces a stored zone and refuses one that is not stored.
+	updateZone zoneStore = iota
+	// createZone also stores a zone that is not stored yet.
+	createZone
+)
 
 // storeLocked is the one way the service writes a zone: it sets the SOA
 // serial, then signs, so that the signature covers the new serial, then saves.
 // It does not check the tenant. The caller holds zoneChangeMu.
-func (s *Service) storeLocked(ctx context.Context, zone *entities.Zone) error {
+func (s *Service) storeLocked(ctx context.Context, zone *entities.Zone, how zoneStore) error {
 	// Stamp a deterministic, name-derived ID so subsequent
 	// `Zone(ctx, name)` lookups can find the zone by hash. Without this
 	// the DAO assigned an auto-incrementing/timestamp ID at save time
@@ -281,8 +294,12 @@ func (s *Service) storeLocked(ctx context.Context, zone *entities.Zone) error {
 		zone.ID = util.NewID([]byte(name))
 	}
 
-	if err := carryStoredSerial(ctx, s.zoneDAO, zone); err != nil {
+	stored, err := carryStoredSerial(ctx, s.zoneDAO, zone)
+	if err != nil {
 		return err
+	}
+	if !stored && how != createZone {
+		return &ZoneError{Op: "save", Zone: zone.Name, Err: ErrZoneNotFound}
 	}
 
 	// Sign the zone if DNSSEC is enabled
@@ -544,6 +561,7 @@ func (s *Service) register(
 	// form is IPv6 and is written as AAAA, which the A parser would drop.
 	parsedIP := net.ParseIP(ip)
 	isIPv6 := parsedIP != nil && parsedIP.To4() == nil
+	how := updateZone
 
 	// Check if zoneName matches one of the server's configured zones
 	matchesInternalZone := s.params.Config.InternalServer != nil &&
@@ -587,6 +605,7 @@ func (s *Service) register(
 		}
 
 		// Create new zone file with a minimal set of records
+		how = createZone
 		zone = &entities.Zone{
 			ID:          id,
 			Name:        zoneName,
@@ -630,7 +649,7 @@ func (s *Service) register(
 	}
 
 	// Save is not called: its tenant check refuses the server's own zones.
-	if err := s.storeLocked(ctx, zone); err != nil {
+	if err := s.storeLocked(ctx, zone, how); err != nil {
 		return nil, err
 	}
 
@@ -700,7 +719,7 @@ func (s *Service) RegisterWithNetworkZone(
 		TTL:   s.params.Config.RecordTTL(),
 	})
 
-	if err := s.storeLocked(ctx, subZone); err != nil {
+	if err := s.storeLocked(ctx, subZone, updateZone); err != nil {
 		return &RecordError{Op: "save", Type: "A", Name: host + "." + subZoneName, Err: err}
 	}
 
@@ -1272,7 +1291,7 @@ func (s *Service) CreateZone(ctx context.Context, zoneName string) error {
 // the create releases its claim when it ends, and from then on the stored
 // zone refuses the name. A store that cannot be read is an error and nothing
 // is saved; one without a guarded create is ErrZoneCreateUnguarded. Save,
-// UpdateZone and the record calls still overwrite.
+// UpdateZone and the record calls replace a stored zone.
 func (s *Service) CreateZoneFrom(ctx context.Context, zone *entities.Zone) error {
 	if zone == nil {
 		return errors.New("zone is required")
@@ -1342,7 +1361,7 @@ func (s *Service) saveClaimedZone(ctx context.Context, zone *entities.Zone, name
 		return ErrZoneAlreadyExists
 	}
 	zone.ID = id
-	return s.saveLocked(ctx, zone, "save")
+	return s.storeLocked(ctx, zone, createZone)
 }
 
 // zoneClaimKey is the store key CreateZoneFrom creates, once, to claim a

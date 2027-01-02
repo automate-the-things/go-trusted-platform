@@ -872,7 +872,7 @@ func Save(ctx context.Context, zone *entities.Zone) error {
 	zoneChangeMu.Lock()
 	defer zoneChangeMu.Unlock()
 
-	if err := carryStoredSerial(ctx, zoneDAO, zone); err != nil {
+	if _, err := carryStoredSerial(ctx, zoneDAO, zone); err != nil {
 		return err
 	}
 

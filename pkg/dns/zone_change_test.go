@@ -29,7 +29,6 @@ import (
 // they read it without the service's lock.
 type meetingZoneDAO struct {
 	dao.ZoneDAO
-	svc   *Service
 	mu    sync.Mutex
 	first chan struct{}
 }
@@ -61,7 +60,7 @@ func TestChangeZone_KeepsParallelChanges(t *testing.T) {
 	ctx := context.Background()
 	svc := newSerialService(t, serialStart, serialZone)
 	stored := svc.zoneDAO
-	svc.zoneDAO = &meetingZoneDAO{ZoneDAO: stored, svc: svc}
+	svc.zoneDAO = &meetingZoneDAO{ZoneDAO: stored}
 
 	done := make(chan error, 2)
 	for _, name := range []string{"one", "two"} {

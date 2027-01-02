@@ -71,6 +71,17 @@ func newPersistenceTestZone(name string, internal bool) *entities.Zone {
 	}
 }
 
+// storeBareZone stores a zone with the name and the ID of zone and nothing
+// else, for Save to replace: Save refuses a zone that is not stored.
+func storeBareZone(t *testing.T, svc *Service, zone *entities.Zone) {
+	t.Helper()
+	bare := &entities.Zone{ID: zone.ID, Name: zone.Name, TenantID: svc.params.TenantID}
+	if bare.ID == 0 {
+		bare.ID = util.NewID([]byte(absoluteZoneName(zone.Name)))
+	}
+	require.NoError(t, svc.zoneDAO.Save(context.Background(), bare))
+}
+
 func hexSHA256(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:])
@@ -81,6 +92,7 @@ func TestService_Save_PersistsZoneFields(t *testing.T) {
 	ctx := context.Background()
 
 	zone := newPersistenceTestZone("example.com.", false)
+	storeBareZone(t, svc, zone)
 	require.NoError(t, svc.Save(ctx, zone))
 
 	retrieved, err := svc.Zone(ctx, zone.Name)
@@ -98,6 +110,7 @@ func TestService_Save_UpdatesZone(t *testing.T) {
 	ctx := context.Background()
 
 	zone := newPersistenceTestZone("update-test.com.", false)
+	storeBareZone(t, svc, zone)
 	require.NoError(t, svc.Save(ctx, zone))
 
 	zone.TTL = 7200
@@ -168,6 +181,7 @@ func TestService_Save_PersistsEveryRecordType(t *testing.T) {
 		// Wildcard owner.
 		{Name: "_443._tcp.*." + zoneName, Usage: 3, Selector: 1, MatchingType: 1, Data: hexSHA256("wildcard"), TTL: 3600},
 	}
+	storeBareZone(t, svc, zone)
 	require.NoError(t, svc.Save(ctx, zone))
 
 	retrieved, err := svc.Zone(ctx, zoneName)
@@ -187,6 +201,7 @@ func TestService_Save_PersistsAddedRecords(t *testing.T) {
 
 	zoneName := "add-records.com."
 	zone := newPersistenceTestZone(zoneName, false)
+	storeBareZone(t, svc, zone)
 	require.NoError(t, svc.Save(ctx, zone))
 
 	zone.AddARecord(NewARecord("@", "192.0.2.200", 3600))
@@ -225,6 +240,7 @@ func TestService_Save_PersistsRemovedRecords(t *testing.T) {
 	zone.AddCAARecord(&entities.CAARecord{Name: "subdomain", Tag: "issue", Value: "digicert.com", TTL: 3600})
 	zone.AddTLSARecord(&entities.TLSARecord{Name: "_443._tcp.www." + zoneName, Usage: 3, Selector: 1, MatchingType: 1, Data: hexSHA256("www"), TTL: 3600})
 	zone.AddTLSARecord(&entities.TLSARecord{Name: "_443._tcp.api." + zoneName, Usage: 3, Selector: 1, MatchingType: 1, Data: hexSHA256("api"), TTL: 3600})
+	storeBareZone(t, svc, zone)
 	require.NoError(t, svc.Save(ctx, zone))
 
 	zone.RemoveARecord("www")
@@ -257,7 +273,9 @@ func TestService_TLSARecordLifecycle(t *testing.T) {
 
 	zoneName := "lifecycle.com."
 	recordName := "_443._tcp.www." + zoneName
-	require.NoError(t, svc.Save(ctx, newPersistenceTestZone(zoneName, false)))
+	zone := newPersistenceTestZone(zoneName, false)
+	storeBareZone(t, svc, zone)
+	require.NoError(t, svc.Save(ctx, zone))
 
 	newRecord := func(name, cert string, ttl uint32) *entities.TLSARecord {
 		return &entities.TLSARecord{Name: name, Usage: 3, Selector: 1, MatchingType: 1, Data: hexSHA256(cert), TTL: ttl}
@@ -317,7 +335,9 @@ func TestService_Save_KeepsZonesApart(t *testing.T) {
 		"trusted.internal.":  true,
 	}
 	for name, internal := range zones {
-		require.NoError(t, svc.Save(ctx, newPersistenceTestZone(name, internal)), name)
+		zone := newPersistenceTestZone(name, internal)
+		storeBareZone(t, svc, zone)
+		require.NoError(t, svc.Save(ctx, zone), name)
 	}
 
 	for name, internal := range zones {
@@ -337,18 +357,19 @@ func TestService_Save_ConcurrentZones(t *testing.T) {
 	errs := make(chan error, 2*workers)
 	var wg sync.WaitGroup
 	for i := 0; i < workers; i++ {
+		zone := newPersistenceTestZone(fmt.Sprintf("concurrent-%d.com.", i), i%2 == 0)
+		storeBareZone(t, svc, zone)
 		wg.Add(1)
-		go func(idx int) {
+		go func() {
 			defer wg.Done()
-			name := fmt.Sprintf("concurrent-%d.com.", idx)
-			if err := svc.Save(ctx, newPersistenceTestZone(name, idx%2 == 0)); err != nil {
+			if err := svc.Save(ctx, zone); err != nil {
 				errs <- err
 				return
 			}
-			if _, err := svc.Zone(ctx, name); err != nil {
+			if _, err := svc.Zone(ctx, zone.Name); err != nil {
 				errs <- err
 			}
-		}(i)
+		}()
 	}
 	wg.Wait()
 	close(errs)
