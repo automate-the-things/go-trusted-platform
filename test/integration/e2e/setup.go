@@ -26,6 +26,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -211,7 +212,7 @@ func (i *TestInfrastructure) configureBridgeNetwork(netConfig NetworkConfig) err
 	cmd := exec.Command("ip", "addr", "add", netConfig.Gateway+"/24", "dev", netConfig.Bridge)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		// Ignore error if address already exists
-		if !contains(string(output), "File exists") {
+		if !strings.Contains(string(output), "File exists") {
 			return fmt.Errorf("failed to set IP on bridge %s: %w: %s", netConfig.Bridge, err, string(output))
 		}
 	}
@@ -465,20 +466,4 @@ func findOVMFVars() string {
 		}
 	}
 	return ""
-}
-
-func contains(s, substr string) bool {
-	return len(s) > 0 && len(substr) > 0 &&
-		(s == substr || len(s) >= len(substr) &&
-			(s[:len(substr)] == substr || s[len(s)-len(substr):] == substr ||
-				containsMiddle(s, substr)))
-}
-
-func containsMiddle(s, substr string) bool {
-	for i := 0; i <= len(s)-len(substr); i++ {
-		if s[i:i+len(substr)] == substr {
-			return true
-		}
-	}
-	return false
 }

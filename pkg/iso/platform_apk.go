@@ -18,7 +18,6 @@ import (
 	"bufio"
 	"compress/gzip"
 	"encoding/base64"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -281,7 +280,7 @@ func (b *PreFetchBuilder) isPlatformAPK(file string) bool {
 }
 
 // copyLocalPackage copies a platform-built apk to the prefetch directory,
-// replacing any file already there.
+// replacing any file already there once the copy is complete.
 func copyLocalPackage(src, dest string) error {
 	in, err := os.Open(src)
 	if err != nil {
@@ -289,12 +288,8 @@ func copyLocalPackage(src, dest string) error {
 	}
 	defer in.Close()
 
-	out, err := os.Create(dest)
-	if err != nil {
+	return writeWholeFile(dest, 0o644, func(out *os.File) error {
+		_, err := io.Copy(out, in)
 		return err
-	}
-	if _, err := io.Copy(out, in); err != nil {
-		return errors.Join(err, out.Close())
-	}
-	return out.Close()
+	})
 }

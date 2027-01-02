@@ -69,6 +69,16 @@ export interface StorageQuota {
 }
 
 /**
+ * Virtual routing domain (VRF) of a tenant. The platform assigns it.
+ */
+export interface TenantVrf {
+  /** VRF name */
+  name: string;
+  /** Layer 3 VXLAN network identifier (L3VNI) */
+  l3vni: number;
+}
+
+/**
  * Tenant information
  */
 export interface Tenant {
@@ -82,6 +92,8 @@ export interface Tenant {
   state: TenantState;
   /** Isolation class; absent for a tenant that shows none */
   isolationClass?: TenantIsolationClass;
+  /** Virtual routing domain; absent for a tenant that has none */
+  vrf?: TenantVrf;
   /** DEK path */
   dekPath?: string;
   /** Compute quota */
@@ -374,10 +386,17 @@ export interface GetTenantDEKStatusRequest {
 /**
  * Initialise a tenant's barrier (POST /api/v1/tenants/{id}/barrier/init).
  *
- * The barrier has no key shares: leave both fields out, or 0. The server
- * refuses any other value with 400 INVALID_ARGUMENT.
+ * The barrier starts with one passphrase and has no key shares: leave
+ * threshold and shares out, or 0. The server refuses any other value, and a
+ * request without a passphrase, with 400 INVALID_ARGUMENT.
  */
 export interface InitTenantBarrierRequest {
+  /**
+   * The operator's passphrase, as typed. The SDK sends its UTF-8 bytes as
+   * base64 and never logs it. The platform keeps no copy: whoever loses it
+   * loses the tenant's data.
+   */
+  passphrase?: string;
   /** Key shares needed to unseal; only 0, the default, is supported */
   threshold?: number;
   /** Key shares to create; only 0, the default, is supported */
@@ -389,8 +408,8 @@ export interface InitTenantBarrierRequest {
  */
 export interface UnsealTenantBarrierRequest {
   /**
-   * Unseal key, base64 encoded (the wire form of the proto bytes field).
-   * The SDK never logs it.
+   * Unseal key, base64 encoded (the wire form of the proto bytes field): the
+   * UTF-8 bytes of the passphrase given to initBarrier. The SDK never logs it.
    */
   key: string;
 }

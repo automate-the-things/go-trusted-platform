@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # scripts/touched-features.sh: the integration features a range of commits
-# touches (handbook testing-guidelines.md section 4, ruling 1171). Features
+# touches (handbook testing-guidelines.md section 4). Features
 # come from the project's one mapping table, TARGET_PACKAGES in
 # build/docker/devcontainer/run-integration-tests.sh, read at <tip>; there is
 # no other list of features.

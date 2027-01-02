@@ -252,3 +252,83 @@ func swapMetricsSeams(
 		cpuSampleInterval = origInterval
 	}
 }
+
+var errCov964Proc = &MessageError{Msg: "fake proc read failure"}
+
+var errCov964Block = &MessageError{Msg: "fake block stats failure"}
+
+func TestCov964_GetVMMetricsReadFailures(t *testing.T) {
+	cases := []struct {
+		name string
+		cpu  func(int) (uint64, error)
+		rss  func(int) (uint64, error)
+	}{
+		{
+			name: "second CPU sample fails",
+			cpu: func() func(int) (uint64, error) {
+				calls := 0
+				return func(int) (uint64, error) {
+					calls++
+					if calls == 1 {
+						return 100, nil
+					}
+					return 0, errCov964Proc
+				}
+			}(),
+			rss: func(int) (uint64, error) { return 0, nil },
+		},
+		{
+			name: "RSS read fails",
+			cpu:  func(int) (uint64, error) { return 100, nil },
+			rss:  func(int) (uint64, error) { return 0, errCov964Proc },
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			orch := newOpsOrchestrator(t)
+			insertVMInstance(t, orch, "vm1", true, &InstanceConfig{WorkDir: t.TempDir(), Memory: 1024})
+			restore := swapMetricsSeams(t, tc.cpu, tc.rss,
+				func(string) (uint64, uint64, error) { return 0, 0, nil },
+				func(context.Context, *QEMUOrchestrator, *qemuInstance) ([]qemu.BlockStat, error) { return nil, nil },
+			)
+			defer restore()
+			cpuSampleInterval = time.Millisecond
+
+			_, err := orch.GetVMMetrics(context.Background(), "vm1")
+			assert.ErrorIs(t, err, ErrVMMetricsUnavailable)
+			assert.ErrorIs(t, err, errCov964Proc)
+		})
+	}
+}
+
+func TestCov964_GetVMMetricsDegradedSample(t *testing.T) {
+	orch := newOpsOrchestrator(t)
+	qi := insertVMInstance(t, orch, "vm1", true, &InstanceConfig{WorkDir: t.TempDir(), Memory: 1024})
+	qi.instance.StartedAt = time.Time{}
+	qi.instance.CreatedAt = time.Now().Add(-2 * time.Minute)
+
+	samples := []uint64{500, 400} // the counter goes backwards
+	restore := swapMetricsSeams(t,
+		func(int) (uint64, error) {
+			v := samples[0]
+			samples = samples[1:]
+			return v, nil
+		},
+		func(int) (uint64, error) { return 256 * 1024 * 1024, nil },
+		func(string) (uint64, uint64, error) { return 0, 0, nil },
+		func(context.Context, *QEMUOrchestrator, *qemuInstance) ([]qemu.BlockStat, error) {
+			return nil, errCov964Block
+		},
+	)
+	defer restore()
+	cpuSampleInterval = time.Millisecond
+
+	metrics, err := orch.GetVMMetrics(context.Background(), "vm1")
+	require.NoError(t, err, "a block stats failure does not fail the sample")
+	assert.Zero(t, metrics.CPUUsagePercent, "a counter that went backwards reads as idle")
+	assert.Equal(t, uint64(256), metrics.MemoryUsedMB)
+	assert.Equal(t, uint64(1024-256), metrics.MemoryAvailableMB)
+	assert.Zero(t, metrics.DiskReadBytes)
+	assert.Zero(t, metrics.DiskWriteBytes)
+	assert.GreaterOrEqual(t, metrics.UptimeSeconds, uint32(120), "uptime falls back to the creation time")
+}

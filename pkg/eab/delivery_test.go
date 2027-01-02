@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func testCredential() *Credential {
@@ -386,4 +387,69 @@ func TestDelivery_ToURL_ProfileDecimalEncoding(t *testing.T) {
 	parsed, err := url.Parse(rawURL)
 	assert.NoError(t, err)
 	assert.Equal(t, "12345", parsed.Query().Get("profile"))
+}
+
+// TestDelivery_FileExportFailures964 verifies that both file exporters
+// report ErrFileExportFailed, carrying the requested path and the cause,
+// when the parent directory cannot be created or the file cannot be written.
+func TestDelivery_FileExportFailures964(t *testing.T) {
+	delivery := NewDelivery(DefaultDeliveryConfig())
+
+	exporters := map[string]func(*Credential, string) error{
+		"ToFile":       delivery.ToFile,
+		"ToQRCodeFile": delivery.ToQRCodeFile,
+	}
+
+	tests := []struct {
+		name string
+		path func(t *testing.T) string
+	}{
+		{
+			name: "parent is a regular file",
+			path: func(t *testing.T) string {
+				parent := filepath.Join(t.TempDir(), "not-a-dir")
+				require.NoError(t, os.WriteFile(parent, []byte("x"), 0600))
+				return filepath.Join(parent, "cred.out")
+			},
+		},
+		{
+			name: "target is a directory",
+			path: func(t *testing.T) string {
+				target := filepath.Join(t.TempDir(), "dir-target")
+				require.NoError(t, os.Mkdir(target, 0750))
+				return target
+			},
+		},
+	}
+
+	for exporterName, export := range exporters {
+		for _, tt := range tests {
+			t.Run(exporterName+"/"+tt.name, func(t *testing.T) {
+				path := tt.path(t)
+
+				err := export(testCredential(), path)
+
+				var exportErr ErrFileExportFailed
+				require.ErrorAs(t, err, &exportErr)
+				assert.Equal(t, path, exportErr.Path)
+				assert.Error(t, exportErr.Cause)
+			})
+		}
+	}
+}
+
+// TestDelivery_ToQRCodeFile_ContentMatchesToQRCode964 verifies the file
+// holds exactly the PNG bytes ToQRCode produces.
+func TestDelivery_ToQRCodeFile_ContentMatchesToQRCode964(t *testing.T) {
+	delivery := NewDelivery(DefaultDeliveryConfig())
+	cred := testCredential()
+	path := filepath.Join(t.TempDir(), "nested", "cred.png")
+
+	require.NoError(t, delivery.ToQRCodeFile(cred, path))
+
+	written, err := os.ReadFile(path)
+	require.NoError(t, err)
+	expected, err := delivery.ToQRCode(cred)
+	require.NoError(t, err)
+	assert.Equal(t, expected, written)
 }

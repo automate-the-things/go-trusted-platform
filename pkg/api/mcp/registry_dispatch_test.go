@@ -16,7 +16,9 @@ package mcp
 import (
 	"context"
 	"errors"
+	"math"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -218,6 +220,67 @@ func TestToolRegistry_ExecuteTool_RegistryList_ForwardsEveryArgument(t *testing.
 	}
 	if !reflect.DeepEqual(stub.lastListQuery, want) {
 		t.Errorf("query = %+v, want %+v", stub.lastListQuery, want)
+	}
+}
+
+// TestToolRegistry_ExecuteTool_RegistryList_NumberArguments: a number that
+// does not fit its field is refused by an error that names the argument, and
+// the provider is not called. A decimal string and a missing argument go on
+// reaching the provider.
+func TestToolRegistry_ExecuteTool_RegistryList_NumberArguments(t *testing.T) {
+	fields := map[string]func(RegistryListQuery) int32{
+		"artifact_type": func(q RegistryListQuery) int32 { return q.ArtifactType },
+		"limit":         func(q RegistryListQuery) int32 { return q.Limit },
+		"offset":        func(q RegistryListQuery) int32 { return q.Offset },
+	}
+	cases := []struct {
+		name    string
+		value   interface{}
+		missing bool
+		want    int32
+		refused bool
+	}{
+		{name: "negative", value: float64(-1), refused: true},
+		{name: "fraction", value: 1.5, refused: true},
+		{name: "above the range", value: float64(math.MaxInt32) + 1, refused: true},
+		{name: "wraps to a small number", value: float64(1<<32 + 5), refused: true},
+		{name: "text", value: "many", refused: true},
+		{name: "largest", value: float64(math.MaxInt32), want: math.MaxInt32},
+		{name: "decimal string", value: "3", want: 3},
+		{name: "missing", missing: true},
+	}
+	for key, field := range fields {
+		for _, tc := range cases {
+			t.Run(key+" "+tc.name, func(t *testing.T) {
+				stub := &registryStubProvider{}
+				registry := NewToolRegistry(&registryCombinedProvider{
+					mockServiceProvider:  newMockServiceProvider(),
+					registryStubProvider: stub,
+				}, logging.DefaultLogger())
+				args := map[string]interface{}{"repository": "platform/gateway"}
+				if !tc.missing {
+					args[key] = tc.value
+				}
+
+				_, err := registry.ExecuteTool(context.Background(), "platform_registry_list", args)
+				if tc.refused {
+					var invalid ErrInvalidArgument
+					if !errors.As(err, &invalid) || !strings.Contains(err.Error(), key) {
+						t.Errorf("error = %v (%T), want ErrInvalidArgument naming %s", err, err, key)
+					}
+					if stub.lastCall != "" {
+						t.Errorf("the provider was called with %+v", stub.lastListQuery)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if stub.lastCall != "list" || field(stub.lastListQuery) != tc.want {
+					t.Errorf("call = %q with %+v, want %s %d", stub.lastCall, stub.lastListQuery, key, tc.want)
+				}
+			})
+		}
 	}
 }
 

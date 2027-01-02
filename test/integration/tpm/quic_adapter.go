@@ -28,6 +28,8 @@ import (
 	"github.com/jeremyhahn/go-codec"
 	"github.com/jeremyhahn/go-codec/pkg/factory"
 	quicapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
+	pb "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	idevidsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/idevid"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
 	quicgo "github.com/quic-go/quic-go"
@@ -722,6 +724,19 @@ func (q *QUICAdapter) EventLog(ctx context.Context) (*EventLogResult, error) {
 	}
 
 	return result, nil
+}
+
+// IDevIDChain reads the IDevID certificate chain over QUIC.
+func (q *QUICAdapter) IDevIDChain(ctx context.Context) (*idevidsvc.IDevIDChain, error) {
+	resp, err := q.sendCategoryRequest(ctx, quicwire.SubOpTPM2IDevIDChain, nil)
+	if err != nil {
+		return nil, err
+	}
+	var chain pb.GetIDevIDChainResponse
+	if err := quicwire.DecodePayload(resp.Payload, &chain); err != nil {
+		return nil, ErrQUICTPMDecodeFailed{Operation: "IDevIDChain", Err: err}
+	}
+	return idevidsvc.IDevIDChainFromProto(&chain), nil
 }
 
 // Ensure QUICAdapter implements TPMCommands interface.

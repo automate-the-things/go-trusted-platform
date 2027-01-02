@@ -121,8 +121,8 @@ profile_id: "42"
 provision_id: run-1
 status: installing
 message: installing the system
-started_at: 2026-12-01T10:00:00Z
-updated_at: 2026-12-01T10:05:00Z
+started_at: "2026-12-01T10:00:00Z"
+updated_at: "2026-12-01T10:05:00Z"
 `, run(t, yamlGetFlags(), "42"))
 	})
 }

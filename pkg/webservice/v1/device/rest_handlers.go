@@ -699,6 +699,8 @@ func (h *CRUDHandler) deviceToResponse(d *entities.Device) *DeviceResponse {
 		State:      string(d.State),
 
 		LastHeartbeatAddr: d.LastHeartbeatAddr,
+		Hostname:          d.Hostname,
+		NetworkPortID:     d.NetworkPortID,
 	}
 	if !d.CreatedAt.IsZero() {
 		t := d.CreatedAt

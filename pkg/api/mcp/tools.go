@@ -519,13 +519,14 @@ func (r *ToolRegistry) registerDeviceTools() {
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
-				"serial":       map[string]interface{}{"type": "string", "description": "Device serial number"},
-				"model":        map[string]interface{}{"type": "string", "description": "Device model"},
-				"ek_cert":      map[string]interface{}{"type": "string", "description": "PEM TPM endorsement key certificate"},
-				"attest_pub":   map[string]interface{}{"type": "string", "description": "Attestation public key"},
-				"attest_cert":  map[string]interface{}{"type": "string", "description": "PEM attestation key certificate issued by the platform CA"},
-				"signing_pub":  map[string]interface{}{"type": "string", "description": "Signing public key"},
-				"hash_algo_id": map[string]interface{}{"type": "integer", "description": "TPM hash algorithm identifier"},
+				"serial":          map[string]interface{}{"type": "string", "description": "Device serial number"},
+				"model":           map[string]interface{}{"type": "string", "description": "Device model"},
+				"ek_cert":         map[string]interface{}{"type": "string", "description": "PEM TPM endorsement key certificate"},
+				"attest_pub":      map[string]interface{}{"type": "string", "description": "Attestation public key"},
+				"attest_cert":     map[string]interface{}{"type": "string", "description": "PEM attestation key certificate issued by the platform CA"},
+				"signing_pub":     map[string]interface{}{"type": "string", "description": "Signing public key"},
+				"hash_algo_id":    map[string]interface{}{"type": "integer", "description": "TPM hash algorithm identifier"},
+				"network_port_id": map[string]interface{}{"type": "string", "description": "Network port, recorded by activation only: a register that names one is refused"},
 			},
 			"required": []string{"serial"},
 		},
@@ -585,9 +586,10 @@ func (r *ToolRegistry) registerDeviceTools() {
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
-				"device_id": map[string]interface{}{"type": "string", "description": "Device ID"},
-				"model":     map[string]interface{}{"type": "string", "description": "New device model"},
-				"serial":    map[string]interface{}{"type": "string", "description": "New device serial number"},
+				"device_id":       map[string]interface{}{"type": "string", "description": "Device ID"},
+				"model":           map[string]interface{}{"type": "string", "description": "New device model"},
+				"serial":          map[string]interface{}{"type": "string", "description": "New device serial number; refused for a device with a network port"},
+				"network_port_id": map[string]interface{}{"type": "string", "description": "Network port the device has; an update that names another one is refused"},
 			},
 			"required": []string{"device_id"},
 		},
@@ -754,6 +756,8 @@ func (r *ToolRegistry) registerSDNTools() {
 			"properties": map[string]interface{}{},
 		},
 	})
+
+	r.registerSDNTopologyTool()
 
 	r.addTool(mcpwire.ToolDefinition{
 		Name:        "sdn_create_bridge",
@@ -1213,22 +1217,31 @@ func (r *ToolRegistry) registerCATools() {
 
 	r.addTool(mcpwire.ToolDefinition{
 		Name:        "ca_list",
-		Description: "List certificates issued by the Certificate Authority",
+		Description: "List one page of the CA's certificates: the root, the intermediate, then the issued ones",
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
+				"page": map[string]interface{}{
+					"type":        "integer",
+					"description": "Page number, from 1",
+					"default":     1,
+				},
 				"limit": map[string]interface{}{
 					"type":        "integer",
-					"description": "Maximum number of certificates to return",
+					"description": "Certificates per page, at most 1000",
 					"default":     50,
-				},
-				"cursor": map[string]interface{}{
-					"type":        "string",
-					"description": "Pagination cursor for fetching next page",
 				},
 				"status": map[string]interface{}{
 					"type":        "string",
-					"description": "Filter by certificate status (VALID, EXPIRED, REVOKED)",
+					"description": "Filter by certificate status (VALID, EXPIRED, REVOKED, PENDING)",
+				},
+				"type": map[string]interface{}{
+					"type":        "string",
+					"description": "Filter by certificate type (SERVER, CLIENT, CA, CODE_SIGNING, EMAIL)",
+				},
+				"issuer": map[string]interface{}{
+					"type":        "string",
+					"description": "Filter by the issuer's common name",
 				},
 			},
 		},
@@ -1478,6 +1491,8 @@ func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[st
 		return r.executeSDNSetPortState(ctx, args)
 	case "sdn_list_bridges":
 		return r.executeSDNListBridges(ctx, args)
+	case sdnTopologyTool:
+		return r.executeSDNGetTopology(ctx, args)
 	case "sdn_create_bridge":
 		return r.executeSDNCreateBridge(ctx, args)
 	case "sdn_delete_bridge":
@@ -1748,6 +1763,8 @@ func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[st
 		return r.executeIDevIDInstallCert(ctx, args)
 	case "idevid_get_cert":
 		return r.executeIDevIDGetCert(ctx, args)
+	case "idevid_get_chain":
+		return r.executeIDevIDGetChain(ctx, args)
 	case "idevid_delete_cert":
 		return r.executeIDevIDDeleteCert(ctx, args)
 	case "idevid_exists":

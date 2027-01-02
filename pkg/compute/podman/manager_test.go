@@ -735,3 +735,52 @@ func (a *testAttestor) GetMeasurementLog(ctx context.Context, containerID string
 func (a *testAttestor) VerifyQuote(ctx context.Context, quote *ContainerQuote, expectedPCR []byte) error {
 	return nil
 }
+
+// TestPodmanManager_InspectImage_Success verifies basic image inspection.
+func TestPodmanManager_InspectImage_Success(t *testing.T) {
+	mgr := createInitializedTestManager(t)
+
+	img, err := mgr.InspectImage(context.Background(), "test:latest")
+	require.NoError(t, err)
+	assert.NotNil(t, img)
+	assert.Equal(t, "test:latest", img.ID)
+}
+
+// TestPodmanManager_ListImages_Success verifies listing images.
+func TestPodmanManager_ListImages_Success(t *testing.T) {
+	mgr := createInitializedTestManager(t)
+
+	images, err := mgr.ListImages(context.Background())
+	require.NoError(t, err)
+	assert.NotNil(t, images)
+}
+
+// TestPodmanManager_GetContainerLogs_WithSinceParam verifies logs with since time.
+func TestPodmanManager_GetContainerLogs_WithSinceParam(t *testing.T) {
+	mgr := createInitializedTestManager(t)
+
+	since := time.Now().Add(-1 * time.Hour)
+	logs, err := mgr.GetContainerLogs(context.Background(), "some-container", false, &since)
+	require.NoError(t, err)
+	assert.NotNil(t, logs)
+	assert.Equal(t, "some-container", logs.ContainerID)
+	assert.Equal(t, since, logs.Since)
+}
+
+// TestPodmanManager_GetContainerLogs_NilSince verifies logs without since time.
+func TestPodmanManager_GetContainerLogs_NilSince(t *testing.T) {
+	mgr := createInitializedTestManager(t)
+
+	logs, err := mgr.GetContainerLogs(context.Background(), "some-container", false, nil)
+	require.NoError(t, err)
+	assert.NotNil(t, logs)
+	assert.Equal(t, "some-container", logs.ContainerID)
+}
+
+// TestPodmanManager_GetAttestor verifies attestor accessor.
+func TestPodmanManager_GetAttestor(t *testing.T) {
+	mgr, err := NewPodmanManager(nil)
+	require.NoError(t, err)
+
+	assert.Nil(t, mgr.GetAttestor())
+}

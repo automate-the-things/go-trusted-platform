@@ -40,7 +40,22 @@ type fakeComputeClient struct {
 	logsEntries []*platformv1.LogEntry
 	logsErr     error
 
+	readVMLogsReq        *platformv1.ReadVMLogsRequest
+	readContainerLogsReq *platformv1.ReadContainerLogsRequest
+	readLogsResp         *platformv1.ReadLogsResponse
+	readLogsErr          error
+
 	createResp *platformv1.CreateContainerResponse
+}
+
+func (f *fakeComputeClient) ReadVMLogs(_ context.Context, in *platformv1.ReadVMLogsRequest, _ ...grpc.CallOption) (*platformv1.ReadLogsResponse, error) {
+	f.readVMLogsReq = in
+	return f.readLogsResp, f.readLogsErr
+}
+
+func (f *fakeComputeClient) ReadContainerLogs(_ context.Context, in *platformv1.ReadContainerLogsRequest, _ ...grpc.CallOption) (*platformv1.ReadLogsResponse, error) {
+	f.readContainerLogsReq = in
+	return f.readLogsResp, f.readLogsErr
 }
 
 func (f *fakeComputeClient) CreateContainer(ctx context.Context, in *platformv1.CreateContainerRequest, opts ...grpc.CallOption) (*platformv1.CreateContainerResponse, error) {

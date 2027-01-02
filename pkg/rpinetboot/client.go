@@ -14,6 +14,7 @@
 package rpinetboot
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -29,6 +30,7 @@ import (
 	"github.com/pin/tftp/v3"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/util"
 )
 
 // DHCP ports, as the bootloader uses them.
@@ -272,6 +274,9 @@ func (o *Options) request(offer *dhcpv4.DHCPv4) (*dhcpv4.DHCPv4, error) {
 // exchange sends msg and waits for a reply accept approves, re-sending
 // every DHCPRequestTimeout until deadline or the context ends.
 func exchange(ctx context.Context, conn net.PacketConn, o *Options, msg *dhcpv4.DHCPv4, deadline time.Time, accept func(*dhcpv4.DHCPv4) bool) (*dhcpv4.DHCPv4, error) {
+	// The probe owns conn and opens one per run, so closing it is what ends
+	// a wait at once: a read deadline could be overwritten by the next wait.
+	defer context.AfterFunc(ctx, func() { _ = conn.Close() })()
 	buf := make([]byte, 1500)
 	for attempt := 1; ; attempt++ {
 		if time.Now().After(deadline) {
@@ -282,25 +287,22 @@ func exchange(ctx context.Context, conn net.PacketConn, o *Options, msg *dhcpv4.
 		}
 		o.Logger.Debug("Sending", "type", msg.MessageType().String(), "attempt", attempt, "xid", msg.TransactionID.String())
 		if _, err := conn.WriteTo(msg.ToBytes(), o.DHCPServerAddr); err != nil {
-			return nil, err
+			return nil, cmp.Or(ctx.Err(), err)
 		}
 		retryAt := time.Now().Add(o.DHCPRequestTimeout)
 		if retryAt.After(deadline) {
 			retryAt = deadline
 		}
-		if d, ok := ctx.Deadline(); ok && d.Before(retryAt) {
-			retryAt = d
-		}
 		for time.Now().Before(retryAt) {
 			if err := conn.SetReadDeadline(retryAt); err != nil {
-				return nil, err
+				return nil, cmp.Or(ctx.Err(), err)
 			}
 			n, from, err := conn.ReadFrom(buf)
 			if err != nil {
-				if errors.Is(err, os.ErrDeadlineExceeded) || isTimeout(err) {
+				if errors.Is(err, os.ErrDeadlineExceeded) || util.IsTimeout(err) {
 					break
 				}
-				return nil, err
+				return nil, cmp.Or(ctx.Err(), err)
 			}
 			reply, err := dhcpv4.FromBytes(buf[:n])
 			if err != nil || reply.OpCode != dhcpv4.OpcodeBootReply || reply.TransactionID != msg.TransactionID {
@@ -312,12 +314,6 @@ func exchange(ctx context.Context, conn net.PacketConn, o *Options, msg *dhcpv4.
 			}
 		}
 	}
-}
-
-// isTimeout reports a read-deadline error from a net.PacketConn.
-func isTimeout(err error) bool {
-	var ne net.Error
-	return errors.As(err, &ne) && ne.Timeout()
 }
 
 // tftpServerOf is the server the bootloader fetches from: siaddr, else
@@ -387,7 +383,7 @@ func fetchWithPrefix(ctx context.Context, o *Options, client *tftp.Client, prefi
 		if err := ctx.Err(); err != nil {
 			return fr, nil, &TFTPError{File: path, Err: err}
 		}
-		data, err := fetchOne(o, client, path)
+		data, err := fetchOne(ctx, o, client, path)
 		if err == nil {
 			fr.Bytes = int64(len(data))
 			sum := sha256.Sum256(data)
@@ -407,12 +403,15 @@ func fetchWithPrefix(ctx context.Context, o *Options, client *tftp.Client, prefi
 	return fr, nil, &TFTPError{File: spec.Name, Err: errFileNotFound}
 }
 
-// fetchOne downloads one path within TFTPFileTimeout.
-func fetchOne(o *Options, client *tftp.Client, path string) ([]byte, error) {
+// fetchOne downloads one path within TFTPFileTimeout, or until ctx ends.
+func fetchOne(ctx context.Context, o *Options, client *tftp.Client, path string) ([]byte, error) {
 	type result struct {
 		data []byte
 		err  error
 	}
+	// A transfer that is given up ends at its next block.
+	transfer, cancel := context.WithCancel(ctx)
+	defer cancel()
 	done := make(chan result, 1)
 	go func() {
 		wt, err := client.Receive(path, "octet")
@@ -420,7 +419,7 @@ func fetchOne(o *Options, client *tftp.Client, path string) ([]byte, error) {
 			done <- result{err: err}
 			return
 		}
-		var sink countingBuffer
+		sink := countingBuffer{ctx: transfer}
 		if _, err := wt.WriteTo(&sink); err != nil {
 			done <- result{err: err}
 			return
@@ -432,15 +431,23 @@ func fetchOne(o *Options, client *tftp.Client, path string) ([]byte, error) {
 	select {
 	case r := <-done:
 		return r.data, r.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	case <-timer.C:
 		return nil, &TimeoutError{What: "tftp " + path, After: o.TFTPFileTimeout}
 	}
 }
 
-// countingBuffer collects a transfer.
-type countingBuffer struct{ data []byte }
+// countingBuffer collects a transfer until its context ends.
+type countingBuffer struct {
+	ctx  context.Context
+	data []byte
+}
 
 func (b *countingBuffer) Write(p []byte) (int, error) {
+	if err := b.ctx.Err(); err != nil {
+		return 0, err
+	}
 	b.data = append(b.data, p...)
 	return len(p), nil
 }

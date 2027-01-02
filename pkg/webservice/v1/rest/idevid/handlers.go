@@ -281,6 +281,19 @@ func (h *Handlers) GetIDevIDCertificate(w http.ResponseWriter, r *http.Request) 
 	protorest.WriteSuccess(w, r, h.respWriter, resp)
 }
 
+// GetIDevIDChain handles GET /api/v1/idevid/chain.
+func (h *Handlers) GetIDevIDChain(w http.ResponseWriter, r *http.Request) {
+	if !h.ensureAvailable(w, r) {
+		return
+	}
+	resp, err := h.server.GetIDevIDChain(r.Context(), &platformv1.GetIDevIDChainRequest{})
+	if err != nil {
+		protorest.WriteError(w, r, h.respWriter, err)
+		return
+	}
+	protorest.WriteSuccess(w, r, h.respWriter, resp)
+}
+
 // GetIAKCertificate handles GET /api/v1/idevid/iak/certificate.
 func (h *Handlers) GetIAKCertificate(w http.ResponseWriter, r *http.Request) {
 	if !h.ensureAvailable(w, r) {

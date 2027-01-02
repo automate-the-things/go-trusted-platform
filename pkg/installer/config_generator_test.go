@@ -18,6 +18,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 )
 
@@ -398,4 +400,21 @@ func TestGenerateInstallConfig_KeepsWebUIInstallPath(t *testing.T) {
 	if cfg.OS.WebUIInstallPath != "/srv/web" {
 		t.Errorf("webui_install_path = %q, want /srv/web", cfg.OS.WebUIInstallPath)
 	}
+}
+
+func TestGenerateInstallConfig_WithFIDO2(t *testing.T) {
+	config := &Config{
+		Disk: &DiskConfig{
+			Device: "/dev/sda",
+		},
+		OS: &OSConfig{
+			OS:          OSAlpine,
+			Version:     "3.22",
+			EnableFIDO2: true,
+		},
+	}
+
+	data, err := GenerateInstallConfig(config)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "fido2")
 }

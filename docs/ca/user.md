@@ -129,13 +129,21 @@ long-lived credential.
 platformctl ca renew 0a1b2c3d --days 90
 ```
 
-Renewal revokes the old certificate, rotates its key to new material under the
-same key name, and issues the new certificate on that key. Renewing the same
-certificate again works the same way.
+Renewal rotates the certificate's key to new material under the same key name,
+issues the new certificate on that key, and then revokes the old certificate.
+Renewing the same certificate again works the same way. If the new certificate
+cannot be issued, the old one stays valid and stays in the certificate store,
+but its key may already have been rotated. A revoked certificate cannot be
+renewed. Two renewals of the same certificate run one after the other, and the
+second is refused.
 
 You can renew at any time; the certificate does not have to be near expiry.
 Renewal is therefore also the answer to a suspected key exposure: the old key
-is replaced and the old certificate is revoked in the same step.
+is replaced and the old certificate is revoked in the same command. If the
+command fails, the old certificate may still be valid: run it again with the
+certificate's common name, or revoke the certificate. If the old certificate
+could not be revoked and the new one could not be withdrawn, the new one is the
+one in the store.
 
 **Do not pass `--force` for a TLS certificate.** It does not control when a
 certificate can be renewed; it leaves the old certificate's DNS names, IP
@@ -219,10 +227,6 @@ hour. That is a control, not a fault: back off rather than retrying tightly.
 **`ca init` says the CA is already initialised.**
 It is, and nothing was changed. `--force` is refused: a CA cannot be replaced
 this way.
-
-**A revoked certificate still shows as valid in `ca list`.**
-The list shows only the validity dates, and it does not apply `--status`,
-`--issuer` or `--page`. Use `ca crl --entries` or `ca verify`.
 
 **`ca issue` and `acme renew` disagree about SAN flags.**
 They do. `ca issue` takes `--sans-dns` / `--sans-ips` / `--sans-email` as

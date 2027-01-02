@@ -56,8 +56,9 @@ type proberConfig struct {
 // targetsFunc snapshots the current probe targets.
 type targetsFunc func() []probeTarget
 
-// transitionFunc applies a health transition for a target.
-type transitionFunc func(ctx context.Context, target probeTarget, healthy bool)
+// transitionFunc applies a health transition for a target. An error means
+// the switch still has the target's old health.
+type transitionFunc func(ctx context.Context, target probeTarget, healthy bool) error
 
 // dialFunc is the connection-probe seam (net.DialTimeout in production).
 type dialFunc func(network, address string, timeout time.Duration) (net.Conn, error)
@@ -66,7 +67,8 @@ type dialFunc func(network, address string, timeout time.Duration) (net.Conn, er
 // machine. A backend transitions unhealthy after Fall consecutive failed
 // probes and back to healthy after Rise consecutive successes; every
 // transition is reported through the transition callback, which rebuilds
-// the VIP's select group from the healthy set.
+// the VIP's select group from the healthy set. A refused transition is tried
+// again by the next probe with the same outcome.
 type prober struct {
 	cfg        proberConfig
 	targets    targetsFunc
@@ -137,7 +139,9 @@ func (p *prober) probeAll(ctx context.Context) {
 				slog.String("backend", r.target.backend.String()),
 				slog.Bool("healthy", healthy),
 			)
-			p.transition(ctx, r.target, healthy)
+			if err := p.transition(ctx, r.target, healthy); err != nil {
+				p.undo(r.target, healthy)
+			}
 		}
 	}
 }
@@ -190,6 +194,24 @@ func (p *prober) record(target probeTarget, up bool) (bool, bool) {
 		return true, false
 	}
 	return false, st.healthy
+}
+
+// undo takes back a transition to healthy that was refused. The target is one
+// probe short of its threshold again, so the next probe with the same outcome
+// repeats the transition and one with the other outcome cancels it.
+func (p *prober) undo(target probeTarget, healthy bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	st, ok := p.state[target]
+	if !ok {
+		return
+	}
+	st.healthy = !healthy
+	if healthy {
+		st.successes = p.cfg.Rise - 1
+	} else {
+		st.failures = p.cfg.Fall - 1
+	}
 }
 
 // prune drops state for targets that no longer exist (removed VIPs or

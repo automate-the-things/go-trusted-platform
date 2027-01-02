@@ -120,7 +120,6 @@ gateway.edge.enabled bool
 gateway.edge.listen string
 gateway.edge.max-devices int
 gateway.edge.max-services int
-gateway.edge.p2p bool
 gateway.edge.service-discovery bool
 gateway.enabled bool
 gateway.fhrp.enabled bool
@@ -235,6 +234,8 @@ gateway.overlay.ipsec.ike-burst uint
 gateway.overlay.ipsec.ike-rate uint
 gateway.overlay.ipsec.local-address string
 gateway.overlay.ipsec.replay-window uint
+gateway.overlay.ipsec.single-port.port int
+gateway.overlay.ipsec.single-port.server string
 gateway.overlay.ipsec.static-peers list of string
 gateway.overlay.ipsec.token.handle string
 gateway.overlay.ipsec.token.module string
@@ -465,6 +466,7 @@ sdn.fabric.switches[].ssh-key-path string
 sdn.fabric.switches[].ssh-password secret string
 sdn.fabric.switches[].ssh-port int
 sdn.fabric.switches[].ssh-user string
+sdn.fabric.switches[].transport string
 sdn.fabric.switches[].vendor string
 sdn.gateway.datapath-socket string
 sdn.gateway.enabled bool
@@ -495,6 +497,8 @@ sdn.overlay.ipsec.ike-burst uint
 sdn.overlay.ipsec.ike-rate uint
 sdn.overlay.ipsec.local-address string
 sdn.overlay.ipsec.replay-window uint
+sdn.overlay.ipsec.single-port.port int
+sdn.overlay.ipsec.single-port.server string
 sdn.overlay.ipsec.static-peers list of string
 sdn.overlay.ipsec.token.handle string
 sdn.overlay.ipsec.token.module string

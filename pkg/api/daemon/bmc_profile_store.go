@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
@@ -39,6 +40,39 @@ func (e ErrBMCProfileNilConfig) Error() string {
 	return fmt.Sprintf("device profile %d has no BMC configuration", e.ProfileID)
 }
 
+// errStoredAccountIncomplete indicates that the credential store answered
+// with a record that lacks a user name or a password.
+type errStoredAccountIncomplete struct{}
+
+// Error returns the error message.
+func (errStoredAccountIncomplete) Error() string {
+	return "stored BMC account record is incomplete"
+}
+
+// errStoredAccountRead indicates that the credential store failed to answer.
+// Its text is fixed because it reaches the client; errors.Is and errors.As
+// find the store's error.
+type errStoredAccountRead struct {
+	cause error
+}
+
+// Error returns the error message.
+func (errStoredAccountRead) Error() string {
+	return "stored BMC account could not be read"
+}
+
+// Unwrap returns the store's error.
+func (e errStoredAccountRead) Unwrap() error { return e.cause }
+
+// storedAccountReadError logs the credential store's error and returns the
+// lookup failure for profile id, whose text does not repeat it.
+func storedAccountReadError(ctx context.Context, id uint64, err error) error {
+	slog.ErrorContext(ctx, "bmc: stored account could not be read",
+		slog.Uint64("profile_id", id),
+		slog.String("error", err.Error()))
+	return bmc.ErrProfileLookup{ProfileID: id, Cause: errStoredAccountRead{cause: err}}
+}
+
 // deviceProfileStore adapts a device.DeviceProfileService and an optional
 // app.App into the bmc.ProfileStore interface. It translates DeviceProfile.BMC
 // (entities.BMCConfig) into the *bmc.Config that the bmc.Service requires,
@@ -50,13 +84,13 @@ type deviceProfileStore struct {
 }
 
 // Compile-time check.
-var _ bmc.ProfileStore = (*deviceProfileStore)(nil)
+var _ bmc.ProfileEndpointStore = (*deviceProfileStore)(nil)
 
 // newDeviceProfileStore constructs a deviceProfileStore. tlsProvider may be
 // nil; when non-nil it is injected into every *bmc.Config returned by Get so
 // daemon-mode BMC operations route TLS through the platform trust resolver.
 // credStore may be nil; when non-nil the account stored for the profile's
-// BMC address replaces the profile's own (see profileBMCConfig).
+// BMC address and port replaces the profile's own (see profileBMCConfig).
 func newDeviceProfileStore(profileSvc device.DeviceProfileService, tlsProvider bmc.TLSProvider, credStore bmc.CredentialStore) *deviceProfileStore {
 	return &deviceProfileStore{
 		profileSvc:  profileSvc,
@@ -80,6 +114,42 @@ func bmcProfileLookupError(id uint64, err error) error {
 // maps it into a *bmc.Config. Returns bmc.ErrProfileNotFound when the profile
 // is absent or has no BMC configuration.
 func (s *deviceProfileStore) Get(ctx context.Context, id uint64) (*bmc.Config, error) {
+	profile, err := s.profile(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return profileBMCConfig(ctx, id, profile, s.tlsProvider, s.credStore)
+}
+
+// Endpoint implements bmc.ProfileEndpointStore: it reads the profile alone,
+// never the stored account.
+func (s *deviceProfileStore) Endpoint(ctx context.Context, id uint64) (*bmc.Config, error) {
+	profile, err := s.profile(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	cfg := profileBMCToConfig(profile, s.tlsProvider)
+	cfg.Username, cfg.Password = "", ""
+	return cfg, nil
+}
+
+// Account implements bmc.ProfileEndpointStore: one read of the profile gives
+// both the controller check sees and the one whose account is settled.
+func (s *deviceProfileStore) Account(ctx context.Context, id uint64, check func(*bmc.Config) error) (*bmc.Config, error) {
+	profile, err := s.profile(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	endpoint := profileBMCToConfig(profile, s.tlsProvider)
+	endpoint.Username, endpoint.Password = "", ""
+	if err := check(endpoint); err != nil {
+		return nil, err
+	}
+	return profileBMCConfig(ctx, id, profile, s.tlsProvider, s.credStore)
+}
+
+// profile reads the device profile id, which must have a BMC.
+func (s *deviceProfileStore) profile(ctx context.Context, id uint64) (*entities.DeviceProfile, error) {
 	profile, err := s.profileSvc.Get(ctx, id)
 	if err != nil {
 		return nil, bmcProfileLookupError(id, err)
@@ -87,46 +157,79 @@ func (s *deviceProfileStore) Get(ctx context.Context, id uint64) (*bmc.Config, e
 	if profile.BMC == nil {
 		return nil, bmc.ErrProfileNotFound{ProfileID: id}
 	}
-	return profileBMCConfig(ctx, id, profile, s.tlsProvider, s.credStore)
+	return profile, nil
 }
 
 // profileBMCConfig is the one place a device profile becomes the *bmc.Config
 // a BMC operation or an enrollment uses. It maps the profile with
 // profileBMCToConfig and, when credStore is non-nil, replaces the account
-// with the one stored under the profile's BMC address: the name enrollment
-// stores it under. With no record (bmc.ErrCredentialsNotFound) the profile's
-// own account stays. Any other store failure is bmc.ErrProfileLookup and
-// never falls back to the profile's password, which can be an old one. The
-// error carries the store's error, never a password.
+// with the one stored under bmc.ConfigCredentialName of the profile's BMC
+// config: the name enrollment stores it under. With no record
+// (bmc.ErrCredentialsNotFound) the profile's own account stays. Any other
+// store failure, and a record without a user name or a password, is
+// bmc.ErrProfileLookup and never falls back to the profile's password, which
+// can be an old one. The error's text holds neither a password nor the
+// store's own text. A record with the two passwords of an unfinished rotation
+// is settled first (settleStoredAccount), and its error passes through.
 func profileBMCConfig(ctx context.Context, id uint64, profile *entities.DeviceProfile, tlsProvider bmc.TLSProvider, credStore bmc.CredentialStore) (*bmc.Config, error) {
 	cfg := profileBMCToConfig(profile, tlsProvider)
 	if credStore == nil || cfg.Address == "" {
 		return cfg, nil
 	}
-	creds, err := credStore.Get(ctx, cfg.Address)
-	if err != nil {
-		var notFound bmc.ErrCredentialsNotFound
-		if errors.As(err, &notFound) {
-			return cfg, nil
-		}
-		return nil, bmc.ErrProfileLookup{ProfileID: id, Cause: err}
+	name := bmc.ConfigCredentialName(cfg)
+	creds, err := credStore.Get(ctx, name)
+	if err != nil && !errors.As(err, new(bmc.ErrCredentialsNotFound)) {
+		return nil, storedAccountReadError(ctx, id, err)
 	}
-	if creds == nil {
+	if creds != nil && creds.Pending != nil {
+		creds.Destroy()
+		creds, err = settleStoredAccount(ctx, id, name, cfg, credStore)
+	}
+	if errors.As(err, new(bmc.ErrCredentialsNotFound)) {
 		return cfg, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if creds == nil || creds.Password == nil {
+		return nil, bmc.ErrProfileLookup{ProfileID: id, Cause: errStoredAccountIncomplete{}}
 	}
 	defer creds.Destroy()
 	cfg.Username = creds.Username
-	if creds.Password == nil {
-		cfg.Password = ""
-		return cfg, nil
-	}
 	if err := creds.Password.Open(func(pw []byte) error {
 		cfg.Password = string(pw)
 		return nil
 	}); err != nil {
-		return nil, bmc.ErrProfileLookup{ProfileID: id, Cause: err}
+		return nil, storedAccountReadError(ctx, id, err)
+	}
+	if cfg.Username == "" || cfg.Password == "" {
+		return nil, bmc.ErrProfileLookup{ProfileID: id, Cause: errStoredAccountIncomplete{}}
 	}
 	return cfg, nil
+}
+
+// credentialSettler is a credential store that settles an uncertain
+// credential.
+type credentialSettler interface {
+	Settle(ctx context.Context, profileID uint64, name string, cfg *bmc.Config) (*bmc.Credentials, error)
+}
+
+// Compile-time check.
+var _ credentialSettler = (*bmc.CredentialSettler)(nil)
+
+// settleStoredAccount returns the account stored under name after the
+// controller of cfg has shown which of its two passwords it has. A store that
+// cannot settle leaves the credential uncertain: neither password is used.
+func settleStoredAccount(ctx context.Context, id uint64, name string, cfg *bmc.Config, credStore bmc.CredentialStore) (*bmc.Credentials, error) {
+	settler, ok := credStore.(credentialSettler)
+	if !ok {
+		return nil, bmc.ErrCredentialUncertain{Name: name}
+	}
+	creds, err := settler.Settle(ctx, id, name, cfg)
+	if errors.As(err, new(bmc.ErrCredentialSettleStore)) {
+		return nil, bmc.ErrProfileLookup{ProfileID: id, Cause: err}
+	}
+	return creds, err
 }
 
 // profileBMCToConfig maps entities.BMCConfig into *bmc.Config. The tlsProvider

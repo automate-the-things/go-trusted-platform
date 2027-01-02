@@ -115,7 +115,13 @@ The server side still serves TLS inside NBD on the provisioning segment
 The node side is partly built:
 
 - **Built:** `bootstrap.yaml` accepts `boot_model: diskless-nbd` on a
-  Raspberry Pi, and the bootstrap server puts `platform_boot_model=diskless-nbd`
+  Raspberry Pi (aarch64) and on a generic x86_64 node, and refuses it on a
+  generic aarch64 node. When `platformctl` runs in FIPS mode it refuses the
+  model on every node: on aarch64 because the FIPS kernel and OpenSSL provider
+  are built for x86_64 only, on x86_64 because a FIPS build has no tunnel for
+  the root device. Each refusal is an `ErrInvalidNodePlatform` that names what
+  is missing (`validateDisklessNBD`, `pkg/bootstrap/node_platform.go`). The
+  bootstrap server puts `platform_boot_model=diskless-nbd`
   on that node's installer command line. The installer accepts that value only
   with exactly one well-formed `platform_nbd_server`; any other unknown model is
   still refused as its first step, before it clears the TPM or touches a disk.
@@ -466,6 +472,34 @@ life. Six boundaries, in the order they are crossed.
    sealed to the node's TPM, protects it at rest from the boot server itself.
    Whoever holds the boot server holds every node's ciphertext and can deny
    service, but cannot read a root.
+
+### The login at the screen
+
+When the link of a node is down, a person at its screen logs in with the
+hardware key that was registered at the installation (`pkg/installer/console_login.go`,
+`cmd/platform-login`).
+
+- **Registration.** The enrollment of the FIDO2 key for the disk also keeps the
+  credential's ID, its public key, its relying party and the account it logs in
+  to in `/etc/platform-login.json`, which root owns and only root can write. It
+  holds no secret. The disk's use of the key does not change.
+- **Terminals.** With a registration, `tty1` to `tty6` start `platform-login`
+  in the place of the password prompt. The serial line of the controller's
+  console keeps the password, because no hardware key can be plugged in there.
+- **The check.** Each attempt has the key sign a new random challenge.
+  `platform-login` verifies the signature with the registered public key, the
+  relying party, the challenge, the touch and the user verification that the
+  PIN gives. Anything else, and a registration that is missing or cannot be
+  read, is refused; there is no other way in on these terminals.
+- **Audit.** Each attempt, accepted or refused, is one line in
+  `/var/log/platformd/audit.log` with the account and the credential and never
+  the PIN. When that file cannot be written the line goes to the kernel log. An
+  attempt that neither takes is refused. The record is made on the node alone,
+  so a login works while the network and platformd are down.
+- **Without a registration** every terminal asks for the password. That is a
+  node installed without a key, with a key that has no PIN, or from a medium
+  that was built without `platform-login`. An image that is written without an
+  installation registers no key.
 
 ## 7. What this feature deliberately does not do
 

@@ -17,6 +17,7 @@ package gcp
 
 import (
 	"context"
+	"errors"
 
 	gce "cloud.google.com/go/compute/apiv1"
 	computepb "cloud.google.com/go/compute/apiv1/computepb"
@@ -28,6 +29,10 @@ import (
 // orchestrator. Every long-running Operation is waited on inside the concrete
 // implementation so the seam exposes only settled values; unit tests provide a
 // fake that never touches the network or the Operation machinery.
+//
+// StartInstance, StopInstance, InsertDisk, AttachDisk and DetachDisk return an
+// *operationError when GCE accepted the call and its operation then failed or
+// was not waited for to its end.
 type gceAPI interface {
 	// InsertInstance creates an instance, waits for the operation to settle,
 	// and returns the freshly-read instance.
@@ -47,6 +52,8 @@ type gceAPI interface {
 
 	// InsertDisk creates a zonal disk (used to restore from a snapshot).
 	InsertDisk(ctx context.Context, disk *computepb.Disk) error
+	GetDisk(ctx context.Context, diskName string) (*computepb.Disk, error)
+	DeleteDisk(ctx context.Context, diskName string) error
 	AttachDisk(ctx context.Context, instanceName string, disk *computepb.AttachedDisk) error
 	DetachDisk(ctx context.Context, instanceName, deviceName string) error
 
@@ -122,7 +129,7 @@ func (c *gceClients) StartInstance(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	return op.Wait(ctx)
+	return waitOperation(ctx, op)
 }
 
 // StopInstance implements gceAPI.
@@ -135,7 +142,7 @@ func (c *gceClients) StopInstance(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	return op.Wait(ctx)
+	return waitOperation(ctx, op)
 }
 
 // DeleteInstance implements gceAPI.
@@ -253,6 +260,28 @@ func (c *gceClients) InsertDisk(ctx context.Context, disk *computepb.Disk) error
 	if err != nil {
 		return err
 	}
+	return waitOperation(ctx, op)
+}
+
+// GetDisk implements gceAPI.
+func (c *gceClients) GetDisk(ctx context.Context, diskName string) (*computepb.Disk, error) {
+	return c.disks.Get(ctx, &computepb.GetDiskRequest{
+		Project: c.project,
+		Zone:    c.zone,
+		Disk:    diskName,
+	})
+}
+
+// DeleteDisk implements gceAPI.
+func (c *gceClients) DeleteDisk(ctx context.Context, diskName string) error {
+	op, err := c.disks.Delete(ctx, &computepb.DeleteDiskRequest{
+		Project: c.project,
+		Zone:    c.zone,
+		Disk:    diskName,
+	})
+	if err != nil {
+		return err
+	}
 	return op.Wait(ctx)
 }
 
@@ -267,7 +296,7 @@ func (c *gceClients) AttachDisk(ctx context.Context, instanceName string, disk *
 	if err != nil {
 		return err
 	}
-	return op.Wait(ctx)
+	return waitOperation(ctx, op)
 }
 
 // DetachDisk implements gceAPI.
@@ -281,7 +310,46 @@ func (c *gceClients) DetachDisk(ctx context.Context, instanceName, deviceName st
 	if err != nil {
 		return err
 	}
-	return op.Wait(ctx)
+	return waitOperation(ctx, op)
+}
+
+// operationError is the failed wait for an operation GCE accepted. The
+// operation may still take effect.
+type operationError struct {
+	// wait waits for the operation again; done reports whether it has ended.
+	wait func(context.Context) error
+	done func() bool
+	err  error
+}
+
+func (e *operationError) Error() string { return e.err.Error() }
+
+func (e *operationError) Unwrap() error { return e.err }
+
+// waitOperation waits for op and keeps it in the error when the wait fails.
+func waitOperation(ctx context.Context, op *gce.Operation) error {
+	if err := op.Wait(ctx); err != nil {
+		return &operationError{
+			wait: func(ctx context.Context) error { return op.Wait(ctx) },
+			done: op.Done,
+			err:  err,
+		}
+	}
+	return nil
+}
+
+// settleOperation waits until the operation behind a failed call has ended,
+// whether it succeeded or not. An err without an operation has nothing to wait
+// for.
+func settleOperation(ctx context.Context, err error) error {
+	var pending *operationError
+	if !errors.As(err, &pending) || pending.done() {
+		return nil
+	}
+	if err := pending.wait(ctx); err != nil && !pending.done() {
+		return &APIError{Op: "WaitOperation", Err: err}
+	}
+	return nil
 }
 
 // Close releases the three underlying REST clients.

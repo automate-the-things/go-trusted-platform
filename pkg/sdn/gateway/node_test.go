@@ -19,6 +19,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -422,11 +423,8 @@ func TestGateway_ActiveServices(t *testing.T) {
 	defer gw.Stop(context.Background())
 
 	services := gw.ActiveServices()
-	if len(services) != 2 {
-		t.Fatalf("expected 2 active services, got %d: %v", len(services), services)
-	}
-	if services[0] != ServiceFirewall || services[1] != ServiceTunnels {
-		t.Errorf("services = %v, want [firewall tunnels] in declared order", services)
+	if want := []string{ServiceRIB, ServiceFirewall, ServiceTunnels}; !slices.Equal(services, want) {
+		t.Errorf("services = %v, want %v in declared order", services, want)
 	}
 }
 

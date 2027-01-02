@@ -14,16 +14,19 @@
 package deviceclass
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"testing"
 
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 )
@@ -48,6 +51,8 @@ func TestCode(t *testing.T) {
 		{"DAO index miss", quicbaas.ErrNotFoundByIndex{EntityType: "device", IndexField: "Serial", Value: "x"}, codes.NotFound},
 		{"datastore miss", datastore.ErrRecordNotFound, codes.NotFound},
 		{"store miss", sdkerrors.NewNotFound("kv.Delete", "no such key"), codes.NotFound},
+		{"network port not assignable", &device.WrappedError{Msg: "update", Err: device.ErrNetworkPortNotAssignable{NetworkPortID: "p"}}, codes.InvalidArgument},
+		{"bound device identity", &device.WrappedError{Msg: "create", Err: boundIdentityRefusal(t)}, codes.InvalidArgument},
 		{"taken serial", device.ErrDeviceSerialExists{Serial: "SN"}, codes.AlreadyExists},
 		{"store conflict", sdkerrors.NewAlreadyExists("kv.Put", "key is taken"), codes.AlreadyExists},
 		{"fault saying not found", errors.New("leader not found"), codes.Internal},
@@ -62,4 +67,19 @@ func TestCode(t *testing.T) {
 			assert.Equal(t, tc.want, Code(wrapped))
 		})
 	}
+}
+
+// boundIdentityRefusal returns the device service's refusal of a create that
+// names another serial for a device with a network port.
+func boundIdentityRefusal(t *testing.T) error {
+	t.Helper()
+	ctx := context.Background()
+	storage := quicbaas.NewMockStorage()
+	require.NoError(t, storage.Start(ctx))
+	service, err := device.NewService(device.NewDatastore(storage, logging.DefaultLogger()))
+	require.NoError(t, err)
+	require.NoError(t, service.Save(ctx, &entities.Device{ID: 1, Serial: "SN-1", NetworkPortID: "tap-1"}))
+	err = service.Create(ctx, &entities.Device{ID: 1, Serial: "SN-2"})
+	require.ErrorContains(t, err, "its serial cannot be changed by a request")
+	return err
 }

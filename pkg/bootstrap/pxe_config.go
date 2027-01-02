@@ -14,6 +14,7 @@
 package bootstrap
 
 import (
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -29,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/installer"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/switch/transport"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/trust"
 	"gopkg.in/yaml.v3"
 )
@@ -729,6 +731,9 @@ type SwitchConfig struct {
 	Host   string `yaml:"host"`
 	User   string `yaml:"user"`
 	SSHKey string `yaml:"ssh_key"`
+	// Transport names the transport that reaches the switch. Empty is SSH.
+	// A name that is not registered is refused when the config is checked.
+	Transport string `yaml:"transport,omitempty"`
 	// KnownHostsPath is the directory of pinned SSH host-key envelopes the
 	// orchestrator uses to verify the switch host key. Switch SSH is
 	// fail-closed: without provisioned pins the switch phase errors rather
@@ -1330,6 +1335,11 @@ func (c *BootstrapConfig) ValidateDefinition() error {
 	}
 	if _, err := c.NetworkPlan(); err != nil {
 		return err
+	}
+	if c.Switch != nil {
+		if _, err := transport.Configured(c.Switch.Transport); err != nil {
+			return fmt.Errorf("bootstrap: switch.transport: %w", err)
+		}
 	}
 	if c.Platform.Domain == "" {
 		return ErrMissingRequiredField{Field: "platform.domain"}

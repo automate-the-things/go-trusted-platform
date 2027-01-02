@@ -14,7 +14,8 @@ The CA configuration is part of the main platform configuration file:
 # /etc/trusted-platform/config.yaml
 
 certificate-authority:
-  # Index of the issuing CA in the identity array (0 = root, 1 = first intermediate)
+  # Index of the issuing CA in the identity array: 1 = the intermediate
+  # (see "Issuing CA and path lengths" below)
   selected-ca: 1
 
   # Upstream field; platformd does NOT forward it (see note below)
@@ -52,6 +53,7 @@ certificate-authority:
           password: "kms://ca/root/keys/0/password?ensure=true&len=32&enc=base64"
           platform-policy: true
       valid: 50                     # Validity in years
+      max-path-length: 1            # One CA, the intermediate, may follow the root
       subject:
         cn: root-ca.example.com
         organization: Example Corp
@@ -85,6 +87,7 @@ certificate-authority:
           password: "kms://ca/issuing/keys/0/password?ensure=true&len=32&enc=base64"
           platform-policy: true
       valid: 10
+      max-path-length-zero: true
       subject:
         cn: ca01.example.com
         organization: Example Corp
@@ -100,6 +103,30 @@ certificate-authority:
         email:
           - admin@example.com
 ```
+
+### Issuing CA and path lengths
+
+`selected-ca` is the index in `identity` of the CA that issues the platform's
+certificates. The hierarchy has two levels: the root signs the intermediate, and
+the intermediate signs every leaf.
+
+| `selected-ca` | Identities | Issuer |
+|---------------|------------|--------|
+| `1` | root and intermediate | The intermediate. Every shipped configuration sets this |
+| `0` or absent | root and intermediate | The intermediate: the root never issues leaves |
+| `0` or absent | root only | The root, because there is no other CA |
+| anything else | any | Refused at start: the index names no CA platformd builds |
+
+The path length constraint (RFC 5280 §4.2.1.9) is the number of CA certificates
+that may follow a CA in a chain. The shipped configurations set it on both CAs:
+
+- root: `max-path-length: 1`, so only the intermediate may follow it;
+- intermediate: `max-path-length-zero: true`, which writes `pathlen:0`. A chain
+  with a further CA beneath the intermediate fails verification.
+  `max-path-length: 0` alone means "no constraint", so the zero needs its own key.
+
+The constraints are written when a CA certificate is created. Changing the keys
+does not change a CA certificate that already exists.
 
 Two fields of the upstream `CAConfig` schema have no effect in platformd today:
 
@@ -306,6 +333,7 @@ certificate-authority:
           password: "kms://ca/issuing/keys/1/password?ensure=true&len=32&enc=base64"
           platform-policy: true
       valid: 10
+      max-path-length-zero: true
       subject:
         cn: ca01.example.com
         organization: Example Corp
@@ -437,7 +465,7 @@ to go-xkms through the go-quicbaas CA builder. The set contains:
 | Anchor | Why it is trusted |
 |--------|-------------------|
 | TPM manufacturer roots | They sign the EK certificates of discrete and firmware TPMs. |
-| TPM endorsement intermediate | It issues the EK certificates that the platform creates. A platform-issued EK certificate is an EK credential whose issuer is not the TPM manufacturer (TCG EK Credential Profile v2.6 §2.2). |
+| TPM endorsement intermediate | It issues the EK certificates that the platform creates. A platform-issued EK certificate is an EK credential whose issuer is not the TPM manufacturer (TCG EK Credential Profile 2.7 §2.2). |
 | Platform intermediate (interim) | It is recorded as the platform EK anchor until the endorsement intermediate is the default EK issuer, and is then removed. |
 
 The platform root is never an anchor. An EK certificate signed directly by the
@@ -462,7 +490,7 @@ platform's AK issuer. The seed is set in production code and replaces the
 test-only `reference-signer`. Without an `ak-root`, the verifier cannot check
 AKs and refuses admission. The verifier accepts only AK certificates from that
 issuer. TPM residency is verified before the verifier relies on any certificate
-that carries TCG OIDs (TCG DevID v1.10 §4).
+that carries TCG OIDs (TPM 2.0 Keys for Device Identity and Attestation 1.1 §4).
 
 ## Revocation and Extensions
 
@@ -477,8 +505,8 @@ into the certificates that this CA issues and into its own CA certificate:
 | `ocsp-servers` | list | OCSP responder URLs written into issued certificates (AIA) |
 | `issuing-certificate-urls` | list | Issuer certificate URLs (AIA) |
 | `policy-identifiers` | list | Certificate policy OIDs. Decoded, but not written into any certificate today |
-| `max-path-length` | int | Number of CAs allowed below this one. When it is 0 or absent, the certificate has no path length limit, unless `max-path-length-zero` is set |
-| `max-path-length-zero` | bool | Writes a path length limit of 0 |
+| `max-path-length` | int | Number of CAs allowed below this one: 1 on the root ([above](#issuing-ca-and-path-lengths)). When it is 0 or absent, the certificate has no path length limit, unless `max-path-length-zero` is set |
+| `max-path-length-zero` | bool | Writes a path length limit of 0, as on the intermediate |
 | `parent-ca` | string | Decoded, but not used: platformd always signs identity 1 with identity 0 |
 
 Certificates and revocation records are kept in the platform certificate store,

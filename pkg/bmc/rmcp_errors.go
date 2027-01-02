@@ -20,6 +20,10 @@ type ErrRAKPAuthFailed struct {
 	Stage  string
 	Code   uint8
 	Reason string
+
+	// wrongPassword says that the controller proved to have another password
+	// than the one of this session. That shows in no status code.
+	wrongPassword bool
 }
 
 func (e ErrRAKPAuthFailed) Error() string {

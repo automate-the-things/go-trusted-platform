@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"time"
 
+	idevidsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/idevid"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
 )
 
@@ -636,6 +637,15 @@ func (c *CLIAdapter) EventLog(ctx context.Context) (*EventLogResult, error) {
 	}
 
 	return result, nil
+}
+
+// IDevIDChain runs `tpm idevid chain` (GetIDevIDChain).
+func (c *CLIAdapter) IDevIDChain(ctx context.Context) (*idevidsvc.IDevIDChain, error) {
+	var chain idevidsvc.IDevIDChain
+	if err := c.runJSON(ctx, "tpm idevid chain", &chain, "tpm", "idevid", "chain"); err != nil {
+		return nil, err
+	}
+	return &chain, nil
 }
 
 // Ensure CLIAdapter implements TPMCommands interface.

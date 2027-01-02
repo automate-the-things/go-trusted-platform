@@ -304,3 +304,43 @@ func TestNumericParsersTolerateGarbage(t *testing.T) {
 		t.Fatalf("pollIntervalSeconds(0) = %d, want 1", got)
 	}
 }
+
+func TestServiceSourcesDelegatesToController(t *testing.T) {
+	ctx := context.Background()
+	runner := newFakeRunner(map[string]fakeResponse{
+		"default": {Output: ""}, "restart": {Output: ""}, "status": {Output: "started"},
+	})
+
+	t.Run("returns the controller's sources", func(t *testing.T) {
+		want := []Source{{Address: "time.example.net"}}
+		svc := newTestService(t, consumerConfig(), &fakeController{sources: want}, runner, newMemFS())
+		got, err := svc.Sources(ctx)
+		if err != nil {
+			t.Fatalf("Sources() error = %v", err)
+		}
+		if len(got) != 1 || got[0].Address != want[0].Address {
+			t.Fatalf("Sources() = %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("propagates the controller error", func(t *testing.T) {
+		ctrlErr := ErrControlUnavailable{}
+		svc := newTestService(t, consumerConfig(), &fakeController{sourcesErr: ctrlErr}, runner, newMemFS())
+		if _, err := svc.Sources(ctx); !errors.As(err, &ErrControlUnavailable{}) {
+			t.Fatalf("Sources() error = %v, want ErrControlUnavailable", err)
+		}
+	})
+}
+
+func TestNewControllerDefaultsToExecRunner(t *testing.T) {
+	ctrl, ok := NewController("/run/chrony/chronyd.sock", nil).(*chronyc)
+	if !ok {
+		t.Fatal("NewController() did not return a *chronyc")
+	}
+	if _, isExec := ctrl.runner.(execRunner); !isExec {
+		t.Fatalf("runner = %T, want execRunner for a nil runner", ctrl.runner)
+	}
+	if ctrl.socket != "/run/chrony/chronyd.sock" {
+		t.Fatalf("socket = %q, want the configured socket", ctrl.socket)
+	}
+}

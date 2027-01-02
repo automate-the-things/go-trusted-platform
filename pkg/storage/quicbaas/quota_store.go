@@ -24,14 +24,8 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant/quota"
 )
 
-const (
-	// quotaEntityType is the KV entity type that holds the quota records.
-	quotaEntityType = "gtp_tenant_quotas"
-
-	// quotaUpdateAttempts bounds how often one update starts again because
-	// another writer changed the record first.
-	quotaUpdateAttempts = 8
-)
+// quotaEntityType is the KV entity type that holds the quota records.
+const quotaEntityType = "gtp_tenant_quotas"
 
 // quotaWriteMu makes the compare and the write of a record one step within
 // this process. QuicBaaS evaluates a transaction's compares and then applies
@@ -78,33 +72,26 @@ func (s *QuotaStore) GetRecord(ctx context.Context, tenantID string) (*quota.Rec
 
 // UpdateRecord changes the tenant's record; see quota.RecordStore.
 func (s *QuotaStore) UpdateRecord(ctx context.Context, tenantID string, change func(*quota.Record) error) error {
-	for range quotaUpdateAttempts {
+	return quota.RetryUpdate(ctx, tenantID, func() (bool, error) {
 		record, stored, err := s.read(ctx, tenantID)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if record == nil {
 			record = &quota.Record{TenantID: tenantID}
 		}
 		revision := record.Revision
 		if err := change(record); err != nil {
-			return err
+			return false, err
 		}
 		record.TenantID = tenantID
 		record.Revision = revision + 1
 		next, err := record.Marshal()
 		if err != nil {
-			return err
+			return false, err
 		}
-		written, err := s.replace(ctx, tenantID, stored, next)
-		if err != nil {
-			return err
-		}
-		if written {
-			return nil
-		}
-	}
-	return quota.ErrRecordConflict{TenantID: tenantID, Attempts: quotaUpdateAttempts}
+		return s.replace(ctx, tenantID, stored, next)
+	})
 }
 
 // GetQuota returns the tenant's stored limits, or nil when none are stored.

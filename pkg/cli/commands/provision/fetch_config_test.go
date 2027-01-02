@@ -16,10 +16,12 @@ package provision
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -485,4 +487,138 @@ func TestPollSession_ConnectionRefused(t *testing.T) {
 	var pollErr ErrPollFailed
 	require.ErrorAs(t, err, &pollErr)
 	assert.Equal(t, "session-fail", pollErr.SessionID)
+}
+
+// provisionServer964 serves the nonce and config endpoints, answering the
+// config request with resp (or a raw status code when code is non-zero).
+func provisionServer964(t *testing.T, resp configdelivery.ConfigResponse, code int) *httptest.Server {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/provisioning/config/nonce", func(w http.ResponseWriter, r *http.Request) {
+		writeAnswer(t, w, configdelivery.NonceResponse{Nonce: "nonce-964"})
+	})
+	mux.HandleFunc("/api/v1/provisioning/config", func(w http.ResponseWriter, r *http.Request) {
+		var req configdelivery.ConfigRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode config request: %v", err)
+		}
+		if code != 0 {
+			http.Error(w, "denied", code)
+			return
+		}
+		writeAnswer(t, w, resp)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func validFlags964(t *testing.T, serverURL string) *provisionFlags {
+	t.Helper()
+	return &provisionFlags{
+		serverURL: serverURL,
+		ekSerial:  "EK-964",
+		mac:       "aa:bb:cc:dd:ee:ff",
+		eabKID:    "kid",
+		eabHMAC:   "hmac",
+		output:    filepath.Join(t.TempDir(), "nested", "config.yaml"),
+		timeout:   30,
+	}
+}
+
+// configFlows964 are the two flows that fetch a nonce, request the config
+// and write it when the server answers "ok".
+var configFlows964 = map[string]func(*provisionFlags) error{
+	"fetch-config": runFetchConfig,
+	"interactive":  runInteractive,
+}
+
+func TestConfigFlows_WriteConfigOnOK(t *testing.T) {
+	for name, run := range configFlows964 {
+		t.Run(name, func(t *testing.T) {
+			srv := provisionServer964(t, configdelivery.ConfigResponse{Status: statusOK, Config: "hostname: node-964\n"}, 0)
+			flags := validFlags964(t, srv.URL)
+
+			out, err := captureStdout(t, func() error { return run(flags) })
+			if err != nil {
+				t.Fatalf("run error = %v", err)
+			}
+			data, readErr := os.ReadFile(flags.output)
+			if readErr != nil || string(data) != "hostname: node-964\n" {
+				t.Errorf("written config = %q err=%v", data, readErr)
+			}
+			if !strings.Contains(out, "Config written to "+flags.output) {
+				t.Errorf("stdout = %q", out)
+			}
+		})
+	}
+}
+
+func TestConfigFlows_Errors(t *testing.T) {
+	tests := []struct {
+		name    string
+		resp    configdelivery.ConfigResponse
+		code    int
+		mutate  func(*provisionFlags)
+		wantErr func(error) bool
+	}{
+		{
+			name: "unknown status",
+			resp: configdelivery.ConfigResponse{Status: "rejected"},
+			wantErr: func(err error) bool {
+				var e ErrUnexpectedStatus
+				return errors.As(err, &e) && strings.Contains(e.Body, "rejected")
+			},
+		},
+		{
+			name:    "no configuration in the answer",
+			resp:    configdelivery.ConfigResponse{Status: statusOK},
+			wantErr: func(err error) bool { return errors.As(err, new(ErrNoConfigDelivered)) },
+		},
+		{
+			name: "server refuses config",
+			code: http.StatusForbidden,
+			wantErr: func(err error) bool {
+				var e ErrUnexpectedStatus
+				return errors.As(err, &e) && e.StatusCode == http.StatusForbidden
+			},
+		},
+		{
+			name:    "missing server URL",
+			mutate:  func(f *provisionFlags) { f.serverURL = "" },
+			wantErr: func(err error) bool { return errors.As(err, new(ErrServerURLRequired)) },
+		},
+		{
+			name:    "nonce endpoint unreachable",
+			mutate:  func(f *provisionFlags) { f.serverURL = "http://127.0.0.1:0" },
+			wantErr: func(err error) bool { return errors.As(err, new(ErrNonceFetchFailed)) },
+		},
+		{
+			name: "output path not writable",
+			resp: configdelivery.ConfigResponse{Status: statusOK, Config: "x"},
+			mutate: func(f *provisionFlags) {
+				blocker := filepath.Join(filepath.Dir(filepath.Dir(f.output)), "file")
+				if err := os.WriteFile(blocker, []byte("x"), 0600); err != nil {
+					t.Fatalf("write blocker: %v", err)
+				}
+				f.output = filepath.Join(blocker, "config.yaml")
+			},
+			wantErr: func(err error) bool { return errors.As(err, new(ErrConfigWriteFailed)) },
+		},
+	}
+
+	for name, run := range configFlows964 {
+		for _, tt := range tests {
+			t.Run(name+"/"+tt.name, func(t *testing.T) {
+				srv := provisionServer964(t, tt.resp, tt.code)
+				flags := validFlags964(t, srv.URL)
+				if tt.mutate != nil {
+					tt.mutate(flags)
+				}
+				if _, err := captureStdout(t, func() error { return run(flags) }); !tt.wantErr(err) {
+					t.Errorf("unexpected error %T: %v", err, err)
+				}
+			})
+		}
+	}
 }

@@ -14,9 +14,12 @@
 package sdn
 
 import (
+	"net/http"
+
 	"github.com/gorilla/mux"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/router"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -24,11 +27,18 @@ import (
 
 const (
 	basePath = "/sdn"
+
+	// TopologyRoute is the mux name of the network topology route.
+	TopologyRoute = "sdn-topology"
+
+	// topologyScope is the scope GetNetworkTopology needs on gRPC.
+	topologyScope = "sdn:read"
 )
 
 // SDNRouter provides REST routing for SDN operations
 type SDNRouter struct {
-	handlers *SDNHandlers
+	handlers        *SDNHandlers
+	scopeAuthorizer middleware.ScopeAuthorizer
 	router.WebServiceRouter
 }
 
@@ -43,7 +53,8 @@ func NewSDNRouter(
 	}
 }
 
-// RegisterRoutes registers all SDN REST routes on the provided router
+// RegisterRoutes registers the SDN REST routes that administer the network on
+// the provided router. RegisterTopologyRoutes registers the topology read.
 func (r *SDNRouter) RegisterRoutes(router *mux.Router) {
 	// Create subrouter for SDN endpoints
 	sdnRouter := router.PathPrefix(basePath).Subrouter()
@@ -58,6 +69,32 @@ func (r *SDNRouter) RegisterRoutes(router *mux.Router) {
 	r.registerPolicyRoutes(sdnRouter)
 	r.registerVLANRoutes(sdnRouter)
 	r.registerZoneRoutes(sdnRouter)
+}
+
+// SetScopeAuthorizer sets the authorizer that enforces the scope of the
+// topology route. Without one the route answers 403.
+func (r *SDNRouter) SetScopeAuthorizer(authorizer middleware.ScopeAuthorizer) {
+	r.scopeAuthorizer = authorizer
+}
+
+// RegisterTopologyRoutes registers the network topology endpoint. The scope
+// decides who reads it, not a role, so it is apart from RegisterRoutes.
+// GET    /api/v1/sdn/topology          - Get the network topology (sdn:read)
+func (r *SDNRouter) RegisterTopologyRoutes(router *mux.Router) {
+	router.Handle(basePath+"/topology", r.requireScope(topologyScope, r.handlers.GetNetworkTopology)).
+		Methods("GET").Name(TopologyRoute)
+}
+
+// requireScope wraps handler in the scope check. Without an authorizer (the
+// legacy JWT handler) the route fails closed with 403, since a role-only
+// session carries no scopes.
+func (r *SDNRouter) requireScope(scope string, handler http.HandlerFunc) http.Handler {
+	if r.scopeAuthorizer == nil {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
+		})
+	}
+	return r.scopeAuthorizer.RequireScope(scope)(handler)
 }
 
 // registerBridgeRoutes registers bridge management endpoints

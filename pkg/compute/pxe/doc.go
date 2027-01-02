@@ -116,14 +116,17 @@
 //
 // Supported events:
 //
-//   - DeviceDiscovered: New device detected
-//   - DeviceBooting: Device started PXE boot
-//   - InstallStarted: OS installation began
-//   - InstallCompleted: OS installation finished
-//   - EnrollmentStarted: Device enrollment initiated
-//   - EnrollmentCompleted: Device enrolled successfully
-//   - DeviceAuthorized: Device passed attestation
-//   - VLANTransition: Device moved between VLANs
+//   - EventDeviceDiscovered: New device discovered
+//   - EventPXEBootStarted: PXE boot started
+//   - EventInstallStarted: OS installation started
+//   - EventInstallCompleted: OS installation completed
+//   - EventEnrollmentStarted: PKI enrollment started
+//   - EventEnrollmentCompleted: PKI enrollment completed
+//   - EventAuthorizationStarted: Network authorization started
+//   - EventAuthorizationCompleted: Network authorization completed
+//   - EventQuarantined: Device was quarantined
+//   - EventFailed: A failure occurred
+//   - EventRetry: Provisioning is being retried
 //
 // # Webhook Support
 //
@@ -145,30 +148,38 @@
 //	    "github.com/jeremyhahn/go-trusted-platform/pkg/ipxe"
 //	)
 //
-//	// Configure the underlying iPXE server
-//	ipxeConfig := &ipxe.ServerConfig{
-//	    Interface:     "eth0",
-//	    HTTPPort:      8080,
-//	    EnableDHCP:    true,
-//	    DHCPRangeStart: "192.0.2.100",
-//	    DHCPRangeEnd:   "192.0.2.200",
+//	// Take the quarantine and provisioning VLANs from the network plan
+//	config, err := pxe.NewServiceConfig(plan)
+//	if err != nil {
+//	    log.Fatal(err)
 //	}
+//	config.BridgeName = "br0"
+//
+//	// Adjust the default iPXE server configuration; it needs at least one
+//	// boot entry
+//	config.IPXEConfig.Interface = "eth0"
+//	config.IPXEConfig.EnableDHCP = true
+//	config.IPXEConfig.DHCPRangeStart = "192.0.2.100"
+//	config.IPXEConfig.DHCPRangeEnd = "192.0.2.200"
+//	config.IPXEConfig.BootEntries = []ipxe.BootEntry{bootEntry}
 //
 //	// Create PXE service with VLAN integration
-//	service, err := pxe.NewService(
-//	    pxe.WithIPXEConfig(ipxeConfig),
-//	    pxe.WithVLANManager(vlanMgr),
-//	    pxe.WithProfileStore(profileStore),
-//	    pxe.WithRegistry(registry),
+//	service := pxe.NewService(
+//	    pxe.WithLogger(logger),
+//	    pxe.WithVLANIntegration(vlanIntegration),
+//	    pxe.WithDeviceStore(deviceStore),
 //	)
-//	if err != nil {
+//
+//	// Initialize creates the iPXE server from config.IPXEConfig, unless
+//	// WithIPXEServer supplied one.
+//	ctx := context.Background()
+//	if err := service.Initialize(ctx, config); err != nil {
 //	    log.Fatal(err)
 //	}
 //
 //	// Start the service. Start returns once the iPXE listeners have bound;
 //	// the server runs until Stop or Close, not until ctx ends, and a
 //	// stopped service can be started again.
-//	ctx := context.Background()
 //	if err := service.Start(ctx); err != nil {
 //	    log.Fatal(err)
 //	}

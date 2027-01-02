@@ -74,7 +74,7 @@ var computeAndCommandsFixtureExemptions = []fixtureExemption{
 		[]string{"10.4.144.20"}, reasonExampleConfig},
 	{"pkg/bootstrap/orchestrator_dryrun_test.go", "TestOrchestrator_DryRun_SwitchPlan",
 		[]string{"10.4.6.0"}, reasonDefaultBase},
-	{"pkg/platform/system/coverage_964_test.go", "TestIdentityToKeyConfigSANs",
+	{"pkg/platform/system/info_test.go", "TestIdentityToKeyConfigSANs",
 		[]string{"10.0.0.1"}, reasonOpenPR},
 	{"pkg/util/net_test.go", "TestIsPrivateSubnet_PrivateIPs",
 		[]string{"10.0.0.0", "10.1.2.3", "172.16.0.0", "172.16.0.1", "172.20.0.1", "172.31.255.255", "192.168.0.0", "192.168.1.1"}, reasonClassifier},
@@ -137,6 +137,7 @@ func fixtureFindings(name, data string, exempt map[exemptAddress]bool) ([]string
 // they use the RFC 5737 documentation ranges or the RFC 2544 benchmark
 // range.
 func TestComputeAndCommandsFixturesCarryNoPrivateAddresses(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	exempt := exemptAddresses(computeAndCommandsFixtureExemptions)
 	var findings []string
