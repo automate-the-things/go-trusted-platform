@@ -237,7 +237,7 @@ func lbBackendsFromArgs(args map[string]interface{}) ([]*LBBackendRequest, error
 			return nil, err
 		}
 		if port == 0 {
-			return nil, ErrLBBackendsRequired
+			return nil, ErrInvalidArgument{Msg: "backend port must be between 1 and 65535", Cause: ErrLBBackendsRequired}
 		}
 		backends = append(backends, &LBBackendRequest{
 			Address: getString(m, "address"),

@@ -16,6 +16,8 @@ package mcp
 import (
 	"context"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 // lbNumberRecorder reports one number of the VIP each load balancer call
@@ -96,5 +98,24 @@ func TestGatewayLBToolsNumberArguments(t *testing.T) {
 				},
 			}})
 		})
+	}
+}
+
+// TestGatewayLBToolsNameABackendWithoutAPort checks that a backend whose port
+// is 0 or missing is refused by an error that names the port and its range.
+func TestGatewayLBToolsNameABackendWithoutAPort(t *testing.T) {
+	for _, tool := range []string{"gateway_lb_vip_add", "gateway_lb_vip_set_backends"} {
+		for _, backend := range []map[string]interface{}{
+			{"address": "192.0.2.7", "port": float64(0)},
+			{"address": "192.0.2.7"},
+		} {
+			args := lbTargetArgs()
+			args["backends"] = []interface{}{backend}
+			_, err := NewToolRegistry(newMockServiceProvider(), newTestLogger()).ExecuteTool(context.Background(), tool, args)
+			require.ErrorIsf(t, err, ErrLBBackendsRequired, "%s %v", tool, backend)
+			require.ErrorContainsf(t, err, "backend port must be between 1 and 65535", "%s %v", tool, backend)
+			var invalid ErrInvalidArgument
+			require.ErrorAsf(t, err, &invalid, "%s %v", tool, backend)
+		}
 	}
 }
