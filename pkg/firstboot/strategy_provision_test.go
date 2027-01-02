@@ -72,10 +72,9 @@ func (s *strategyTPM) SetHierarchyAuth(_, _ xkmssdk.Password, _ *libtpm2.TPMHand
 	return s.setAuthErr
 }
 
-// newProvisionableTPM is a TPM fresh from the factory: an in-memory simulator
-// answers tpmowner's hierarchy reads with an empty owner auth, it has an EK
-// certificate and its Platform KeyStore SRK is already present.
-func newProvisionableTPM(t *testing.T) *strategyTPM {
+// newTPMSimulator is an in-memory TPM as its maker ships it. go-tpm-tools
+// holds one simulator per process, which only Close releases.
+func newTPMSimulator(t *testing.T) *simulator.Simulator {
 	t.Helper()
 	sim, err := simulator.GetWithFixedSeedInsecure(1234567890)
 	if err != nil {
@@ -86,10 +85,18 @@ func newProvisionableTPM(t *testing.T) *strategyTPM {
 			t.Errorf("close simulator: %v", err)
 		}
 	})
+	return sim
+}
+
+// newProvisionableTPM is a TPM fresh from the factory: an in-memory simulator
+// answers tpmowner's hierarchy reads with an empty owner auth, it has an EK
+// certificate and its Platform KeyStore SRK is already present.
+func newProvisionableTPM(t *testing.T) *strategyTPM {
+	t.Helper()
 	return &strategyTPM{
 		fakeTPM:   &fakeTPM{cfg: fullTPMConfig()},
 		ekCert:    &x509.Certificate{},
-		transport: transport.FromReadWriter(sim),
+		transport: transport.FromReadWriter(newTPMSimulator(t)),
 	}
 }
 
