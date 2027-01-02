@@ -751,8 +751,10 @@ func (s *Speaker) GetPeerState(ctx context.Context, addr netip.Addr) (PeerState,
 	return peer.State, nil
 }
 
-// ResetPeer resets a BGP session.
-func (s *Speaker) ResetPeer(ctx context.Context, addr netip.Addr, soft bool) error {
+// ResetPeer resets a BGP session. A soft reset keeps the session and
+// evaluates the routes of the given direction against the policy again; a
+// hard reset ends the session, whatever the direction.
+func (s *Speaker) ResetPeer(ctx context.Context, addr netip.Addr, soft bool, direction ResetDirection) error {
 	if !s.started.Load() {
 		return ErrSpeakerNotStarted
 	}
@@ -760,15 +762,28 @@ func (s *Speaker) ResetPeer(ctx context.Context, addr netip.Addr, soft bool) err
 		return ErrInvalidPeerAddress
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	s.logger.Info("resetting BGP peer", "address", addr, "soft", soft)
-
 	req := &api.ResetPeerRequest{
 		Address: addr.String(),
 		Soft:    soft,
 	}
+	if soft {
+		// GoBGP refuses a soft reset that names no direction.
+		switch direction {
+		case ResetBoth:
+			req.Direction = api.ResetPeerRequest_DIRECTION_BOTH
+		case ResetInbound:
+			req.Direction = api.ResetPeerRequest_DIRECTION_IN
+		case ResetOutbound:
+			req.Direction = api.ResetPeerRequest_DIRECTION_OUT
+		default:
+			return ErrResetDirectionUnknown{Direction: direction}
+		}
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.logger.Info("resetting BGP peer", "address", addr, "soft", soft, "direction", direction)
 
 	if err := s.server.ResetPeer(ctx, req); err != nil {
 		return &ErrPeerOperationFailed{
