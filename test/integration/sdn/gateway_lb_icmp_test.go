@@ -192,6 +192,12 @@ type icmpLab struct {
 	bridge string
 	nextID uint16
 
+	service *loadbalancer.Service
+
+	// zones are the two conntrack zones of the load balancer: the one of
+	// the connections and the one of their hairpin half.
+	zones []uint16
+
 	hairpinBackend *icmpBackend
 }
 
@@ -241,6 +247,7 @@ func setupICMPLab(ctx context.Context, t *testing.T) *icmpLab {
 
 	controller, err := policy.NewOVSFlowController(client)
 	require.NoError(t, err, "create flow controller")
+	allocator := ct.NewZoneAllocator(nil)
 	service, err := loadbalancer.New(loadbalancer.Deps{
 		Controller: controller,
 		OVS:        client,
@@ -253,10 +260,17 @@ func setupICMPLab(ctx context.Context, t *testing.T) *icmpLab {
 			Fall:                3,
 			HairpinPrefixes:     []netip.Prefix{netip.MustParsePrefix(icmpFamily.hairpinNet)},
 		},
-		Allocator: ct.NewZoneAllocator(nil),
+		Allocator: allocator,
 	})
 	require.NoError(t, err, "create load balancer service")
 	require.NoError(t, service.Start(ctx), "start load balancer service")
+	lab.service = service
+	for name, zone := range allocator.Snapshot() {
+		if strings.HasPrefix(name, loadbalancer.AllocatorOwnerLB+"/") {
+			lab.zones = append(lab.zones, zone)
+		}
+	}
+	require.Len(t, lab.zones, 2, "the load balancer's conntrack zones")
 	t.Cleanup(func() {
 		stopCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -371,20 +385,106 @@ func localPort(conn net.Conn) netip.AddrPort {
 	return netip.AddrPortFrom(addr.Addr().Unmap(), addr.Port())
 }
 
-// clientEntries returns the conntrack entries of the client's address: those
-// of its given port and every ICMP one.
-func (l *icmpLab) clientEntries(t *testing.T, port uint16) []string {
+// entries returns the conntrack entries of the load balancer's two zones.
+func (l *icmpLab) entries(t *testing.T) []conntrackEntry {
 	t.Helper()
-	var entries []string
-	for _, line := range strings.Split(runCmd(t, "ovs-appctl", "dpctl/dump-conntrack"), "\n") {
-		if !strings.Contains(line, "src="+icmpClientIP+",") {
-			continue
+	entries, err := zoneEntries(runCmd(t, "ovs-appctl", "dpctl/dump-conntrack"), l.zones)
+	require.NoError(t, err)
+	return entries
+}
+
+// snapshot returns what an error must leave as it is: every ICMP entry of the
+// load balancer's two zones, whatever its addresses, and the entries of the
+// client's connections from its given port. Those connections are open, and
+// so must their entries be.
+func (l *icmpLab) snapshot(t *testing.T, client netip.AddrPort) []string {
+	t.Helper()
+	entries := icmpAndClientEntries(l.entries(t), client)
+	var identities []string
+	for _, entry := range entries {
+		if !entry.isICMP() {
+			require.Equal(t, "ESTABLISHED", entry.State, "state of %s", entry.identity())
 		}
-		if strings.HasPrefix(line, "icmp") || strings.Contains(line, fmt.Sprintf("sport=%d,", port)) {
-			entries = append(entries, line)
+		identities = append(identities, entry.identity())
+	}
+	return identities
+}
+
+// icmpAndClientEntries keeps every ICMP entry and the entries whose original
+// source is the client's address and port.
+func icmpAndClientEntries(entries []conntrackEntry, client netip.AddrPort) []conntrackEntry {
+	var kept []conntrackEntry
+	for _, entry := range entries {
+		if entry.isICMP() || hasField(entry.Orig, "src="+client.Addr().String()) &&
+			hasField(entry.Orig, fmt.Sprintf("sport=%d", client.Port())) {
+			kept = append(kept, entry)
 		}
 	}
-	return entries
+	return kept
+}
+
+// TestICMPAndClientEntries shows that the snapshot would see an entry that an
+// error created, between any two addresses and in either zone, and that only
+// what moves with a connection's packets is left out of the comparison.
+func TestICMPAndClientEntries(t *testing.T) {
+	const (
+		first = "tcp,orig=(src=198.18.43.2,dst=198.18.40.100,sport=40000,dport=8080)," +
+			"reply=(src=198.18.40.11,dst=198.18.43.2,sport=9001,dport=40000),zone=7,protoinfo=(state=ESTABLISHED)"
+		firstLater = "tcp,orig=(src=198.18.43.2,dst=198.18.40.100,sport=40000,dport=8080,packets=9,bytes=900)," +
+			"reply=(src=198.18.40.11,dst=198.18.43.2,sport=9001,dport=40000,packets=8,bytes=800),zone=7," +
+			"status=SEEN_REPLY|ASSURED|CONFIRMED,timeout=431999,protoinfo=(state=CLOSE_WAIT)"
+		otherPort = "tcp,orig=(src=198.18.43.2,dst=198.18.40.100,sport=4000,dport=8080)," +
+			"reply=(src=198.18.40.11,dst=198.18.43.2,sport=9001,dport=4000),zone=7,protoinfo=(state=TIME_WAIT)"
+		routerToVIP = "icmp,orig=(src=198.18.40.3,dst=198.18.40.100,id=0,type=3,code=1)," +
+			"reply=(src=198.18.40.100,dst=198.18.40.3,id=0,type=0,code=0),zone=7"
+		routerToBackend = "icmp,orig=(src=198.18.40.3,dst=198.18.40.11,id=0,type=11,code=0)," +
+			"reply=(src=198.18.40.11,dst=198.18.40.3,id=0,type=0,code=0),zone=8"
+		elsewhere = "icmp,orig=(src=198.18.40.3,dst=198.18.40.100,id=1,type=8,code=0)," +
+			"reply=(src=198.18.40.100,dst=198.18.40.3,id=1,type=0,code=0),zone=70"
+		noZone = "udp,orig=(src=198.18.43.2,dst=198.18.40.1,sport=40000,dport=53)," +
+			"reply=(src=198.18.40.1,dst=198.18.43.2,sport=53,dport=40000)"
+	)
+	client := addrPort(icmpClientIP, 40000)
+	kept := func(t *testing.T, lines ...string) []string {
+		t.Helper()
+		entries, err := zoneEntries(strings.Join(lines, "\n")+"\n", []uint16{7, 8})
+		require.NoError(t, err)
+		var identities []string
+		for _, entry := range icmpAndClientEntries(entries, client) {
+			identities = append(identities, entry.identity())
+		}
+		return identities
+	}
+
+	before := kept(t, first, otherPort, elsewhere, noZone)
+	require.Len(t, before, 1, "only the client's connection is the test's")
+	require.Equal(t, before, kept(t, firstLater), "the same entry, later")
+
+	for name, created := range map[string]string{
+		"between the router and the VIP":     routerToVIP,
+		"between the router and the backend": routerToBackend,
+	} {
+		after := kept(t, first, otherPort, elsewhere, noZone, created)
+		require.Len(t, after, 2, "an ICMP entry %s", name)
+		require.Subset(t, after, before, "an ICMP entry %s", name)
+	}
+
+	for name, changed := range map[string]string{
+		"backend": strings.Replace(first, "src=198.18.40.11", "src=198.18.40.12", 1),
+		"zone":    strings.Replace(first, "zone=7", "zone=8", 1),
+		"mark":    strings.Replace(first, "zone=7", "zone=7,mark=1", 1),
+	} {
+		require.NotEqual(t, before, kept(t, changed), "the entry has another %s", name)
+	}
+
+	for name, line := range map[string]string{
+		"an unknown field": first + ",surprise=1",
+		"no reply tuple":   "icmp,orig=(src=198.18.40.3,dst=198.18.40.100,id=0,type=3,code=1),zone=7",
+		"a wrong zone":     strings.Replace(first, "zone=7", "zone=x", 1),
+	} {
+		_, err := zoneEntries(line, []uint16{7})
+		require.Error(t, err, "%s", name)
+	}
 }
 
 // icmpFlowUse sums, over the load balancer's ICMP flows, the packets that
@@ -621,8 +721,8 @@ func testLoadBalancerICMPv4(t *testing.T) {
 
 	t.Run("ConnectionsAreUnchangedByErrors", func(t *testing.T) {
 		router, backend, receiver := openICMP(t, icmpClientRouterNS), openICMP(t, lbBackend1N), openICMP(t, icmpClientNS)
-		before := lab.clientEntries(t, client.Port())
-		require.NotEmpty(t, before, "the connection has no conntrack entry")
+		before := lab.snapshot(t, client)
+		require.Len(t, before, 2, "conntrack entries of the client's two connections")
 		for _, tc := range icmpTestTypes {
 			unknown := replyAtClient(lab.id())
 			unknown.Dst = netip.AddrPortFrom(clientIP, 1)
@@ -634,7 +734,7 @@ func testLoadBalancerICMPv4(t *testing.T) {
 			backend.sendError(t, clientIP, tc.icmpType, tc.code, requestAtBackend(id))
 			receiver.errorsUntil(t, id, icmpWait)
 		}
-		require.ElementsMatch(t, before, lab.clientEntries(t, client.Port()),
+		require.ElementsMatch(t, before, lab.snapshot(t, client),
 			"an error created, moved or ended a connection")
 		lab.ask(t, conn, "backend-1")
 		lab.ask(t, secondConn, "backend-2")
@@ -673,12 +773,12 @@ func testLoadBalancerICMPv4(t *testing.T) {
 
 	t.Run("EchoIsUnchanged", func(t *testing.T) {
 		lookupsBefore, dropsBefore := lab.icmpFlowUse(t)
-		before := lab.clientEntries(t, client.Port())
+		before := lab.snapshot(t, client)
 		for _, ns := range []string{"", icmpClientNS} {
 			openICMP(t, ns).echo(t, netip.MustParseAddr(lbBackend1), lab.id(), icmpWait)
 		}
 		lab.requireICMPFlowUse(ctx, t, lookupsBefore, dropsBefore, 0, 0)
-		require.ElementsMatch(t, before, lab.clientEntries(t, client.Port()), "an echo has a conntrack entry")
+		require.ElementsMatch(t, before, lab.snapshot(t, client), "an echo has a conntrack entry")
 	})
 
 	t.Run("LookupsOfOneError", func(t *testing.T) {
