@@ -222,6 +222,41 @@ func TestDeviceProfileRoutes_ForeignProfileIsAnsweredAsMissing(t *testing.T) {
 	assert.Equal(t, before, fixture.stored(storedProfiles))
 }
 
+// An assign request may repeat the profile's ID in its body, as a JSON string
+// or number like every other ID. The path names the profile.
+func TestDeviceProfileRoutes_AssignTakesAnIDInEitherForm(t *testing.T) {
+	fixture := newDeviceRoutesFixture(t)
+	const id = uint64(9007199254740993)
+	fixture.saveProfile(t, id, routeTenantA)
+	router := fixture.admin(t, routeTenantA)
+	target := profileRoutes + "/" + strconv.FormatUint(id, 10)
+
+	for name, profileID := range map[string]string{
+		"string":   `"profile_id":"9007199254740993",`,
+		"number":   `"profile_id":9007199254740993,`,
+		"left out": "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			serial := "EK-" + strings.ReplaceAll(name, " ", "-")
+			rec := send(router, http.MethodPost, target+"/assign",
+				`{"tenant_id":"`+routeTenantA+`",`+profileID+`"ek_serial":"`+serial+`"}`)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			read := send(router, http.MethodGet, target, "")
+			require.Equal(t, http.StatusOK, read.Code, read.Body.String())
+			profile := payloadOf[struct {
+				ID       string `json:"id"`
+				EKSerial string `json:"ek_serial"`
+				Assigned bool   `json:"assigned"`
+			}](t, read)
+			assert.Equal(t, strconv.FormatUint(id, 10), profile.ID)
+			assert.Equal(t, serial, profile.EKSerial)
+			assert.True(t, profile.Assigned)
+		})
+	}
+	malformed := send(router, http.MethodPost, target+"/assign", `{"profile_id":"seven","ek_serial":"EK-1"}`)
+	assert.Equal(t, http.StatusBadRequest, malformed.Code, malformed.Body.String())
+}
+
 // The pages and the count of the profiles carry the caller's own only, also
 // beside damaged records of others.
 func TestDeviceProfileRoutes_PagesAndCountHoldOwnProfilesOnly(t *testing.T) {
