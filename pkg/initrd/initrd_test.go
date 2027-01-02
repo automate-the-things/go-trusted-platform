@@ -328,9 +328,10 @@ func TestRegisterDefaultStrategies(t *testing.T) {
 		t.Fatalf("NewManager failed: %v", err)
 	}
 
-	// The three configured methods and the keyfile, which is always
-	// registered, in the order of their priority.
-	want := []string{StrategyNameTPMPCR, "TPM-Upgrade", "Keyfile", "Password"}
+	// The three configured methods, the token strategy that tpm-pcr brings
+	// with it and the keyfile, which is always registered, in the order of
+	// their priority.
+	want := []string{StrategyNameTPMToken, StrategyNameTPMPCR, "TPM-Upgrade", "Keyfile", "Password"}
 	var got []string
 	for _, strategy := range mgr.(*initrdManager).chain.List() {
 		got = append(got, strategy.Name())
