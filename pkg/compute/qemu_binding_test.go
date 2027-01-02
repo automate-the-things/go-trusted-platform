@@ -416,3 +416,20 @@ func TestAttest_MachineWithoutATPM(t *testing.T) {
 	}
 	assert.Empty(t, m.opened)
 }
+
+// Without a generator nobody can name the tenant that created a machine, so a
+// machine that exists is answered like one that does not.
+func TestAttest_MachineCreatedWithoutAGenerator(t *testing.T) {
+	m := newBoundMachines(t)
+	m.vtpmGenerator = nil
+	machine := m.running(t, "tenant-a", "vm", VMSpec{DisableTPM: true})
+	for _, tenant := range []string{"tenant-a", "tenant-b", ""} {
+		for name, verb := range m.attestVerbs(machine.ID) {
+			assert.Equal(t, ErrInstanceNotFound, verb(vmCaller(tenant)), "%s by %q", name, tenant)
+		}
+		for name, verb := range m.attestVerbs("absent") {
+			assert.Equal(t, ErrInstanceNotFound, verb(vmCaller(tenant)), "%s by %q", name, tenant)
+		}
+	}
+	assert.Empty(t, m.opened)
+}

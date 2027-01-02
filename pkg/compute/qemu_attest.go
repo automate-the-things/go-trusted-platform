@@ -63,15 +63,11 @@ type attestSession struct {
 }
 
 // callerOwnsMachine reports whether the tenant ctx is bound to created the
-// machine. A machine without a recorded tenant has no owner to prove. Without
-// a generator nobody can name the caller, so only a machine that records
-// neither a tenant nor a bundle is open.
+// machine. It is false when the tenant that created the machine is not recorded,
+// and when no generator is configured to name the caller's.
 func (o *QEMUOrchestrator) callerOwnsMachine(ctx context.Context, qemuInst *qemuInstance) bool {
 	binding := qemuInst.binding
-	if o.vtpmGenerator == nil {
-		return binding == vtpm.BundleBinding{}
-	}
-	if binding.TenantID == "" {
+	if o.vtpmGenerator == nil || binding.TenantID == "" {
 		return false
 	}
 	caller, err := o.vtpmGenerator.CallerTenant(ctx)
