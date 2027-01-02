@@ -180,8 +180,7 @@ platformctl sdn port stats vnet0 --bridge br-tenant-a --output json
 **Table numbers.** `--table N` is Open vSwitch table N, for `0` to `3`: `flow
 list` and `ovs-ofctl dump-flows` show the same number. `255` is refused, because
 OpenFlow reads table 255 as every table; use `--action drop` to drop traffic.
-Give no other number: `platformctl` sends it as no table, and the daemon puts
-the flow in table 0.
+`platformctl` refuses any other number, names the valid ones and sends nothing.
 
 **If you used the old numbers.** Earlier versions installed `--table 0`, `1`,
 `2` and `3` in Open vSwitch tables 1, 2, 3 and 4. To reach the same switch table
@@ -198,8 +197,9 @@ value, or a target table: the daemon refuses `set_field` and `goto_table`, and
 `set_vlan` sets VLAN 0. Send those actions through the API ([api.md](api.md)).
 
 **`list`**: `--bridge` (required), `--table` (default `-1`), `--limit`,
-`--cursor`. The daemon applies only `--bridge`: it returns every flow of the
-bridge.
+`--cursor`. `--table` takes `0` to `3`, `255` for the drop table, or `-1` for
+every table; `platformctl` refuses any other number and sends nothing. The daemon
+applies only `--bridge`: it returns every flow of the bridge.
 
 **A flow's ID is its cookie.** `add` returns it as `flow-0x<cookie>` (the
 platform stamps every flow it adds with a fresh cookie), `list` reports the
