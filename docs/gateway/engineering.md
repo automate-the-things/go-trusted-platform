@@ -73,7 +73,8 @@ The builder ordering is `EnabledServices()` in `types.go`: rib (when tunnels or
 transit is enabled), firewall, nat, load-balancer, nat64, hostfw, tunnels, fhrp,
 transit, overlay, the provisioning sections (edge, dhcp, pxe), then
 management-vpn. rib comes first because the first service of the `datapath`
-process starts the whole process, and its tunnels wait for rib. Tunnels start
+process starts the whole process, and its tunnels wait for rib. Transit does not
+wait: its speaker sends its routes when rib answers. Tunnels start
 before fhrp and transit so VRRP groups and BGP sessions have their interfaces. A section that fails to start, refused or not,
 fails startup: the services already started are stopped again
 (`rollbackStartedServices`) and the base pipeline is removed.
@@ -93,6 +94,7 @@ the builders need beyond OVS:
 | `TunnelManager` | `tunnel.NewManager(logger, WithKeyProvider(SecretResolver), WithUplinks(tunnel.NewUplinkManagerWithRoutes(logger, RouteOwner)))` | `tunnels`; its tunnel names are appended to `hostfw.Config.Tunnels` |
 | `UplinkManager` | the `tunnel.UplinkManager` built with the default manager (this field is ignored then) | `tunnels`; required alongside an injected `TunnelManager` when `routing-uplinks:` is set (`ErrServiceUnavailable` otherwise) |
 | `RouteOwner tunnel.RouteOwner` | the `rib` service of the same gateway, called in the process (`hostedRoutes`) | `tunnels`; `gatewayd service run` sets a client of the `rib` process's socket when it hosts `tunnels` without `rib` (`connectRIB` in `commands/route_owner.go`), and `HostRuntime.Close` closes it |
+| `BGPRouteOwner bgp.RouteOwner` | the `rib` service of the same gateway, called in the process (`hostedRoutes`) | `transit`; `gatewayd service run` sets a client of the `rib` process's socket when it hosts `transit` without `rib` (`connectRIB`), and `HostRuntime.Close` closes it |
 | `BGPServer bgp.BGPServerInterface` | in-process GoBGP server | `transit` |
 | `SecretResolver bgp.SecretResolver` | none — a neighbour or tunnel that names a reference fails closed (`bgp.ErrSecretResolverRequired`, `tunnel.ErrKeyProviderRequired`) | `transit`, `tunnels` |
 | `Logger` | `Runtime.Logger`, else `slog.Default()` | all |
