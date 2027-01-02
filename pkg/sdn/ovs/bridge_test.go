@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"net"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -520,13 +521,23 @@ func TestClient_CreateBridge_WaitsForVswitchd(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, float64(1), rows[0]["cur_cfg"])
 
+	// The context ends at the first read of cur_cfg. The client sends that
+	// read only after it has the answer to the committed transaction, so the
+	// end always falls into the wait, however slow the machine is.
 	server.holdCurCfg.Store(true)
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	server.selectError = func(op *Operation) string {
+		if op.Table == ovsTable && slices.Equal(op.Columns, []string{"cur_cfg"}) {
+			cancel()
+		}
+		return ""
+	}
 	_, err = client.CreateBridge(ctx, "br-unapplied")
 	var notApplied *ErrConfigNotApplied
 	require.ErrorAs(t, err, &notApplied)
 	assert.Equal(t, int64(2), notApplied.Target)
+	assert.ErrorIs(t, err, context.Canceled)
 }
 
 func TestCfgSequence_RefusesWhatIsNotOneNumber(t *testing.T) {
