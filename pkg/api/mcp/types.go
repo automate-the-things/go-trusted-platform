@@ -967,7 +967,7 @@ type ServiceProvider interface {
 	// Container operations
 	ContainerCreate(ctx context.Context, name string, image string, config map[string]interface{}) (interface{}, error)
 	ContainerStart(ctx context.Context, id string) error
-	ContainerStop(ctx context.Context, id string, timeout int) error
+	ContainerStop(ctx context.Context, id string, timeout uint32) error
 	ContainerRemove(ctx context.Context, id string, force bool) error
 	ContainerGet(ctx context.Context, id string) (interface{}, error)
 	ContainerList(ctx context.Context, all bool, filters map[string][]string, limit int) ([]interface{}, error)

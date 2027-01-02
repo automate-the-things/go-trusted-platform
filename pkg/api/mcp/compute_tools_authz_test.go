@@ -166,7 +166,7 @@ func (p *computeRecordingProvider) ContainerStart(context.Context, string) error
 	return nil
 }
 
-func (p *computeRecordingProvider) ContainerStop(context.Context, string, int) error {
+func (p *computeRecordingProvider) ContainerStop(context.Context, string, uint32) error {
 	p.record("ContainerStop")
 	return nil
 }

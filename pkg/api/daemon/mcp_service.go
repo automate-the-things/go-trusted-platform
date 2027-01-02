@@ -2712,7 +2712,7 @@ func (m *MCPServiceProvider) ContainerStart(ctx context.Context, id string) erro
 }
 
 // ContainerStop stops a container.
-func (m *MCPServiceProvider) ContainerStop(ctx context.Context, id string, timeout int) error {
+func (m *MCPServiceProvider) ContainerStop(ctx context.Context, id string, timeout uint32) error {
 	if m.computeOrchestrator == nil {
 		return ErrContainerServiceNotAvailable{}
 	}

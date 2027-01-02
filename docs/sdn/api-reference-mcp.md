@@ -11,7 +11,8 @@ Tool definitions live in `pkg/api/mcp/tools.go`. Each tool's OAuth scope
 `pkg/api/mcp/tool_permissions.go` and is the scope of its gRPC twin (`pkg/api/grpc/method_permissions.go`). A
 tool with no mapping is refused before it runs (`AuthErrorToolNotClassified`);
 every SDN tool has one. Objects are addressed by name: `bridge_name`,
-`port_name`, `flow_id`, `vlan_id` and `policy_id`.
+`port_name`, `flow_id`, `vlan_id` and `policy_id`. A `vlan_id` that is no whole
+number from 1 to 4095 is `InvalidArgument` before the service is called.
 
 No tool lists ports, creates a policy only when its ID is free
 (`CreatePolicy`), or streams flow logs (`StreamFlowLogs`).
