@@ -325,11 +325,10 @@ answers `401` and the client logs in again
    `421` for a host outside `servedHosts()`. Virtual-host dispatch is by
    `Host`, so a misconfigured host list is a routing question, not an
    authorization one.
-4. **Filesystem serving.** A virtual host's request paths are `filepath.Clean`ed
-   and joined onto its directory, which start-up keeps below the listener's
-   `home`. The documentation is read through an `os.Root`, which also refuses a
-   link that leaves `<home>/swagger`. The console is a `fs.Sub` of the compiled
-   `dist/`.
+4. **Filesystem serving.** Start-up keeps the directory of a virtual host below
+   the listener's `home`. Its files and the documentation are read through an
+   `os.Root`, which refuses a name with `..` and a link that leaves the
+   directory. The console is a `fs.Sub` of the compiled `dist/`.
 5. **The console is part of the binary.** A measurement of a `webui` binary
    covers its console, and no console is served from outside that measurement.
 6. **Default index generation.** `ensureDirectoryExists` creates a missing

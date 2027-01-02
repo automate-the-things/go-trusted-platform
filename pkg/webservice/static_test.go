@@ -16,7 +16,7 @@ import (
 	"context"
 	"net/http"
 	"os"
-	"os/exec"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -62,6 +62,26 @@ func TestVirtualHost_OwnDirectoryIsServedInBothBuilds(t *testing.T) {
 	}
 }
 
+// TestVirtualHost_RelativeHomeFallsBackToTheIndex: the home of a listener may
+// be relative to the working directory, as the default one is.
+func TestVirtualHost_RelativeHomeFallsBackToTheIndex(t *testing.T) {
+	t.Chdir(t.TempDir())
+	writeFiles(t, "public_html", map[string]string{
+		"site/index.html":                         "site",
+		"site/devices/__placeholder__/index.html": "site device",
+	})
+	server := newFullListener(t, &v1.Config{
+		Name: "internal", Port: 9080, TLSPort: 9443, Home: "public_html", Index: "index.html",
+		VirtualHosts: &[]v1.VirtualHost{{Hosts: []string{"site.example.com"}, Home: "site"}},
+	})
+
+	for path, want := range map[string]string{"/no/such/page": "site", "/devices/7": "site device"} {
+		answer := get(server.router, "site.example.com", path)
+		assert.Equal(t, http.StatusOK, answer.Code, path)
+		assert.Equal(t, want, answer.Body.String(), path)
+	}
+}
+
 // refusedHomes are homes that are no directory of a virtual host's own.
 var refusedHomes = []string{
 	"", ".", "/", "./", "site/..", "swagger", "/swagger", "swagger/", "./swagger", "site/../swagger", "swagger/site",
@@ -77,14 +97,6 @@ func TestVirtualHost_HomeOfTheListenerIsRefused(t *testing.T) {
 			Name: "internal", Port: 9080, TLSPort: 9443, Home: "public_html",
 			VirtualHosts: &[]v1.VirtualHost{{Hosts: []string{"good.example.com"}, Home: "good"}, vhost},
 		}
-	}
-
-	// The server ends the process at start, so that runs in a child.
-	const child = "GTP_TEST_VIRTUAL_HOST_HOME_CHILD"
-	if os.Getenv(child) != "" {
-		NewWebServerV1(context.Background(), false, newTestLogger(), &fakeTLSCA964{}, nil,
-			config(v1.VirtualHost{Hosts: []string{"site.example.com"}}), jwtRegistry964{}, nil)
-		return
 	}
 
 	for _, home := range refusedHomes {
@@ -107,9 +119,58 @@ func TestVirtualHost_HomeOfTheListenerIsRefused(t *testing.T) {
 	}
 	assert.NoError(t, validateVirtualHostHomes(&v1.Config{}))
 
-	cmd := exec.Command(os.Args[0], "-test.run=^TestVirtualHost_HomeOfTheListenerIsRefused$")
-	cmd.Env = append(os.Environ(), child+"=1")
-	output, err := cmd.CombinedOutput()
-	require.Error(t, err, "the server starts with a virtual host that has no home of its own")
-	assert.Contains(t, string(output), "site.example.com")
+	var refused *ErrVirtualHostHome
+	server, err := NewWebServerV1(context.Background(), false, newTestLogger(), &fakeTLSCA964{}, nil,
+		config(v1.VirtualHost{Hosts: []string{"site.example.com"}}), jwtRegistry964{}, nil)
+	require.ErrorAs(t, err, &refused, "the server starts with a virtual host that has no home of its own")
+	assert.Nil(t, server)
+	assert.Equal(t, "site.example.com", refused.Host)
+}
+
+// TestVirtualHost_StaysInItsDirectory: neither a rewrite target with `..` nor
+// a link reaches a file outside the directory of the virtual host.
+func TestVirtualHost_StaysInItsDirectory(t *testing.T) {
+	const outside = "outside the site"
+	home := t.TempDir()
+	writeFiles(t, home, map[string]string{
+		"outside.txt":       outside,
+		"other/index.html":  outside,
+		"site/index.html":   "site",
+		"site/a/page.txt":   "site page",
+		"site/linked/x.txt": "site",
+	})
+	site := filepath.Join(home, "site")
+	for link, target := range map[string]string{
+		"relative.txt":      filepath.Join("..", "outside.txt"),
+		"absolute.txt":      filepath.Join(home, "outside.txt"),
+		"other":             filepath.Join("..", "other"),
+		"linked/index.html": filepath.Join("..", "..", "outside.txt"),
+		"__placeholder__":   filepath.Join("..", "other"),
+		"inside.txt":        filepath.Join("a", "page.txt"),
+	} {
+		require.NoError(t, os.Symlink(target, filepath.Join(site, link)))
+	}
+	vhosts := []v1.VirtualHost{{
+		Hosts: []string{"site.example.com"}, Home: "site",
+		RewriteRules: []*v1.RewriteRule{
+			{Pattern: "^/escape$", Target: "/../outside.txt"},
+			{Pattern: "^/escape-below$", Target: "a/../../outside.txt"},
+			{Pattern: "^/stays$", Target: "/a/../a/page.txt"},
+		},
+	}}
+	server := newFullListener(t, &v1.Config{
+		Name: "internal", Port: 9080, TLSPort: 9443, Home: home, Index: "index.html", VirtualHosts: &vhosts,
+	})
+
+	for _, path := range []string{
+		"/relative.txt", "/absolute.txt", "/other/", "/other/index.html", "/linked/", "/escape", "/escape-below",
+	} {
+		assertUnknownPath(t, get(server.router, "site.example.com", path), path)
+	}
+	for _, path := range []string{"/../outside.txt", "/%2e%2e/outside.txt", "/..%2foutside.txt", "/some-id"} {
+		assert.NotContains(t, get(server.router, "site.example.com", path).Body.String(), outside, path)
+	}
+	for _, path := range []string{"/inside.txt", "/stays"} {
+		assert.Equal(t, "site page", get(server.router, "site.example.com", path).Body.String(), path)
+	}
 }

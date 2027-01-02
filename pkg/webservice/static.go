@@ -17,9 +17,11 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 
 	v1 "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1"
 )
@@ -54,37 +56,61 @@ func (server *WebServerV1) rewritePath(r *http.Request, rules []*v1.RewriteRule)
 	return requestPath
 }
 
+// leavesDirectory reports whether err, returned by an os.Root, says that the
+// name or a link on its way leads out of the directory. Every other failure
+// comes from the operating system and carries its error number.
+func leavesDirectory(err error) bool {
+	var errno syscall.Errno
+	return err != nil && !errors.As(err, &errno)
+}
+
 // serveStaticFiles serves the files of a virtual host from rootDir. Every
-// build serves them: they are the pages of the site, not the console.
+// build serves them: they are the pages of the site, not the console. A path
+// that leaves rootDir, by `..` or by a link, is answered as an unknown path.
 func (server *WebServerV1) serveStaticFiles(rootDir, index string, rewriteRules []*v1.RewriteRule) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		requestPath := server.rewritePath(r, rewriteRules)
 
-		// Resolve static file path
-		staticPath := filepath.Join(rootDir, requestPath)
-		server.logger.Debug("Resolved static path",
-			slog.String("staticPath", staticPath),
-		)
+		// A request path is clean, the target of a rewrite rule may not be.
+		name := path.Clean(strings.TrimLeft(requestPath, "/"))
+		if !filepath.IsLocal(name) {
+			server.logger.Warn("Path outside the site refused",
+				slog.String("requestPath", requestPath),
+			)
+			writeJSONNotFound(w, r)
+			return
+		}
 
-		info, err := os.Stat(staticPath)
+		// os.Root refuses every name and every link that leaves the directory.
+		root, err := os.OpenRoot(rootDir)
+		if err != nil {
+			server.logger.Warn("Site directory not readable",
+				slog.String("rootDir", rootDir),
+				slog.Any("error", err),
+			)
+			writeJSONNotFound(w, r)
+			return
+		}
+		defer root.Close()
+		files := root.FS()
+
+		// Serve the file, or the index file of a directory
+		info, err := root.Stat(name)
+		if err == nil && info.IsDir() {
+			name = path.Join(name, index)
+			_, err = root.Stat(name)
+		}
 		if err == nil {
-			// Serve file directly if it exists
-			if !info.IsDir() {
-				server.logger.Debug("Serving static file",
-					slog.String("filePath", staticPath),
-				)
-				http.ServeFile(w, r, staticPath)
-				return
-			}
-			// Serve the index file if the request points to a directory
-			staticPath = filepath.Join(staticPath, index)
-			if _, err := os.Stat(staticPath); err == nil {
-				server.logger.Debug("Serving directory index file",
-					slog.String("filePath", staticPath),
-				)
-				http.ServeFile(w, r, staticPath)
-				return
-			}
+			server.logger.Debug("Serving static file", slog.String("name", name))
+			http.ServeFileFS(w, r, files, name)
+			return
+		}
+		if leavesDirectory(err) {
+			server.logger.Warn("Link out of the site refused",
+				slog.String("requestPath", requestPath),
+			)
+			writeJSONNotFound(w, r)
+			return
 		}
 
 		// Never fall back to SPA index for API routes or static asset paths.
@@ -101,33 +127,30 @@ func (server *WebServerV1) serveStaticFiles(rootDir, index string, rewriteRules 
 		// pre-renders a single `__placeholder__` segment. Serve that page
 		// for a real ID, so the client component can read the ID from the
 		// URL.
-		if placeholderPath := findPlaceholderFallbackFS(rootDir, requestPath, index); placeholderPath != "" {
+		if found := findPlaceholderFallbackFS(rootDir, requestPath, index); found != "" {
+			placeholder := strings.TrimPrefix(strings.TrimPrefix(found, filepath.Clean(rootDir)), "/")
 			server.logger.Debug("Serving Next dynamic-route placeholder",
 				slog.String("requestPath", requestPath),
-				slog.String("placeholder", placeholderPath),
+				slog.String("placeholder", placeholder),
 			)
-			http.ServeFile(w, r, placeholderPath)
+			http.ServeFileFS(w, r, files, placeholder)
 			return
 		}
 
 		// Fallback to SPA index
-		fallbackPath := filepath.Join(rootDir, index)
-		server.logger.Debug("Fallback to SPA index file",
-			slog.String("fallbackPath", fallbackPath),
-			slog.String("requestedPath", requestPath),
-		)
-
-		if _, err := os.Stat(fallbackPath); err == nil {
+		fallback := path.Join(".", index)
+		if _, err := root.Stat(fallback); err == nil {
 			server.logger.Debug("Serving SPA index file",
-				slog.String("filePath", fallbackPath),
+				slog.String("name", fallback),
+				slog.String("requestedPath", requestPath),
 			)
-			http.ServeFile(w, r, fallbackPath)
+			http.ServeFileFS(w, r, files, fallback)
 			return
 		}
 
 		// File not found
 		server.logger.Warn("File not found",
-			slog.String("staticPath", staticPath),
+			slog.String("rootDir", rootDir),
 			slog.String("requestedPath", requestPath),
 		)
 		http.NotFound(w, r)
@@ -178,17 +201,22 @@ func placeholderCandidates(parts []string, i int) [][]string {
 // requestPath, or an empty string when no candidate exists. It walks from
 // the deepest segment up. Without this fallback a detail page of a virtual
 // host's application (/devices/5168606593679365) would be answered with the
-// application's start page.
+// application's start page. A candidate that leaves rootDir is none.
 func findPlaceholderFallbackFS(rootDir, requestPath, index string) string {
 	if requestPath == "" {
 		return ""
 	}
+	root, err := os.OpenRoot(rootDir)
+	if err != nil {
+		return ""
+	}
+	defer root.Close()
 	parts := strings.Split(strings.Trim(requestPath, "/"), "/")
 	for i := len(parts) - 1; i >= 0; i-- {
 		for _, candidateParts := range placeholderCandidates(parts, i) {
-			candidate := filepath.Join(append(append([]string{rootDir}, candidateParts...), index)...)
-			if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-				return candidate
+			candidate := filepath.Join(append(candidateParts, index)...)
+			if info, err := root.Stat(candidate); err == nil && !info.IsDir() {
+				return filepath.Join(rootDir, candidate)
 			}
 		}
 	}

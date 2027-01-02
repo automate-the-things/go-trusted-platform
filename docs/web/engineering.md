@@ -175,6 +175,8 @@ than the default 30s needs a larger `write-timeout` on that entry.
     `home`, and both builds serve it.** `validateVirtualHostHomes` refuses an
     empty `home`, `.`, `swagger`, a directory below `swagger` and a path that
     leaves the listener's `home`. A leading `/` stands for the listener's `home`.
+    The files are read through an `os.Root`: a rewrite target that leaves the
+    directory by `..` and a link that leaves it are answered as an unknown path.
 16. **`/swagger/` is the same in both builds**: `GET` and `HEAD` read
     `<home>/swagger` through an `os.Root`. A missing file, another method, a name
     with `..` and a link that leaves the directory are answered as an unknown
@@ -187,10 +189,10 @@ presentation**:
 
 | Situation | Behavior |
 |---|---|
-| `_ca == nil` at construction | `logger.FatalError` — process exits |
-| Unknown `surface` value | `logger.FatalError(ErrUnknownSurface)` at construction |
-| Plaintext-only listener off loopback | `logger.FatalError(ErrPlaintextExposure)` at construction |
-| Virtual host that serves files and has no directory of its own below `home` | `logger.FatalError(ErrVirtualHostHome)` at construction |
+| `_ca == nil` at construction | `NewWebServerV1` returns `CAErrNotInitialized` |
+| Unknown `surface` value | `NewWebServerV1` returns `ErrUnknownSurface` |
+| Plaintext-only listener off loopback | `NewWebServerV1` returns `ErrPlaintextExposure` |
+| Virtual host that serves files and has no directory of its own below `home` | `NewWebServerV1` returns `ErrVirtualHostHome` |
 | `edge` surface with no ACME server and no virtual hosts | `logger.FatalError(ErrEdgeSurfaceEmpty)` in `buildRoutes` |
 | `provisioning` surface whose route cannot mount | `logger.FatalError(ErrProvisioningSurfaceEmpty)` in `buildRoutes` |
 | TLS config or cert-reloader construction fails | `logger.FatalError` |

@@ -47,8 +47,8 @@ deliberate:
 
 Served by the handler for paths no route claims (`serveUnclaimedPath`) and by
 the virtual hosts. The documentation answers `GET` and `HEAD`; for the others
-there is no method restriction beyond what `http.ServeFile`,
-`http.ServeFileFS` and `http.ServeContent` impose.
+there is no method restriction beyond what `http.ServeFileFS` and
+`http.ServeContent` impose.
 
 The console rows hold for a `platformd` built with the `webui` tag. A build
 without it answers those paths like any path nobody defined: 404.
@@ -69,7 +69,8 @@ without it answers those paths like any path nobody defined: 404.
 rewrite → documentation → console. In the console and on a virtual host: exact
 file → directory index → non-SPA exclusion → `__placeholder__` walk → SPA
 index → 404. A virtual host has the same fallbacks over its own directory and
-its own `index`.
+its own `index`; a path that leaves that directory, by `..` in a rewrite target
+or by a link, is a 404 with no fallback.
 
 **The non-SPA exclusion list is `/api/`, `/v1/`, `/v2/`, `/.well-known/`,
 `/_next/`, `/static/`.** A miss under the first four (`apiPathPrefixes`)

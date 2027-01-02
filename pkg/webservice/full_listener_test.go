@@ -55,7 +55,7 @@ import (
 func newFullListener(t *testing.T, cfg *v1.Config) *WebServerV1 {
 	t.Helper()
 	server := newSurfaceServer(t, cfg, bareRegistry{})
-	server.buildRoutes()
+	require.NoError(t, server.buildRoutes())
 	return server
 }
 
