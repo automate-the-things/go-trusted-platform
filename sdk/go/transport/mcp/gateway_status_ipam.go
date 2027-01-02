@@ -15,9 +15,9 @@ package mcp
 
 // Gateway status, mode and IPAM over MCP (#65). The tools are registered
 // in pkg/api/mcp/gateway_tools.go; they take mode names, a pool_id, and a
-// lease in whole seconds, and the pool update is merge-style (an empty
-// value or a zero duration keeps the current one). The builders below
-// translate the pb requests onto that shape and refuse what it cannot
+// lease in whole seconds, and the pool update is merge-style (an empty name,
+// gateway, zone or description, or a lease left out, keeps the current one; a
+// lease of 0 never expires). The builders below translate the pb requests onto that shape and refuse what it cannot
 // carry rather than dropping it.
 
 import (
@@ -159,8 +159,9 @@ func buildCreateIPAMPoolArgs(args interface{}) (map[string]interface{}, error) {
 // buildUpdateIPAMPoolArgs maps the gRPC update (a duration of -1 keeps it)
 // onto the merge-style tool, which keeps any argument it does not receive.
 // The window arguments are sent only when UpdateWindow is set, and then
-// always, so an empty value clears. Durations the tool cannot express (a
-// zero lease, any inactivity timeout) are refused.
+// always, so an empty value clears. A lease time of 0 is sent and means never
+// expires. What the tool cannot express (a negative lease time, a part of a
+// second, any inactivity timeout) is refused.
 func buildUpdateIPAMPoolArgs(args interface{}) (map[string]interface{}, error) {
 	const method = platformv1.GatewayService_UpdateIPAMPool_FullMethodName
 	in, ok := args.(*platformv1.UpdateIPAMPoolRequest)
@@ -178,7 +179,7 @@ func buildUpdateIPAMPoolArgs(args interface{}) (map[string]interface{}, error) {
 		"description": in.GetDescription(),
 	}
 	if lease := in.GetDefaultLeaseDurationNanos(); lease != keepDuration {
-		if lease <= 0 {
+		if lease < 0 {
 			return nil, ErrDurationClearNotSupported{Field: "default_lease_duration_nanos"}
 		}
 		seconds, err := wholeSeconds("default_lease_duration_nanos", lease)
