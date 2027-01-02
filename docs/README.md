@@ -138,6 +138,7 @@ not apply to them. Do not add a feature page in their shape.
 | [api/](api/) | The [JavaScript SDK](api/sdk-javascript.md) |
 | [architecture/](architecture/) | [System design](architecture/architecture.md), the [reference architecture](architecture/reference.md), boot flow and deployment references |
 | [assets/](assets/) | The diagrams that the pages show |
+| [cli/](cli/README.md) | The command names that `platformctl` shares with `quicbaas`, `xkmsctl` and `qrdb`, and what each means here |
 | [configuration/](configuration/) | The [build guide](configuration/build.md) and the [build tags](configuration/build-tags.md) |
 | [operations/](operations/) | [Monitoring](operations/monitoring.md), [backup and restore](operations/backup-restore.md), [upgrade](operations/upgrade.md), [gateway bring-up](gateway/user.md#bringing-up-a-gateway-beside-the-existing-routers) and [overlay operations](sdn/overlay/operations.md) |
 | [plans/](plans/) | The implementation plans of SPEC rows, by issue number |

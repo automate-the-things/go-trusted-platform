@@ -228,7 +228,7 @@ The trusted-computing platform product and control plane: provisioning, node and
 - Upstream go-quicbaas: pinned v0.12.0-alpha; needed the tag that carries go-xkms#1443 step 3, go-xkms#1442 and the go-quicbaas#1171 re-exports (#722, #684, #690), go-quicbaas#1150 (#177, #234, #414), and the release that composes trusted-firmware's `xkms` adapter after trusted-firmware#28 phases B and C (#773, #774).
 - Upstream go-qrdb: an arm64 release, reached through go-quicbaas, for Pi control-plane nodes.
 - Upstream go-luks2: pinned v0.2.0-alpha; needed v1.0.0-rc.4 (#748).
-- Standards watch: draft-ietf-rats-corim-11, pinned at revision -11, implemented in `pkg/diskimage/measure/`; a new revision or its RFC updates [docs/reference/rats/](docs/reference/rats/) and the code.
+- Standards watch: draft-ietf-rats-corim-12, pinned at revision -12, implemented in `pkg/diskimage/measure/`; a new revision or its RFC updates [docs/reference/rats/](docs/reference/rats/) and the code.
 - Standards watch: draft-ietf-lamps-csr-attestation-30, pinned at revision -30, not implemented: enrollment brings the evidence beside the request; a new revision or its RFC updates [docs/reference/rats/](docs/reference/rats/).
 - Standards watch: draft-ietf-acme-device-attest-10, pinned at revision -10, implemented in `pkg/firmware/avr/attestation/`, `pkg/webservice/v1/`, `pkg/bootstrap/`, `pkg/daemon/commands/` and `pkg/cli/commands/acme/`; a new revision or its RFC updates [docs/reference/acme/](docs/reference/acme/) and the code.
 - Downstream: the go-recountly deployment, the automatethethings.com launch and the P1 staging run wait on Dev complete.
