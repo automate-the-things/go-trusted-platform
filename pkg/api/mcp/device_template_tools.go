@@ -259,9 +259,11 @@ func (r *ToolRegistry) executeDeviceProfileFromTemplate(ctx context.Context, arg
 
 // deviceTemplateToolResult renders a template with its config as the
 // YAML text the tool accepted, not the base64 a []byte marshals to. The stored
-// management password is write-only: it is left out of every result.
+// management password is write-only: it is left out of every result, the one
+// inside the configuration too.
 func deviceTemplateToolResult(template *entities.DeviceTemplate) (interface{}, error) {
 	shown := *template
+	shown.Config = entities.RedactConfigPassword(template.Config)
 	if template.BMC != nil {
 		bmc := *template.BMC
 		bmc.Password = ""
@@ -271,8 +273,8 @@ func deviceTemplateToolResult(template *entities.DeviceTemplate) (interface{}, e
 	if err != nil {
 		return nil, err
 	}
-	if len(template.Config) > 0 {
-		result["config"] = string(template.Config)
+	if len(shown.Config) > 0 {
+		result["config"] = string(shown.Config)
 	}
 	return result, nil
 }
