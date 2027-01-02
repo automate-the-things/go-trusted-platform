@@ -1235,11 +1235,6 @@ func TestService_Zone_WithoutTrailingDot(t *testing.T) {
 // TestService_Save_Error verifies error handling when save fails.
 func TestService_Save_Error(t *testing.T) {
 	mockDAO := mocks.NewMockZoneDAO()
-	expectedErr := errors.New("mock save error")
-	mockDAO.SaveFunc = func(ctx context.Context, zone *entities.Zone) error {
-		return expectedErr
-	}
-
 	svc := &Service{
 		params: &Params{
 			TenantID: "platform",
@@ -1250,10 +1245,19 @@ func TestService_Save_Error(t *testing.T) {
 
 	ctx := context.Background()
 	zone := &entities.Zone{ID: 1, Name: "test.com.", TenantID: "platform"}
+	storeBareZone(t, svc, zone)
+
+	expectedErr := errors.New("mock save error")
+	writes := 0
+	mockDAO.SaveFunc = func(ctx context.Context, zone *entities.Zone) error {
+		writes++
+		return expectedErr
+	}
 
 	err := svc.Save(ctx, zone)
-	assert.Error(t, err)
+	require.ErrorIs(t, err, expectedErr)
 	assert.Contains(t, err.Error(), "failed to save zone")
+	assert.Equal(t, 1, writes)
 }
 
 // TestService_Register_Disabled verifies registration disabled error.
