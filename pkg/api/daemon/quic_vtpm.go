@@ -1324,6 +1324,10 @@ type VTPMDeleteResponse struct {
 // VTPMListRequest represents a vTPM list request
 type VTPMListRequest struct {
 	Mode string `codec:"mode"`
+	// Limit is the most bundles the reply holds, and 0 is all of them.
+	Limit int `codec:"limit"`
+	// Offset is how many of the matching bundles are skipped before that.
+	Offset int `codec:"offset"`
 }
 
 // VTPMBundleSummary represents a bundle summary for listing
@@ -1439,7 +1443,11 @@ func (h *QUICServiceHandler) handleVTPMList(ctx context.Context, req *quicwire.R
 		}
 	}
 
-	bundles, err := h.vtpmService.ListBundles(ctx, nil)
+	bundles, err := h.vtpmService.ListBundles(ctx, &vtpm.ListOptions{
+		Mode:   vtpm.BundleMode(listReq.Mode),
+		Limit:  listReq.Limit,
+		Offset: listReq.Offset,
+	})
 	if err != nil {
 		h.logger.Error(err, "failed to list vTPM bundles")
 		return h.mapVTPMError(err)
@@ -1447,11 +1455,6 @@ func (h *QUICServiceHandler) handleVTPMList(ctx context.Context, req *quicwire.R
 
 	summaries := make([]*VTPMBundleSummary, 0, len(bundles))
 	for _, b := range bundles {
-		// Filter by mode if specified
-		if listReq.Mode != "" && string(b.Mode) != listReq.Mode {
-			continue
-		}
-
 		hostname := ""
 		ekAlg := ""
 		secureBootEnabled := false

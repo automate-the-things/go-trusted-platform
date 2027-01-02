@@ -20,6 +20,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"maps"
@@ -691,6 +692,45 @@ func TestListBundles_OwnTenantOnly(t *testing.T) {
 			assert.Contains(t, calls["ListBundles"](otherCtx, vtpmTarget{}).text, "probe-"+vtpmTenantB)
 		})
 	}
+}
+
+// A QUIC list request with a limit and an offset gets that page of the bundles
+// of its tenant and mode, and the request of a client that knows neither field
+// gets them all.
+func TestVTPMList_QUICPages(t *testing.T) {
+	f := newVTPMTenantFixture(t)
+	for i, tenant := range []string{vtpmTenantA, vtpmTenantB, vtpmTenantA, vtpmTenantB, vtpmTenantA} {
+		id := fmt.Sprintf("page-%d", i)
+		manifest, err := json.Marshal(&vtpm.Manifest{
+			Version: vtpm.ManifestVersion, ID: id, TenantID: tenant, Mode: vtpm.BundleModeTemplate,
+		})
+		require.NoError(t, err)
+		require.NoError(t, os.MkdirAll(f.real.GetBundlePath(id), 0700))
+		require.NoError(t, os.WriteFile(filepath.Join(f.real.GetBundlePath(id), "manifest.json"), manifest, 0600))
+	}
+	h := newTestQUICServiceHandler(logging.DefaultLogger(), WithQUICVTPMService(f.service))
+	list := func(request any) []string {
+		t.Helper()
+		payload, err := quicwire.EncodePayload(request)
+		require.NoError(t, err)
+		resp := h.handleVTPMOperation(vtpmCallers(vtpmTenantA)["QUIC"], &quicwire.Request{Opcode: quicwire.OpVTPMList, Payload: payload})
+		require.Equal(t, quicwire.StatusOK, resp.Status)
+		var answer VTPMListResponse
+		require.NoError(t, quicwire.DecodePayload(resp.Payload, &answer))
+		ids := []string{}
+		for _, bundle := range answer.Bundles {
+			ids = append(ids, bundle.ID)
+		}
+		assert.Equal(t, len(ids), answer.Total)
+		return ids
+	}
+
+	mode := string(vtpm.BundleModeTemplate)
+	own := []string{"page-0", "page-2", "page-4"}
+	assert.Equal(t, own, list(struct{ Mode string }{mode}), "a request without the fields")
+	assert.Equal(t, own[:2], list(VTPMListRequest{Mode: mode, Limit: 2}))
+	assert.Equal(t, own[2:], list(VTPMListRequest{Mode: mode, Limit: 2, Offset: 2}))
+	assert.Empty(t, list(VTPMListRequest{Mode: mode, Limit: 2, Offset: 4}))
 }
 
 func TestCloneTemplate_OtherTenantsTemplateNotFound(t *testing.T) {
