@@ -262,7 +262,7 @@ this route takes no `ek_first_use`. Either route answers `201` with the created 
 
 ```json
 {"code": 201, "success": true, "payload": {
-  "id": "7416956686233238300", "name": "cp-02", "role": "control-plane",
+  "id": "7416956686233238300", "tenant_id": "system", "name": "cp-02", "role": "control-plane",
   "match_rules": {"mac_prefix": "00:25:90:00:02:aa"}, "assigned": false}}
 ```
 

@@ -113,7 +113,7 @@ func TestSetDeviceRouterHandlers_MountsNothingWithoutServices(t *testing.T) {
 
 func TestSetDeviceHandlers_RefusesAMissingGuard(t *testing.T) {
 	s := &RESTServer{router: mux.NewRouter(), logger: slog.Default()}
-	err := s.SetDeviceHandlers(routeTableDevices{}, routeTableProfiles{}, nil, nil)
+	err := s.SetDeviceHandlers(routeTableDevices{}, routeTableDeviceProfiles{}, nil, nil, iamRESTSystemTenant)
 	var unavailable ErrDeviceRESTUnavailable
 	require.ErrorAs(t, err, &unavailable)
 	assert.Equal(t, "no REST scope guard", unavailable.Reason)
@@ -123,8 +123,8 @@ func TestSetDeviceHandlers_RefusesAMissingGuard(t *testing.T) {
 // The device facade's routes need the device scope of their method.
 func TestSetDeviceHandlers_ScopePerRoute(t *testing.T) {
 	s := &RESTServer{router: mux.NewRouter(), logger: slog.Default()}
-	require.NoError(t, s.SetDeviceHandlers(routeTableDevices{}, routeTableProfiles{}, nil,
-		restapi.NewScopeGuard(deviceRESTCallers, nil, nil)))
+	require.NoError(t, s.SetDeviceHandlers(routeTableDevices{}, routeTableDeviceProfiles{}, nil,
+		restapi.NewScopeGuard(deviceRESTCallers, nil, nil), iamRESTSystemTenant))
 	assert.Equal(t, http.StatusUnauthorized, serveIAM(s, http.MethodGet, "/api/v1/platform/devices/7", "").Code)
 	recorder := serveIAM(s, http.MethodPost, "/api/v1/platform/devices/7/activate", "device-reader")
 	assert.Equal(t, http.StatusForbidden, recorder.Code)

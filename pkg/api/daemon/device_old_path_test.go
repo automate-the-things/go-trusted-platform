@@ -31,8 +31,8 @@ import (
 // may answer there.
 func TestDeviceREST_DevicePathWithoutPlatformIs404(t *testing.T) {
 	s := deviceRESTServer(t, deviceRESTCallers, &recordingLifecycleServer{})
-	require.NoError(t, s.SetDeviceHandlers(routeTableDevices{}, routeTableProfiles{}, nil,
-		restapi.NewScopeGuard(deviceRESTCallers, nil, nil)))
+	require.NoError(t, s.SetDeviceHandlers(routeTableDevices{}, routeTableDeviceProfiles{}, nil,
+		restapi.NewScopeGuard(deviceRESTCallers, nil, nil), iamRESTSystemTenant))
 
 	for _, route := range []struct{ method, path string }{
 		{http.MethodGet, ""},

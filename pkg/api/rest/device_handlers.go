@@ -33,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
+	wsdevice "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/device"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -1631,6 +1632,9 @@ func (h *DeviceHandlers) writeProfileError(w http.ResponseWriter, operation stri
 // deviceErrorStatus returns the HTTP status of a device or profile service
 // error, by the classification the webservice device router shares.
 func deviceErrorStatus(err error) int {
+	if httpStatus, ok := wsdevice.TenantErrorStatus(err); ok {
+		return httpStatus
+	}
 	switch deviceclass.Code(err) {
 	case codes.InvalidArgument:
 		return http.StatusBadRequest

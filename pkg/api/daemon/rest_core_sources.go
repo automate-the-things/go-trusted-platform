@@ -42,7 +42,7 @@ type restCoreSources struct {
 	Attestation platformv1.AttestationServiceServer
 
 	// DeviceService and DeviceProfiles serve both the device group and the
-	// device facade (Devices and Profiles).
+	// device facade.
 	DeviceService   device.DeviceService
 	DeviceProfiles  device.DeviceProfileService
 	DeviceTemplates device.DeviceTemplateService
@@ -98,7 +98,6 @@ func newRESTCoreRoutes(src restCoreSources) *RESTCoreRoutes {
 		DeviceProfiles:  src.DeviceProfiles,
 		DeviceTemplates: src.DeviceTemplates,
 		Devices:         src.DeviceService,
-		Profiles:        src.DeviceProfiles,
 		DNS:             src.DNS,
 		PXE:             src.PXE,
 		CA:              src.CA,

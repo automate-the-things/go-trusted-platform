@@ -83,6 +83,7 @@ type profileRequest struct {
 // exceeds the precision of a double.
 type profileResponse struct {
 	ID         devicewire.ID       `json:"id"`
+	TenantID   string              `json:"tenant_id"`
 	Name       string              `json:"name"`
 	Role       string              `json:"role,omitempty"`
 	MACAddress string              `json:"mac_address,omitempty"`
@@ -108,6 +109,7 @@ type matchRulesResponse struct {
 func profileToResponse(p *entities.DeviceProfile) profileResponse {
 	resp := profileResponse{
 		ID:         devicewire.ID(p.ID),
+		TenantID:   p.TenantID,
 		Name:       p.Name,
 		Role:       string(p.Role),
 		MACAddress: p.MACAddress,
