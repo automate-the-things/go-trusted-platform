@@ -1186,7 +1186,8 @@ func isNegativeWholeNumber(v interface{}) bool {
 	case int64:
 		return n < 0
 	case json.Number:
-		return isNegativeWholeNumber(n.String())
+		whole, ok := wholeNumberText(n.String())
+		return ok && isNegativeWholeNumber(whole)
 	case string:
 		parsed, err := strconv.ParseInt(strings.TrimSpace(n), 10, 64)
 		return err == nil && parsed < 0

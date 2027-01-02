@@ -16,13 +16,19 @@ package mcp
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
 )
 
 // numberArgCase describes one number argument of a tool: what the service
@@ -48,8 +54,10 @@ type numberArgCase struct {
 // runNumberArgCases calls each tool with values its argument does not hold,
 // which must be refused by an error that names the argument before the service
 // is called, and with a decimal string and no argument, which keep their
-// meaning. newRegistry returns a registry whose service reports the number it
-// receives through record.
+// meaning. It also sends the argument as raw JSON: a fraction too fine for a
+// float64 must be refused, and a whole number written with a zero fraction or
+// an exponent must be taken. newRegistry returns a registry whose service
+// reports the number it receives through record.
 func runNumberArgCases(t *testing.T, newRegistry func(record func(value interface{})) *ToolRegistry, cases []numberArgCase) {
 	t.Helper()
 	for _, c := range cases {
@@ -92,6 +100,20 @@ func runNumberArgCases(t *testing.T, newRegistry func(record func(value interfac
 			require.NoError(t, err)
 			assert.Equal(t, []string{want}, received)
 		})
+		digits := cmp.Or(c.digits, "7")
+		t.Run(c.tool+"/"+c.arg+"/raw fraction", func(t *testing.T) {
+			received, rpcErr := callRaw(t, newRegistry, c.tool, with(json.Number(digits+".00000000000000000000001")))
+			require.NotNil(t, rpcErr)
+			assert.Contains(t, rpcErr.Message, c.arg, "the error names the argument")
+			assert.Empty(t, received, "the service must not be called")
+		})
+		for _, token := range []string{digits, digits + ".0", digits + "e0", digits + "0E-1"} {
+			t.Run(c.tool+"/"+c.arg+"/raw "+token, func(t *testing.T) {
+				received, rpcErr := callRaw(t, newRegistry, c.tool, with(json.Number(token)))
+				require.Nil(t, rpcErr)
+				assert.Equal(t, []string{cmp.Or(c.decimal, digits)}, received)
+			})
+		}
 		t.Run(c.tool+"/"+c.arg+"/missing", func(t *testing.T) {
 			args := map[string]interface{}{}
 			maps.Copy(args, c.args)
@@ -105,4 +127,32 @@ func runNumberArgCases(t *testing.T, newRegistry func(record func(value interfac
 			assert.Equal(t, []string{c.missing}, received)
 		})
 	}
+}
+
+// callRaw posts a tools/call request to a server that runs the tools of
+// newRegistry, and returns the numbers the service received and the error of
+// the reply. A json.Number in args is sent digit for digit.
+func callRaw(t *testing.T, newRegistry func(record func(value interface{})) *ToolRegistry, tool string, args map[string]interface{}) ([]string, *mcpwire.JSONRPCError) {
+	t.Helper()
+	var received []string
+	registry := newRegistry(func(value interface{}) { received = append(received, fmt.Sprint(value)) })
+	server := NewServer(registry.service, nil, newTestLogger())
+	server.tools = registry
+	usePEP(server, &mockAuthorizationService{
+		checkFunc: func(context.Context, string, string, string) (bool, error) { return true, nil },
+	}, nil)
+
+	sent := map[string]interface{}{"_token": "token"}
+	maps.Copy(sent, args)
+	body, err := json.Marshal(map[string]interface{}{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]interface{}{"name": tool, "arguments": sent},
+	})
+	require.NoError(t, err)
+
+	rec := httptest.NewRecorder()
+	server.handleHTTPRequest(rec, httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(string(body))))
+	var resp mcpwire.JSONRPCResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp), rec.Body.String())
+	return received, resp.Error
 }
