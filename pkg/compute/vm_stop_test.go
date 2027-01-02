@@ -167,7 +167,8 @@ func TestStopWithOptions_InvalidOptionsRefused(t *testing.T) {
 func TestRebootWithOptions_ForcedStopThenStart(t *testing.T) {
 	o := &optionStopper{}
 
-	require.NoError(t, RebootWithOptions(context.Background(), o, "vm1", StopOptions{Force: true}))
+	_, err := RebootWithOptions(context.Background(), o, "vm1", StopOptions{Force: true})
+	require.NoError(t, err)
 	assert.Equal(t, []string{"stop vm1", "start vm1"}, o.calls)
 	assert.Equal(t, []StopOptions{{Force: true}}, o.opts)
 }
@@ -175,7 +176,7 @@ func TestRebootWithOptions_ForcedStopThenStart(t *testing.T) {
 func TestRebootWithOptions_InvalidOptionsNeverStops(t *testing.T) {
 	o := &optionStopper{}
 
-	err := RebootWithOptions(context.Background(), o, "vm1", StopOptions{Force: true, Timeout: time.Second})
+	_, err := RebootWithOptions(context.Background(), o, "vm1", StopOptions{Force: true, Timeout: time.Second})
 	assert.ErrorIs(t, err, ErrInvalidStopOptions)
 	assert.Empty(t, o.calls)
 }
@@ -201,6 +202,32 @@ func TestQEMUStopWithOptions_OptionsReachTheProcessStop(t *testing.T) {
 			assertVMState(t, orch, qi, StateStopped)
 		})
 	}
+}
+
+// A reboot whose caller gives up while the guest powers down lets the guest
+// finish, and leaves a stopped VM that can be deleted.
+func TestQEMURebootWithOptions_CallerGoneLeavesDeletableStoppedVM(t *testing.T) {
+	orch := newOpsOrchestrator(t)
+	qi := insertVMInstance(t, orch, "vm1", true, &InstanceConfig{})
+	installRunControlSeam(t, &fakeRunControl{}, nil)
+	_, seen := installStopSeamWithOptions(t, orch, qi, nil)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stopProcess := stopVMProcess
+	stopVMProcess = func(inst *qemuInstance, opts StopOptions) error {
+		cancel()
+		return stopProcess(inst, opts)
+	}
+
+	_, err := RebootWithOptions(ctx, orch, "vm1", StopOptions{})
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, []StopOptions{{}}, *seen, "the guest keeps its whole power-down window")
+	assertVMState(t, orch, qi, StateStopped)
+
+	require.NoError(t, orch.Delete(context.Background(), "vm1"))
+	_, err = orch.GetState(context.Background(), "vm1")
+	require.ErrorIs(t, err, ErrInstanceNotFound)
 }
 
 func TestQEMUStopWithOptions_ForcedStopDoesNotContinueSuspendedVM(t *testing.T) {

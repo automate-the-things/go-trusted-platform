@@ -27,15 +27,31 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	computesvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/compute"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers/surface"
 )
 
+// transportTimeout bounds the cases of one transport. The longest step is the
+// reboot: the suite's guest has no operating system and ignores the power
+// button, so the graceful stop runs its whole window of 30 seconds, and the
+// margin covers the process exit and the start. The other cases create, start,
+// suspend and delete machines, and the one stop among them waits a second;
+// they took up to 40 seconds on a slow runner, and two minutes leaves room for
+// a slower one.
+const transportTimeout = computesvc.DefaultStopTimeout + computesvc.StopReplyMargin + 2*time.Minute
+
+// transportContext gives the cases of one transport their own bounded context,
+// so a slow transport does not take the time of the ones after it.
+func transportContext(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), transportTimeout)
+	t.Cleanup(cancel)
+	return ctx
+}
+
 // TestComputeMultiProtocol runs all compute VM tests across multiple protocols.
 func TestComputeMultiProtocol(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	t.Cleanup(cancel)
-
 	adapters := []ComputeCommands{
 		NewCLIAdapter(),
 		NewRESTAdapter(),
@@ -46,12 +62,15 @@ func TestComputeMultiProtocol(t *testing.T) {
 	}
 
 	// The fixture creates, starts and removes the VM the lifecycle-verb case
-	// drives, so that case runs on transports that cannot create a VM.
+	// drives, so that case runs on transports that cannot create a VM. It
+	// serves every transport, so its context lasts as long as the test.
 	fixture := NewGRPCAdapter()
-	if err := fixture.Setup(ctx); err != nil {
+	if err := fixture.Setup(t.Context()); err != nil {
 		t.Fatalf("gRPC fixture setup failed: %v", err)
 	}
 	t.Cleanup(func() {
+		ctx, cancel := cleanupContext()
+		defer cancel()
 		if err := fixture.Teardown(ctx); err != nil {
 			t.Logf("Warning: fixture teardown failed: %v", err)
 		}
@@ -63,8 +82,11 @@ func TestComputeMultiProtocol(t *testing.T) {
 	for i, adapter := range adapters {
 		adapter := adapter
 		passed := t.Run(adapter.Name(), func(t *testing.T) {
+			ctx := transportContext(t)
 			gate.RequireSetup(t, adapter.Name(), adapter.Setup(ctx))
 			t.Cleanup(func() {
+				ctx, cancel := cleanupContext()
+				defer cancel()
 				if err := adapter.Teardown(ctx); err != nil {
 					t.Logf("Warning: teardown failed: %v", err)
 				}
@@ -95,9 +117,6 @@ type snapshotAdapter interface {
 // TestComputeSnapshotsMultiProtocol drives the snapshot verbs on every API
 // transport.
 func TestComputeSnapshotsMultiProtocol(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	t.Cleanup(cancel)
-
 	adapters := []snapshotAdapter{
 		NewRESTAdapter(),
 		NewGRPCAdapter(),
@@ -110,8 +129,11 @@ func TestComputeSnapshotsMultiProtocol(t *testing.T) {
 	for i, adapter := range adapters {
 		adapter := adapter
 		passed := t.Run(adapter.Name(), func(t *testing.T) {
+			ctx := transportContext(t)
 			gate.RequireSetup(t, adapter.Name(), adapter.Setup(ctx))
 			t.Cleanup(func() {
+				ctx, cancel := cleanupContext()
+				defer cancel()
 				if err := adapter.Teardown(ctx); err != nil {
 					t.Logf("Warning: teardown failed: %v", err)
 				}
@@ -223,9 +245,6 @@ type migrationAdapter interface {
 // running daemon on every transport: the local-qemu orchestrator can receive
 // a migration, so the request checks behind it answer, not FailedPrecondition.
 func TestComputeMigrationMultiProtocol(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	t.Cleanup(cancel)
-
 	adapters := []migrationAdapter{
 		NewRESTAdapter(),
 		NewGRPCAdapter(),
@@ -238,8 +257,11 @@ func TestComputeMigrationMultiProtocol(t *testing.T) {
 	for _, adapter := range adapters {
 		adapter := adapter
 		t.Run(adapter.Name(), func(t *testing.T) {
+			ctx := transportContext(t)
 			gate.RequireSetup(t, adapter.Name(), adapter.Setup(ctx))
 			t.Cleanup(func() {
+				ctx, cancel := cleanupContext()
+				defer cancel()
 				if err := adapter.Teardown(ctx); err != nil {
 					t.Logf("Warning: teardown failed: %v", err)
 				}
@@ -272,9 +294,6 @@ type attestAdapter interface {
 // TestComputeAttestationMultiProtocol drives the VM attestation verbs
 // through the CLI and every API transport against the real orchestrator.
 func TestComputeAttestationMultiProtocol(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	t.Cleanup(cancel)
-
 	adapters := []attestAdapter{
 		NewCLIAdapter(),
 		NewRESTAdapter(),
@@ -288,8 +307,11 @@ func TestComputeAttestationMultiProtocol(t *testing.T) {
 	for i, adapter := range adapters {
 		adapter := adapter
 		passed := t.Run(adapter.Name(), func(t *testing.T) {
+			ctx := transportContext(t)
 			gate.RequireSetup(t, adapter.Name(), adapter.Setup(ctx))
 			t.Cleanup(func() {
+				ctx, cancel := cleanupContext()
+				defer cancel()
 				if err := adapter.Teardown(ctx); err != nil {
 					t.Logf("Warning: teardown failed: %v", err)
 				}
@@ -323,9 +345,7 @@ func testVMAttestation(t *testing.T, ctx context.Context, adapter attestAdapter)
 	t.Cleanup(func() {
 		ctx, cancel := cleanupContext()
 		defer cancel()
-		if _, deleteErr := adapter.DeleteVM(ctx, DeleteVMOptions{VMID: vmID, DeleteDisks: true}); deleteErr != nil {
-			t.Logf("Cleanup: failed to delete VM %s: %v", vmID, deleteErr)
-		}
+		deleteVM(t, ctx, adapter, vmID)
 	})
 
 	nonce := []byte(uuid.New().String())
@@ -401,13 +421,7 @@ func testVMLifecycle(t *testing.T, ctx context.Context, adapter ComputeCommands)
 	t.Cleanup(func() {
 		ctx, cancel := cleanupContext()
 		defer cancel()
-		_, deleteErr := adapter.DeleteVM(ctx, DeleteVMOptions{
-			VMID:        vmID,
-			DeleteDisks: true,
-		})
-		if deleteErr != nil {
-			t.Logf("Cleanup: failed to delete VM %s: %v", vmID, deleteErr)
-		}
+		deleteVM(t, ctx, adapter, vmID)
 	})
 
 	// Get VM - verify stopped
@@ -516,13 +530,7 @@ func testVMGet(t *testing.T, ctx context.Context, adapter ComputeCommands) {
 	t.Cleanup(func() {
 		ctx, cancel := cleanupContext()
 		defer cancel()
-		_, deleteErr := adapter.DeleteVM(ctx, DeleteVMOptions{
-			VMID:        vmID,
-			DeleteDisks: true,
-		})
-		if deleteErr != nil {
-			t.Logf("Cleanup: failed to delete VM %s: %v", vmID, deleteErr)
-		}
+		deleteVM(t, ctx, adapter, vmID)
 	})
 
 	getResult, err := adapter.GetVM(ctx, GetVMOptions{VMID: vmID})
@@ -579,13 +587,7 @@ func testVMList(t *testing.T, ctx context.Context, adapter ComputeCommands) {
 		ctx, cancel := cleanupContext()
 		defer cancel()
 		for _, id := range vmIDs {
-			_, deleteErr := adapter.DeleteVM(ctx, DeleteVMOptions{
-				VMID:        id,
-				DeleteDisks: true,
-			})
-			if deleteErr != nil {
-				t.Logf("Cleanup: failed to delete VM %s: %v", id, deleteErr)
-			}
+			deleteVM(t, ctx, adapter, id)
 		}
 	})
 
@@ -641,13 +643,7 @@ func testVMListFiltered(t *testing.T, ctx context.Context, adapter ComputeComman
 	t.Cleanup(func() {
 		ctx, cancel := cleanupContext()
 		defer cancel()
-		_, deleteErr := adapter.DeleteVM(ctx, DeleteVMOptions{
-			VMID:        vmID,
-			DeleteDisks: true,
-		})
-		if deleteErr != nil {
-			t.Logf("Cleanup: failed to delete VM %s: %v", vmID, deleteErr)
-		}
+		deleteVM(t, ctx, adapter, vmID)
 	})
 
 	// List with matching label
@@ -706,13 +702,7 @@ func testVMCreateWithLabels(t *testing.T, ctx context.Context, adapter ComputeCo
 	t.Cleanup(func() {
 		ctx, cancel := cleanupContext()
 		defer cancel()
-		_, deleteErr := adapter.DeleteVM(ctx, DeleteVMOptions{
-			VMID:        vmID,
-			DeleteDisks: true,
-		})
-		if deleteErr != nil {
-			t.Logf("Cleanup: failed to delete VM %s: %v", vmID, deleteErr)
-		}
+		deleteVM(t, ctx, adapter, vmID)
 	})
 
 	// Retrieve VM and verify labels
@@ -917,11 +907,18 @@ func requireVMState(t *testing.T, ctx context.Context, adapter ComputeCommands, 
 	}
 }
 
-// cleanupTimeout bounds the calls of one cleanup.
-const cleanupTimeout = 30 * time.Second
+// cleanupTimeout bounds the calls of one cleanup: the longest a machine that is
+// still stopping takes to be stopped, which is the guest's power-down window
+// and the margin for the process exit, and the same again for the delete, which
+// stops a machine that still runs.
+const cleanupTimeout = 2 * (computesvc.DefaultStopTimeout + computesvc.StopReplyMargin)
 
-// cleanupContext gives a cleanup its own bounded context. The suite's context
-// may be spent by the time a cleanup runs (a case that failed on its
+// stopPollInterval is how often a cleanup asks for the state of a machine that
+// is still stopping.
+const stopPollInterval = 200 * time.Millisecond
+
+// cleanupContext gives a cleanup its own bounded context. The transport's
+// context may be spent by the time a cleanup runs (a case that failed on its
 // deadline), and a cleanup on a dead context cannot stop or delete the VM it
 // left behind.
 func cleanupContext() (context.Context, context.CancelFunc) {
@@ -929,10 +926,9 @@ func cleanupContext() (context.Context, context.CancelFunc) {
 }
 
 // removeVM stops and deletes a VM a case created, in whatever state the case
-// left it. A forced stop of a VM that is already down, such as one a failed
-// reboot left stopped after its stop half, answers the transport's
-// wrong-state class: the VM is stopped, so that is not a cleanup failure and
-// the delete goes ahead.
+// left it. A forced stop of a VM that is already down or still stopping, such
+// as one whose reboot lost its caller, answers the transport's wrong-state
+// class: that is not a cleanup failure and the delete goes ahead.
 func removeVM(t *testing.T, adapter ComputeCommands, vmID string) {
 	t.Helper()
 	ctx, cancel := cleanupContext()
@@ -943,7 +939,40 @@ func removeVM(t *testing.T, adapter ComputeCommands, vmID string) {
 			t.Logf("Cleanup: failed to stop VM %s: %v", vmID, err)
 		}
 	}
+	deleteVM(t, ctx, adapter, vmID)
+}
+
+// deleteVM deletes a VM in a cleanup, once it is no longer stopping.
+func deleteVM(t *testing.T, ctx context.Context, adapter ComputeCommands, vmID string) {
+	t.Helper()
+	waitWhileStopping(t, ctx, adapter, vmID)
 	if _, err := adapter.DeleteVM(ctx, DeleteVMOptions{VMID: vmID, DeleteDisks: true}); err != nil {
 		t.Logf("Cleanup: failed to delete VM %s: %v", vmID, err)
+	}
+}
+
+// waitWhileStopping asks for the state of a VM until it is no longer stopping,
+// because the daemon refuses to delete a machine in that state. ctx bounds the
+// wait; when it ends first, the state last seen is logged. A VM whose state
+// cannot be read, such as one the case has deleted, is not waited for.
+func waitWhileStopping(t *testing.T, ctx context.Context, adapter ComputeCommands, vmID string) {
+	t.Helper()
+	ticker := time.NewTicker(stopPollInterval)
+	defer ticker.Stop()
+	lastSeen := "unknown"
+	for {
+		vm, err := adapter.GetVM(ctx, GetVMOptions{VMID: vmID})
+		if err == nil {
+			lastSeen = vm.State
+		}
+		if ctx.Err() == nil && (err != nil || vm.State != "stopping") {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Logf("Cleanup: VM %s is not stopped, last seen in state %q: %v", vmID, lastSeen, ctx.Err())
+			return
+		case <-ticker.C:
+		}
 	}
 }
