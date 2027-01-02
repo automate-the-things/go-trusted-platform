@@ -237,9 +237,53 @@ func (d *GenericDAO[E]) Count(ctx context.Context) (int, error) {
 	return count, nil
 }
 
-// Page retrieves a page of entities.
-// Note: QuicBaaS's List has a quirk where small pageSize values may not properly
-// paginate, so we fetch more items at once and do pagination in memory.
+// All returns every entity of this type from one complete scan. Unlike
+// repeated Page calls it needs no retry when the type grows: a caller that
+// wants the whole type reads it once, however many entities it holds. An
+// entity that does not decode is logged and left out, as Page does.
+func (d *GenericDAO[E]) All(ctx context.Context) ([]E, error) {
+	if err := d.checkContext(ctx, "All"); err != nil {
+		return nil, err
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, d.requestTimeout)
+	defer cancel()
+
+	return d.scan(ctx)
+}
+
+// scan reads and decodes every entity of this type under ctx.
+func (d *GenericDAO[E]) scan(ctx context.Context) ([]E, error) {
+	// Use a large fetch size to work around QuicBaaS's List pagination quirk
+	// where small pageSize values don't properly return pagination tokens.
+	const fetchSize = uint64(1000)
+
+	var all []E
+	pageToken := ""
+	for {
+		stored, nextToken, err := d.storage.List(ctx, d.entityType, fetchSize, pageToken, d.shardID)
+		if err != nil {
+			return nil, err
+		}
+
+		for _, svcEntity := range stored {
+			entity := d.newEntity()
+			if err := datastore.DecodeEntity(svcEntity.Data, entity); err != nil {
+				d.logger.Warn("Failed to deserialize entity", "type", d.entityType, "id", svcEntity.ID, "error", err)
+				continue
+			}
+			all = append(all, entity)
+		}
+
+		if nextToken == "" {
+			return all, nil
+		}
+		pageToken = nextToken
+	}
+}
+
+// Page retrieves a page of entities. It scans the whole type and cuts the
+// page in memory (see scan); a caller that wants every entity uses All.
 func (d *GenericDAO[E]) Page(ctx context.Context, pageQuery datastore.PageQuery) (datastore.PageResult[E], error) {
 	result := datastore.PageResult[E]{
 		Entities: make([]E, 0, pageQuery.PageSize),
@@ -257,33 +301,10 @@ func (d *GenericDAO[E]) Page(ctx context.Context, pageQuery datastore.PageQuery)
 
 	// Calculate offset - we need to skip (page-1) * pageSize items
 	toSkip := (pageQuery.Page - 1) * pageQuery.PageSize
-	// Use a larger fetch size to work around QuicBaaS's List pagination quirk
-	// where small pageSize values don't properly return pagination tokens
-	fetchSize := uint64(1000)
 
-	// Collect all entities first
-	var allEntities []E
-	pageToken := ""
-
-	for {
-		entities, nextToken, err := d.storage.List(ctx, d.entityType, fetchSize, pageToken, d.shardID)
-		if err != nil {
-			return result, err
-		}
-
-		for _, svcEntity := range entities {
-			entity := d.newEntity()
-			if err := datastore.DecodeEntity(svcEntity.Data, entity); err != nil {
-				d.logger.Warn("Failed to deserialize entity", "type", d.entityType, "id", svcEntity.ID, "error", err)
-				continue
-			}
-			allEntities = append(allEntities, entity)
-		}
-
-		if nextToken == "" {
-			break
-		}
-		pageToken = nextToken
+	allEntities, err := d.scan(ctx)
+	if err != nil {
+		return result, err
 	}
 
 	// Apply pagination in memory
