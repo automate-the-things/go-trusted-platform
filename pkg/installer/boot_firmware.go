@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/bootonce"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/disklessroot"
 )
 
@@ -147,6 +148,11 @@ func (ubootFirmware) ConfigureBoot(ctx context.Context, i *installer, diskInfo *
 	}
 	if err := copyTree(stageDir, espDir); err != nil {
 		return ErrBootFirmwareStage("copying the staged boot firmware onto the EFI partition", err)
+	}
+	// U-Boot starts a staged image once through this file. Written after the
+	// copy, with nothing armed, it leaves no request of an earlier installation.
+	if err := bootonce.CreateUBootCountFile(espDir); err != nil {
+		return &WrappedError{Msg: "write U-Boot's boot count file", Err: err}
 	}
 	i.logger.Info("[UBOOT] Copied boot firmware onto the EFI partition", "from", stageDir, "to", espDir)
 	return nil

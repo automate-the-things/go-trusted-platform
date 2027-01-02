@@ -865,6 +865,33 @@ func (e ErrInvalidAttestationEvidence) Error() string {
 	return fmt.Sprintf("invalid attestation evidence: %s", e.Reason)
 }
 
+// ErrBootChannelNonceRequired refuses a boot attest whose connection has no
+// channel nonce: there is nothing to judge the quote's nonce against.
+type ErrBootChannelNonceRequired struct{}
+
+func (e ErrBootChannelNonceRequired) Error() string {
+	return "boot attestation requires the channel nonce of the connection"
+}
+
+// GRPCStatus classifies the refusal as FailedPrecondition.
+func (e ErrBootChannelNonceRequired) GRPCStatus() *status.Status {
+	return status.New(codes.FailedPrecondition, e.Error())
+}
+
+// ErrBootNonceMismatch refuses boot evidence whose nonce is not the channel
+// nonce of the connection it arrived on.
+type ErrBootNonceMismatch struct{}
+
+func (e ErrBootNonceMismatch) Error() string {
+	return "evidence nonce does not match the channel nonce of the connection"
+}
+
+// GRPCStatus classifies the refusal as FailedPrecondition, the class a nonce
+// that does not match an issued challenge has.
+func (e ErrBootNonceMismatch) GRPCStatus() *status.Status {
+	return status.New(codes.FailedPrecondition, e.Error())
+}
+
 // ErrDeviceOperationFailed is returned when a device operation fails
 type ErrDeviceOperationFailed struct {
 	Operation string
@@ -1449,9 +1476,9 @@ func (ErrPXENoDatastore) Error() string {
 }
 
 // ErrTenantBarrierShamirUnsupported is returned when InitTenantBarrier asks
-// for Shamir sharing. The per-tenant barrier initializes with its
-// deterministic credential only, and the init returns no shares, so
-// honouring the request would leave a barrier nobody could unseal.
+// for Shamir sharing. The per-tenant barrier initializes with one passphrase
+// only, and the init returns no shares, so honouring the request would leave
+// a barrier nobody could unseal.
 type ErrTenantBarrierShamirUnsupported struct {
 	Threshold int32
 	Shares    int32
@@ -1459,8 +1486,17 @@ type ErrTenantBarrierShamirUnsupported struct {
 
 func (e ErrTenantBarrierShamirUnsupported) Error() string {
 	return fmt.Sprintf("tenant barrier init with Shamir threshold %d of %d shares is not supported: "+
-		"the per-tenant barrier initializes with its deterministic credential and returns no shares; send threshold and shares 0",
+		"the per-tenant barrier initializes with one passphrase and returns no shares; send threshold and shares 0",
 		e.Threshold, e.Shares)
+}
+
+// ErrTenantBarrierSecretDecode is returned when a barrier init or unseal
+// payload does not decode. It carries no cause: a decoder quotes the value it
+// refuses, and that value is the passphrase.
+type ErrTenantBarrierSecretDecode struct{}
+
+func (ErrTenantBarrierSecretDecode) Error() string {
+	return "the tenant barrier request is malformed"
 }
 
 // ErrIAMInvalidCredentials is returned when credentials are invalid
@@ -2184,11 +2220,11 @@ func (e ErrConfigDeliveryServiceNotAvailable) Error() string {
 	return "config delivery service is not available"
 }
 
-// GRPCStatus classifies the error as Unavailable, the code the gRPC
-// ConfigDeliveryService answers with when no service is wired, so MCP
-// reports the same error class.
+// GRPCStatus classifies the error as the canonical not-configured answer for
+// service "configdelivery" (codes.Unavailable, SERVICE_NOT_CONFIGURED), so
+// every transport reports the same error class.
 func (e ErrConfigDeliveryServiceNotAvailable) GRPCStatus() *status.Status {
-	return status.New(codes.Unavailable, e.Error())
+	return ErrServiceNotConfigured{Service: "configdelivery", Detail: e.Error()}.GRPCStatus()
 }
 
 // ErrConfigDeliveryClassified carries a config delivery error over MCP with

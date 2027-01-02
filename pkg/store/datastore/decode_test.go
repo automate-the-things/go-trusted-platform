@@ -42,3 +42,9 @@ func TestDecodeEntity_Errors(t *testing.T) {
 	assert.ErrorIs(t, DecodeEntity([]byte(`{"id":7} {"id":8}`), &blob), ErrTrailingData{})
 	assert.Error(t, DecodeEntity(nil, &blob))
 }
+
+func TestErrTrailingData_Error(t *testing.T) {
+	var err error = ErrTrailingData{}
+
+	assert.Equal(t, "trailing data after the entity's JSON document", err.Error())
+}

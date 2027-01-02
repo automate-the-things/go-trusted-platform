@@ -15,6 +15,7 @@ package rest
 
 import (
 	"encoding/json"
+	"net"
 	"net/http"
 	"strconv"
 	"time"
@@ -242,7 +243,7 @@ func (h *GatewayHandlers) handleRemoveVIP(w http.ResponseWriter, r *http.Request
 
 	h.logger.Info("VIP removed", "address", address, "port", port, "protocol", protocol)
 	h.writeJSON(w, http.StatusOK, GatewayActionResponse{
-		ResourceID:   protocol + "/" + address + ":" + strconv.Itoa(int(port)),
+		ResourceID:   protocol + "/" + net.JoinHostPort(address, strconv.Itoa(int(port))),
 		ResourceType: "vip",
 		Action:       "remove",
 		Success:      true,

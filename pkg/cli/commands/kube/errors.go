@@ -97,3 +97,46 @@ func (e *ReaderError) Error() string {
 }
 
 func (e *ReaderError) Unwrap() error { return e.Err }
+
+// ExecInfoEnv names the environment variable in which kubectl gives a
+// credential plugin its request.
+const ExecInfoEnv = "KUBERNETES_EXEC_INFO"
+
+// The one form of the credential plugin protocol that is answered.
+const (
+	execAPIVersion = "client.authentication.k8s.io/v1"
+	execKind       = "ExecCredential"
+)
+
+// ExecInfoError is returned when the request in ExecInfoEnv cannot be
+// answered: it is in another version, of another kind, or cannot be read. It
+// holds nothing else of the request.
+type ExecInfoError struct {
+	// Version and Kind are those the request states.
+	Version string
+	Kind    string
+	// Err is set when the request is not a JSON document of that form.
+	Err error
+}
+
+func (e *ExecInfoError) Error() string {
+	if e.Err != nil {
+		return fmt.Sprintf("%s cannot be read: %v", ExecInfoEnv, e.Err)
+	}
+	return fmt.Sprintf("%s asks for kind %q in version %q; only kind %q in version %q is answered",
+		ExecInfoEnv, e.Kind, e.Version, execKind, execAPIVersion)
+}
+
+func (e *ExecInfoError) Unwrap() error { return e.Err }
+
+// ExecCredentialError is returned when a client certificate and its key cannot
+// be given to kubectl. It never holds the key.
+type ExecCredentialError struct {
+	Err error
+}
+
+func (e *ExecCredentialError) Error() string {
+	return fmt.Sprintf("the client certificate cannot be given to kubectl: %v", e.Err)
+}
+
+func (e *ExecCredentialError) Unwrap() error { return e.Err }

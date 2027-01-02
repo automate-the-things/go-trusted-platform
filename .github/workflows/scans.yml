@@ -1,4 +1,7 @@
-# scans-template: v1.1.1 (customized) — the scheduled scans on main.
+# scans-template: v1.1.2 (customized) — the scheduled scans on main.
+# v1.1.2: the two images are built through scripts/ci-image-once.sh, each
+# under the name its `tag` prints, as in ci.yml, so this job uses no image
+# another run left under a name both share.
 # scans-template v1.1.1 (ci-template v1.81, review of handbook #209): the
 # reusable workflow's output `issue` is the scan issue this run opened or
 # updated (empty when it wrote none). nightly.yml v1.14 passes it, as its
@@ -33,6 +36,13 @@
 #     jobs build them (`make docker-build-toolchain`, `make
 #     docker-build-integration`), and trivy image keeps ci.yml's flags and
 #     build/docker/devcontainer/trivyignore-image.yaml.
+#   - The integration image is the `integration` stage, without the warm build
+#     cache of the image the suites run in, so its name is the one `make -s
+#     it-image` prints with IT_WARM_CACHE=0. Both stages under one name would
+#     hand a suite the image without its cache.
+#   - The toolchain build reads the tools image (trivy, govulncheck) by the
+#     name all runs on the host share: this job has no `packages: read` to
+#     pull one of its own, and a self-hosted runner never builds it.
 #   - No bump half yet: the Makefile has no `make deps-bump` (depscheck
 #     v1.1.0), so the template's deps-bump, the commit to ci/deps-bump, the
 #     fix PR and the CI dispatch on it are not taken. They come with the full
@@ -66,6 +76,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  CI_IMAGE_RUN_TAG: "1"   # v1.1.2: as in ci.yml v1.91.2
   SCAN_ISSUE_TITLE: 'scans: findings the scheduled scans report on main (ruling 742)'
 
 jobs:
@@ -81,7 +92,6 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
       BUILDX_BUILDER: go-trusted-platform-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
-      IT_IMAGE: go-trusted-platform-ci-it:${{ github.run_id }}-${{ github.run_attempt }}-scans
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
@@ -122,9 +132,14 @@ jobs:
 
       - name: Build the toolchain and integration images
         run: |
-          make docker-build-toolchain MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
-          echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
-          make docker-build-integration MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$IT_IMAGE"
+          tc=$(scripts/ci-image-once.sh tag "$(make -s toolchain-image)")
+          it=$(scripts/ci-image-once.sh tag "$(IT_WARM_CACHE=0 make -s it-image)")
+          echo "IT_IMAGE=$it" >> "$GITHUB_ENV"
+          scripts/ci-image-once.sh build --own "$tc" -- \
+            make docker-build-toolchain MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" TOOLCHAIN_IMAGE="$tc"
+          echo "TOOLCHAIN_IMAGE=$tc" >> "$GITHUB_ENV"
+          scripts/ci-image-once.sh build --own "$it" -- \
+            make docker-build-integration MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$it"
           rm -f "$RUNNER_TEMP/gomodauth.env"
 
       # The checks that left ci.yml (ruling 742 (1)), each with ci.yml's

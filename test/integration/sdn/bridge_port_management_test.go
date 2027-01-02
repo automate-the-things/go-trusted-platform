@@ -314,7 +314,7 @@ func TestPortStateManagement(t *testing.T) {
 	// creates its netdev and assigns it one (asynchronously).
 	addStatePort := func(t *testing.T, portName string) {
 		t.Helper()
-		_, err := client.AddPortWithType(ctx, bridgeName, portName, "internal")
+		_, err := client.AddPortWithType(ctx, bridgeName, portName, "internal", nil)
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = client.DeletePort(context.Background(), bridgeName, portName) })
 		require.Positive(t, waitForOFPort(ctx, t, portName), "ovs-vswitchd assigned %s no OpenFlow port", portName)

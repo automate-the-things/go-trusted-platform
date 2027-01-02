@@ -54,7 +54,7 @@ func runModuleVulnStep(t *testing.T, dirs string, modules ...string) (string, []
 	}
 	log := filepath.Join(root, "calls.log")
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "scripts"), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(root, "scripts", "in-toolchain-image.sh"),
+	require.NoError(t, writeExecutable(filepath.Join(root, "scripts", "in-toolchain-image.sh"),
 		[]byte("#!/bin/sh\nprintf '%s\\n' \"$2\" >> \""+log+"\"\n"), 0o755))
 	cmd := exec.Command("bash", "-e", "-c", ciModuleVulnRun(t))
 	cmd.Dir = root
@@ -76,6 +76,7 @@ func TestCIModuleVulnStepScansEachModuleDir(t *testing.T) {
 }
 
 func TestCIModuleVulnStepRefusesUnsafeDirNames(t *testing.T) {
+	t.Parallel()
 	for _, dirs := range []string{"a;b", "a'b", "a$b", "../kubernetes", "-x", "/abs"} {
 		out, calls, err := runModuleVulnStep(t, dirs, "kubernetes")
 		require.Error(t, err, "GOMOD_DIRS=%q passed:\n%s", dirs, out)
@@ -95,7 +96,7 @@ func TestMakeVulnScansInsideEachModule(t *testing.T) {
 	}
 	bin := t.TempDir()
 	where := filepath.Join(t.TempDir(), "where.log")
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "govulncheck"),
+	require.NoError(t, writeExecutable(filepath.Join(bin, "govulncheck"),
 		[]byte("#!/bin/sh\npwd >> \""+where+"\"\n"), 0o755))
 	mod := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(mod, "go.mod"), []byte("module example.com/m\n"), 0o644))
@@ -127,6 +128,7 @@ func TestMakeVulnScansInsideEachModule(t *testing.T) {
 // a tool is scanned with the pattern tool; every other module, one whose
 // go list fails included, is scanned with ./... .
 func TestMakeVulnScansTheToolOfAToolOnlyModule(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("runs make")
 	}
@@ -170,7 +172,7 @@ func TestMakeVulnScansTheToolOfAToolOnlyModule(t *testing.T) {
 			write := func(name, content string) {
 				path := filepath.Join(root, name)
 				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-				require.NoError(t, os.WriteFile(path, []byte(content), 0o755))
+				require.NoError(t, writeExecutable(path, []byte(content), 0o755))
 			}
 			args := filepath.Join(root, "args.log")
 			stub := "#!/bin/sh\necho \"$*\" >> \"" + args + "\"\n"

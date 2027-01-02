@@ -20,6 +20,9 @@ import (
 	"strings"
 	"testing"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 )
 
@@ -191,6 +194,36 @@ func TestExecuteDeviceUpdate_Errors(t *testing.T) {
 			t.Fatalf("error = %v, want ErrMockServiceError", err)
 		}
 	})
+}
+
+// TestDeviceTools_NetworkPortMustBeAString: a network_port_id of another type
+// is an invalid argument and never reaches the service.
+func TestDeviceTools_NetworkPortMustBeAString(t *testing.T) {
+	mock := newMockServiceProvider()
+	mock.deviceRegisterFunc = func(context.Context, *DeviceRegisterRequest) (interface{}, error) {
+		t.Error("device_register reached the service")
+		return map[string]interface{}{}, nil
+	}
+	mock.deviceUpdateFunc = func(context.Context, string, map[string]interface{}) error {
+		t.Error("device_update reached the service")
+		return nil
+	}
+	registry := NewToolRegistry(mock, logging.DefaultLogger())
+
+	for _, tool := range []string{"device_register", "device_update"} {
+		for name, value := range map[string]interface{}{
+			"number": float64(9), "object": map[string]interface{}{"id": "tap-9"}, "null": nil,
+		} {
+			t.Run(tool+" "+name, func(t *testing.T) {
+				_, err := registry.ExecuteTool(context.Background(), tool, map[string]interface{}{
+					"device_id": "1", "serial": "SN-1", "network_port_id": value,
+				})
+				if status.Code(err) != codes.InvalidArgument {
+					t.Fatalf("error = %v, want InvalidArgument", err)
+				}
+			})
+		}
+	}
 }
 
 // TestExecuteTool_EveryAdvertisedToolDispatches is the #533 regression for

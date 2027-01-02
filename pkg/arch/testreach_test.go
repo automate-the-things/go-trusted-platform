@@ -41,7 +41,6 @@ import (
 // review; a package that becomes reachable — a stage runs it, or TEST_UNIT_PKGS
 // re-adds it — comes off it, and the ratchet fails until it does.
 var deliberatelyUnreached = map[string]string{
-	"pkg/cli":                         "needs a running platformd",
 	"pkg/cli/commands":                "needs a running platformd; the SUBpackages are reached (#319)",
 	"pkg/compute":                     "needs an OCI runtime",
 	"pkg/compute/podman":              "needs an OCI runtime",
@@ -52,7 +51,6 @@ var deliberatelyUnreached = map[string]string{
 	"pkg/iso":                         "needs cpio/zstd/grub",
 	"pkg/platform/system":             "needs root",
 	"pkg/qemu":                        "needs QEMU",
-	"pkg/sdn/gateway/commands":        "needs a running gatewayd",
 	"pkg/sdn/netlink":                 "needs CAP_NET_ADMIN",
 	"pkg/store/datastore":             "datastore harness; unrouted, see #34",
 	"pkg/storage/luks":                "needs cryptsetup",
@@ -681,6 +679,7 @@ func unreachedFindings(root string, list map[string]string) ([]UnreachedPackageE
 // TEST_EXCLUDE is a grep -E alternation, so an entry missing its `$` anchor is
 // a SUBSTRING match that silently drops every subpackage beneath it (#319).
 func TestEveryTestBearingPackageIsReached(t *testing.T) {
+	t.Parallel()
 	findings, err := unreachedFindings(repoRoot(t), deliberatelyUnreached)
 	require.NoError(t, err)
 
@@ -769,6 +768,7 @@ func TestDiscoveryListsReadsEachBranch(t *testing.T) {
 // reason may never claim a destination — so the list cannot quietly stop
 // shrinking or start lying.
 func TestDeliberatelyUnreachedHasNoStaleEntries(t *testing.T) {
+	t.Parallel()
 	findings, err := unreachedFindings(repoRoot(t), deliberatelyUnreached)
 	require.NoError(t, err)
 
@@ -785,6 +785,7 @@ func TestDeliberatelyUnreachedHasNoStaleEntries(t *testing.T) {
 // on: at least one workflow step runs `make test`, and the measured stages
 // are reported so a reader of a failure can see what was counted.
 func TestWorkflowsRunTheUnitSuite(t *testing.T) {
+	t.Parallel()
 	r, err := loadTestReach(repoRoot(t))
 	require.NoError(t, err)
 	require.True(t, r.runsMakeTest, "no workflow step runs `make test` or `make test-race`; stages seen: %v", r.stages)

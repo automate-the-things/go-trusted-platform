@@ -103,8 +103,9 @@ non-test code and 530 in tests.
    `Provision`. About 200 errors, mostly in `pkg/webservice/v1/rest/iam`,
    `pkg/api/daemon` (`iam_service.go`), `pkg/webservice/v1/middleware/iam`
    and `pkg/tenant`. **This is a feature change, not a rename.** The group
-   REST/gRPC surface has no SDK backing at this tag, so the move needs an
-   owner decision: drop the group API, or wait for a replacement upstream.
+   REST/gRPC surface has no SDK backing at this tag, and the
+   stack has no IAM groups (company ruling 2023): the group API is dropped
+   (`docs/plans/2735.md`, slice `iam-group-verbs-removed`).
 2. **Secrets client widened** (`SecretsClient.GetWithBytes`): 93 errors, all
    in test mocks (`pkg/cli/commands/kms`, `pkg/api/daemon`, ...).
    Mechanical.
@@ -144,8 +145,8 @@ non-test code and 530 in tests.
   These are mostly test mocks gaining methods.
 - Careful, about 2–3 days of work: cause 4 (secret type and new error paths
   in TPM provisioning code), and the non-test parts of 6 and 7.
-- Needs a decision before code: causes 1 (IAM groups) and 5 (platform and
-  seal policy). Together they are about 290 of the 721 errors, and neither
+- Causes 1 (IAM groups, dropped by company ruling 2023) and 5 (platform and
+  seal policy, which needs a decision before code). Together they are about 290 of the 721 errors, and neither
   has a like-for-like replacement at this tag.
 
 Altogether this is one Complex row, about 5–7 days of work and several

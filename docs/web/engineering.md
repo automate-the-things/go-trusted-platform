@@ -13,9 +13,14 @@
 
 | File | Build tag | Contents |
 |---|---|---|
-| `embed.go` | `!platform_web` | `var WebFS fs.FS` = nil; `IsEmbedded() bool` = false |
-| `embed_web.go` | `platform_web` | `//go:embed all:dist`; `init()` sets `WebFS = fs.Sub(webDist, "dist")`; `IsEmbedded()` = true only when `dist` holds an entry other than `.gitkeep` |
-| `embed_test.go`, `embed_stub_test.go`, `embed_web_test.go` | —, `!platform_web`, `platform_web` | |
+| `embed.go` | `!webui` | `var WebFS fs.FS` = nil; `IsEmbedded() bool` = false |
+| `embed_web.go` | `webui` | `//go:embed *dist/index.html all:dist`; `init()` sets `WebFS = fs.Sub(webDist, "dist")`; `IsEmbedded()` = true |
+| `embed_test.go`, `embed_stub_test.go`, `embed_web_test.go` | —, `!webui`, `webui` | |
+
+`dist/` is not tracked. With the tag and no `dist/index.html` the compiler stops
+and names that file. The leading `*` of the first pattern is there for that
+message: Go resolves the patterns in sorted order and reports the first that
+matches nothing, which would otherwise be `all:dist`.
 
 `init()` **panics** if `fs.Sub` fails. That is correct: a binary built with the
 tag and a broken `dist/` must not start.
@@ -128,11 +133,9 @@ than the default 30s needs a larger `write-timeout` on that entry.
    against the cleaned path.
 9. **Embedded serving wins whenever it is available.** `serveStaticFiles`
    checks `embed.IsEmbedded() && embed.WebFS != nil` first, so in a
-   `platform_web` binary the configured `home` directory is **never read**.
-   `IsEmbedded()` is false for a `platform_web` build whose `dist` holds only the
-   tracked `.gitkeep` (a `go build -tags platform_web` that skipped
-   `_web-embed-prepare`), so such a binary serves from `home` like a
-   `!platform_web` one.
+   `webui` binary the configured `home` directory is **never read**.
+   `IsEmbedded()` is true in every `webui` binary, because the build stops
+   without a console.
 10. **The plaintext port carries a redirect, or nothing.** With
     `tls-port > 0` the listener on `port` answers every request with a
     permanent redirect to the same path and query on the TLS port
@@ -263,7 +266,7 @@ The schema is `pkg/webservice/v1.Config`. It is bound to **two** platform keys
 | `boot-deliver-window` | duration | `60s` | Time allowed from the TLS handshake to the quote verification of a boot delivery |
 | `cors.allowed-origins` / `.allowed-methods` / `.allowed-headers` / `.allow-credentials` | lists / bool | — | Global CORS |
 | `rewrite[].pattern` / `.target` | regexp / path | — | First match wins |
-| `surface` | `full` \| `edge` \| `provisioning` | `full` | What the listener mounts. `edge`: virtual hosts, ACME when an ACME server exists, the TLS redirect; nothing else; unknown Host is 421. `provisioning`: `GET /api/v1/devices/config` and the TLS redirect; nothing else, and no other surface mounts that route. Startup (`webservice.ValidateProvisioningSurface`, wrapped in `app.ErrWebServiceValidation`) refuses it unless `bind-host` is an IP literal inside the provisioning zone of the node's network plan, `tls-port` is set and `virtual-hosts` is empty. Any other value refuses to start |
+| `surface` | `full` \| `edge` \| `provisioning` | `full` | What the listener mounts. `edge`: virtual hosts, ACME when an ACME server exists, the TLS redirect; nothing else; unknown Host is 421. `provisioning`: `GET /api/v1/platform/devices/config` and the TLS redirect; nothing else, and no other surface mounts that route. Startup (`webservice.ValidateProvisioningSurface`, wrapped in `app.ErrWebServiceValidation`) refuses it unless `bind-host` is an IP literal inside the provisioning zone of the node's network plan, `tls-port` is set and `virtual-hosts` is empty. Any other value refuses to start |
 | `max-header-bytes` | int | Go default (1 MiB); `65536` on `edge` and `provisioning` | Request header cap on both listeners |
 | `read-timeout` / `write-timeout` / `idle-timeout` | duration | `5s` / `30s` / `120s` | Per-listener `http.Server` timeouts |
 | `max-connections` | int | unlimited; `4096` on `edge` and `provisioning` | Concurrent TCP connections per listener (`netutil.LimitListener`; HTTP/3 over UDP is not counted) |
@@ -304,15 +307,18 @@ copy has no `index.html`, and skips the step when the media holds no console.
 ### 8.1 Embedded (single artifact)
 
 ```bash
-make build WITH_WEB=1
+make build WITH_WEBUI=1
 ```
 
-`WITH_WEB=1` adds the `platform_web` build tag and runs `_web-embed-prepare`,
-which checks that `pkg/webserver/embed/dist` (`WEB_EMBED_DIR`) holds something
-besides `.gitkeep`. Build the console in the trusted-platform-console repository
-and copy its output there first; otherwise the target stops with
-`ERROR: web console assets not present in pkg/webserver/embed/dist`.
-**`WITH_WEB` defaults to `0`.**
+`WITH_WEBUI=1` adds the `webui` build tag to `PLATFORMD_TAGS`, the tags of
+`platformd`, and to no other program. It also runs `_web-embed-prepare`, which
+checks that `pkg/webserver/embed/dist` (`WEB_EMBED_DIR`) holds an `index.html`.
+Build the console in the trusted-platform-console repository and copy its output
+there first; otherwise the target stops with
+`ERROR: web console assets not present in pkg/webserver/embed/dist`, and a plain
+`go build -tags webui` with the compiler's `dist/index.html: no matching files
+found`. **`WITH_WEBUI` defaults to `0`.** `make build-no-web` is headless
+whatever `WITH_WEBUI` is.
 
 ### 8.2 On disk
 
@@ -326,16 +332,15 @@ built console there, or give it to the ISO builder.
    the build
 2. `public_html.tar.gz` in the current directory
 3. `public_html/` in the current directory, when it is not empty
-4. `make build-public-html`
 
-The Makefile of this repository has no `build-public-html` target, so step 4
-fails and stops the ISO build. Supply one of the first three.
+With none of the three the ISO build stops, and the message names `--webui`.
 
 ### 8.3 Make targets
 
 | Target | Does |
 |---|---|
-| `make build WITH_WEB=1` | Builds with the console embedded |
+| `make build WITH_WEBUI=1` | Builds with the console embedded in `platformd` |
+| `make test-webui` | Tests the `webui` build on a copy of the tree: with a stub console, and that it does not build without one |
 | `make build-no-web` | Builds without the console |
 | `make swagger` | Generates the OpenAPI document into `public_html/swagger` |
 | `make swagger-ui` | Adds the Swagger UI files |
@@ -441,7 +446,7 @@ The full list of method and path pairs is generated from the built router:
 | CA | `/api/v1/ca` | `trustedca.CACertificateAuthority` | split — see below |
 | Cache, scheduler, messaging, object storage | `/api/v1/{cache,scheduler,messaging,object-storage}` | the daemon's application service servers | `admin`, then each route's scope |
 | Compute | `/api/v1/compute` | `platformv1.ComputeServiceServer` | `admin` |
-| Devices | `/api/v1/devices`, `/api/v1/device/*` | `device.DeviceService` + `DeviceProfileService` | `admin` for device management and the provisioning session views; `/device/{profile,activate,heartbeat}` verify mTLS instead, and `/provisioning/{config,config/nonce,sign}` authenticate by EAB (+EK) |
+| Devices | `/api/v1/platform/devices`, `/api/v1/device/*` | `device.DeviceService` + `DeviceProfileService` | `admin` for device management and the provisioning session views; `/device/{profile,activate,heartbeat}` verify mTLS instead, and `/provisioning/{config,config/nonce,sign}` authenticate by EAB (+EK) |
 | DNS | `/api/v1/dns` | `dns.DNSService` | `admin` |
 | EAB | `/api/v1/eab` | `platformv1.EABServiceServer` | `admin` |
 | Gateway | `/api/v1/gateway` | `platformv1.GatewayServiceServer` | `admin` for the operator half; `/gateway/{telemetry,desired-config/{id},vpn-leases/**}` authenticate by verified mTLS client certificate instead |

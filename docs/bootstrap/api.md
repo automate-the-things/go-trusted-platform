@@ -189,10 +189,10 @@ They are the only part of bootstrap that crosses a network boundary as an API.
 
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded |
 |---|---|---|---|---|---|
-| Upload a device template (seeder shape) | `POST /api/v1/devices/templates` | `MISSING — docs/13 G7` ⁷ | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ via the template service |
+| Upload a device template (seeder shape) | `POST /api/v1/platform/devices/templates` | `MISSING — docs/13 G7` ⁷ | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ via the template service |
 | Create a profile from a template (the seeder's call) | `POST /api/v1/device/templates/{id}/create-profile` (`device:write`), body `{"overrides": …}` → `201` envelope, `payload.id` string (below) | `DeviceService.CreateProfileFromTemplate` | sub-op `0x28` under `0xCF` ⁸ | `profile_create_from_template` ⁸ | ✅ |
-| Create a profile from a template (`mac`/`hostname` shape; the seeder does not call it) | `POST /api/v1/devices/templates/{id}/create-profile` → `201` envelope; refuses `ek_cert`, takes no `ek_first_use` | — | — | — | — |
-| Fetch a device's config at boot (`?mac=` / `?serial=`) | `GET /api/v1/devices/config`, **provisioning listener only** | REST-only ⁹ | REST-only ⁹ | REST-only ⁹ | REST-only ⁹ |
+| Create a profile from a template (`mac`/`hostname` shape; the seeder does not call it) | `POST /api/v1/platform/devices/templates/{id}/create-profile` → `201` envelope; refuses `ek_cert`, takes no `ek_first_use` | — | — | — | — |
+| Fetch a device's config at boot (`?mac=` / `?serial=`) | `GET /api/v1/platform/devices/config`, **provisioning listener only** | REST-only ⁹ | REST-only ⁹ | REST-only ⁹ | REST-only ⁹ |
 | Enroll a node's BMC | `POST /api/v1/bmc/{profileID}/enroll` | see [`docs/bmc/`](../bmc/) | see [`docs/bmc/`](../bmc/) | see [`docs/bmc/`](../bmc/) | see [`docs/bmc/`](../bmc/) |
 
 ⁷ The seeder's `{"role", "template"}` upload has no equivalent on the other
@@ -243,13 +243,13 @@ EK the node presents ([`docs/provisioning/config-delivery.md`](../provisioning/c
 `TemplateService.ToProfileWithConfigOverrides` keeps `config` and
 `ek_first_use` from the overrides, and the response is the envelope below, with a string `id`.
 
-`POST /api/v1/devices/templates/{id}/create-profile` is a second shape of the
+`POST /api/v1/platform/devices/templates/{id}/create-profile` is a second shape of the
 same operation, which the seeder does not call. It takes
 `{"mac", "hostname", "role", "config", "ek_cert"}` where
 `config` is the fully merged device configuration. The control plane stores
 `config` on the profile **verbatim** (it is authoritative — the handler does
 not merge it onto the template again, so keys the seeder replaced stay
-replaced) and delivers it unchanged from `GET /api/v1/devices/config` on the
+replaced) and delivers it unchanged from `GET /api/v1/platform/devices/config` on the
 provisioning listener. Numbers in `config` round-trip exactly, at any depth: the
 device store decodes with `UseNumber`, so an integer above 2^53 (for example
 `9007199254740993`) or a fraction comes back with its digits unchanged, and
@@ -283,8 +283,8 @@ shape's `400` on `ek_cert`.
 | Route | Served on | Caller |
 |---|---|---|
 | `POST /api/v1/device/templates/{id}/create-profile` | The full listener | An admin client certificate with scope `device:write`. The seeder presents the firstboot admin bundle (`SeederParams.ClientCertificate`) |
-| `POST /api/v1/devices/templates` | The full listener | The seeder |
-| `GET /api/v1/devices/config` | A `surface: provisioning` listener only | A machine still booting, which holds no credential |
+| `POST /api/v1/platform/devices/templates` | The full listener | The seeder |
+| `GET /api/v1/platform/devices/config` | A `surface: provisioning` listener only | A machine still booting, which holds no credential |
 
 **The config fetch is served only on the isolated provisioning VLAN.** Only a
 webservice with `surface: provisioning` mounts it, and that listener mounts

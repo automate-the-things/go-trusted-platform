@@ -795,7 +795,7 @@ func (s *lostEnableSender) Send(netFn, cmd byte, data []byte) ([]byte, error) {
 
 // TestCreateUser_LostEnableResponseLeavesTheSlot: the enable may have been
 // applied, but the slot's ownership cannot be proven, so it is left for the
-// operator (Tenant ruling, Codex #2199 round 17).
+// operator (Codex #2199 round 17).
 func TestCreateUser_LostEnableResponseLeavesTheSlot(t *testing.T) {
 	s := &lostEnableSender{enableErr: errors.New("enable response lost")}
 	um := newUM(s)
@@ -1260,7 +1260,7 @@ func TestSetUserPassword(t *testing.T) {
 // TestSetUserEnabled_IPMISendsEnableAndDisableOps checks that SetUserEnabled
 // sends Set User Password with op 01b (enable) or 00b (disable) and no
 // password bytes, so the password, privilege and channel access stay as
-// they were (#2489, owner ruling Q1 (a)).
+// they were (#2489).
 func TestSetUserEnabled_IPMISendsEnableAndDisableOps(t *testing.T) {
 	m := newMock()
 	um := newUM(m)

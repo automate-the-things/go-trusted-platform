@@ -35,7 +35,7 @@ The persistent flags of the root command (`pkg/cli/commands/root.go`), precedenc
 **Short-flag shadowing.** `compute list` and `container list` bind `-f` to
 `--filter` and `-l` to `--limit`, while the `create` verbs bind `-l` to
 `--label`. `compute delete` and `container remove` bind `-f` to `--force`, and
-`container logs` binds it to `--follow`.
+`compute logs` and `container logs` bind it to `--follow`.
 `container remove --volumes` has no short form: `-v` is the global
 `--verbose`. **Use long forms in scripts.**
 
@@ -55,6 +55,9 @@ The persistent flags of the root command (`pkg/cli/commands/root.go`), precedenc
 | `resume` | `<vm-id>` | Continue a suspended VM |
 | `delete` | `<vm-id>` | Delete a VM |
 | `migrate` | `<vm-id> --destination <host:port>` | Migrate to another host |
+| `logs` | `<vm-id>` | Get the log of a VM |
+| `attest` | `<vm-id>` | Write the attestation evidence of a running VM |
+| `verify-attestation` | `<vm-id> --evidence <file> --nonce <hex>` | Verify that evidence |
 
 `list` is also `ls`; `get` is also `inspect` and `describe`; `delete` is also
 `rm` and `remove`. **`<vm-id>` is the ID that `create` and `list` print, not the
@@ -90,8 +93,9 @@ configured as one thing. Secure Boot also needs `ovmfcodesecure` in the
 daemon's compute configuration.
 
 **`--tpm` is what makes a VM attestable.** Without a virtual TPM the VM cannot
-produce a quote, so there is nothing to attest. (`compute` has no `attest`
-verb; see §4.) It is on by default; `--tpm=false` is the way to leave it off.
+produce a quote, so there is nothing to attest with
+[`compute attest`](#compute-attest). It is on by default; `--tpm=false` is the
+way to leave it off.
 
 ```bash
 platformctl compute create --name web-01 \
@@ -198,6 +202,60 @@ configuration.
 platformctl compute migrate "$VM_ID" --destination worker-02.example.com:10443 --live
 ```
 
+### `compute logs`
+
+| Flag | Short | Type | Default | Meaning |
+|---|---|---|---|---|
+| `--follow` | `-f` | bool | `false` | Print new lines as the VM writes them |
+| `--tail` | `-n` | uint32 | `0` | Number of lines from the end; `0` is all |
+| `--since` | | string | | Leave out lines before this RFC 3339 time |
+| `--until` | | string | | Leave out lines after this RFC 3339 time; not with `--follow` |
+
+The command reads the log in pages, up to its end, over every transport.
+`--follow` needs the `grpc` or `unix` transport and is refused on the others.
+The caller needs `vm:read`.
+
+`--output json` and `--output yaml` print `entries` and their `count` once the
+log is read; `table` prints one message per line.
+
+```bash
+platformctl compute logs "$VM_ID" --tail 100
+platformctl compute logs "$VM_ID" --since 2026-10-13T08:00:00Z --until 2026-10-13T09:00:00Z
+```
+
+### `compute attest`
+
+| Flag | Short | Type | Default | Meaning |
+|---|---|---|---|---|
+| `--nonce` | | string | generated | Hex-encoded nonce the evidence answers |
+| `--pcrs` | | string | | Comma-separated PCR indices, 0 to 23; without it the daemon quotes 0 to 7 |
+
+Writes a quote of the VM's virtual TPM to standard output as JSON, with either
+`--output table` or `--output json`; `yaml` is refused. The VM must be running
+and have a virtual TPM. A nonce the command generates is printed on standard
+error as `nonce: <hex>`. Keep it: `verify-attestation` needs it.
+
+```bash
+platformctl compute attest "$VM_ID" --nonce "$NONCE" --pcrs 0,7 > evidence.json
+```
+
+### `compute verify-attestation`
+
+| Flag | Short | Type | Default | Meaning |
+|---|---|---|---|---|
+| `--evidence` | | string | | File `compute attest` wrote (**required**) |
+| `--nonce` | | string | | Hex-encoded nonce the evidence was asked for with (**required**) |
+
+Sends the evidence to the daemon, which checks it against the VM's own virtual
+TPM, so the VM must be running. **The command exits non-zero when the evidence
+is not verified**, in every output format. A file that is not whole, or that has
+a field this version of `platformctl` does not know, is refused before anything
+is sent.
+
+```bash
+platformctl compute verify-attestation "$VM_ID" --evidence evidence.json --nonce "$NONCE"
+```
+
 ---
 
 ## 3. `platformctl container`
@@ -211,11 +269,13 @@ platformctl compute migrate "$VM_ID" --destination worker-02.example.com:10443 -
 | `stop` | `<container-id>` | Stop |
 | `remove` | `<container-id>` | Remove |
 | `logs` | `<container-id>` | Get logs |
-| `attest` | `<container-id>` | Show a container's identity record |
+| `exec` | `<container-id> -- <command> [args...]` | Run a command in a running container |
+| `metrics` | `<container-id>` | Show a container's resource usage |
+| `attest` | `<container-id>` | Print a container's quote, signature and PCR values |
 
 `list` is also `ls` and `ps`; `get` is also `inspect` and `describe`; `remove`
-is also `rm` and `delete`. `get` and `start` have no flags beyond the global
-ones. **`<container-id>` is the ID that `create` and `list` print, not the
+is also `rm` and `delete`. `get`, `start` and `metrics` have no flags beyond the
+global ones. **`<container-id>` is the ID that `create` and `list` print, not the
 container's name.** The daemon names a container `<name>-<suffix>` in Podman.
 
 ### `container create`
@@ -270,13 +330,19 @@ platformctl container list --output json
 
 ### `container logs`
 
-| Flag | Short | Type | Default |
-|---|---|---|---|
-| `--follow` | `-f` | bool | `false` |
-| `--tail` | `-n` | uint32 | `0` (all lines) |
-| `--timestamps` | `-t` | bool | `false` |
-| `--stdout` | | bool | **`true`** |
-| `--stderr` | | bool | **`true`** |
+| Flag | Short | Type | Default | Meaning |
+|---|---|---|---|---|
+| `--follow` | `-f` | bool | `false` | Print new lines as the container writes them |
+| `--tail` | `-n` | uint32 | `0` | Number of lines from the end; `0` is all |
+| `--since` | | string | | Leave out lines before this RFC 3339 time |
+| `--until` | | string | | An RFC 3339 time. The daemon refuses it: a container's lines have no times |
+| `--timestamps` | `-t` | bool | `false` | With `--follow`, start each line with the time it was read; without it, no line has a time |
+| `--stdout` | | bool | **`true`** | Show stdout |
+| `--stderr` | | bool | **`true`** | Show stderr |
+
+The command reads the log in pages, up to its end, over every transport.
+`--follow` needs the `grpc` or `unix` transport and is refused on the others.
+The caller needs `container:read`.
 
 `--stdout` and `--stderr` both default to **true** — pass `--stdout=false` to
 suppress one; passing `--stdout` alone changes nothing.
@@ -306,6 +372,46 @@ platformctl container stop "$CONTAINER_ID"
 platformctl container remove "$CONTAINER_ID"
 ```
 
+### `container exec`
+
+| Flag | Short | Type | Default | Meaning |
+|---|---|---|---|---|
+| `--env` | `-e` | string array | | Environment variable of the command (`KEY=value`), repeatable |
+| `--workdir` | `-w` | string | | Working directory of the command |
+
+The command follows two dashes, and everything after them reaches it unchanged.
+Put the flags of `exec` before the dashes. The command gets no input and no
+terminal, and its output is printed when it has ended.
+
+What the command wrote to standard output and to standard error is printed to
+the same two streams, with nothing added. **`platformctl` exits with the
+command's own status.** When the command did not run, for example because the
+daemon refused, `platformctl` prints the error and exits with 1.
+
+With `--output json` or `yaml`, standard output holds one document with
+`container_id`, `exit_code`, `stdout` and `stderr`, and the exit status is the
+same.
+
+```bash
+platformctl container exec "$CONTAINER_ID" -- ls -l /srv
+platformctl container exec "$CONTAINER_ID" --env MODE=check --workdir /srv -- sh -c 'echo "$MODE"'
+```
+
+### `container metrics`
+
+Prints the figures the daemon reads when it answers: CPU usage in percent,
+memory used and its limit in MB, bytes read from and written to disk, bytes
+received and sent on the network, and uptime in seconds. The table leaves out a
+memory limit or an uptime of 0. The fields of the JSON and YAML document are
+`cpu_usage_percent`, `memory_used_mb`, `memory_limit_mb` (left out when 0),
+`disk_read_bytes`, `disk_write_bytes`, `network_rx_bytes`, `network_tx_bytes`
+and `uptime_seconds`.
+
+```bash
+platformctl container metrics "$CONTAINER_ID"
+platformctl container metrics "$CONTAINER_ID" --output json
+```
+
 ### `container attest`
 
 | Flag | Short | Type | Default | Meaning |
@@ -313,9 +419,15 @@ platformctl container remove "$CONTAINER_ID"
 | `--nonce` | | string | generated | Hex-encoded nonce |
 | `--pcrs` | | string | | Comma-separated PCR indices, 0 to 23 |
 
-Prints the container's ID, name, image, image digest, state and the nonce and
-PCR indices given. The TPM quote and the PCR values come from the
-`AttestContainer` operation ([api.md §5](api.md#5-attestation-of-workloads)).
+Calls the `AttestContainer` operation
+([api.md §5](api.md#5-attestation-of-workloads)) and prints the TPM quote, its
+signature, the PCR values and the attestation key that the daemon answers, with
+the container's ID, name, image, image and configuration digest, state, and the
+nonce and PCR indices given. Binary values are hex-encoded.
+
+The command fails when the daemon refuses, or answers without a quote or a
+signature. It also fails when the daemon did not verify the evidence; the
+evidence is still printed, with `verified` false.
 The platform's other attestation verbs are in
 [`docs/attestation/cli.md`](../attestation/cli.md).
 
@@ -331,11 +443,7 @@ platformctl container attest "$CONTAINER_ID" --pcrs 0,7
 |---|---|
 | VM snapshots (create, list, get, delete, restore) | REST, gRPC, QUIC, MCP |
 | Disk attach / detach / resize | REST, gRPC, QUIC, MCP |
-| VM metrics, container metrics | REST, gRPC, QUIC, MCP |
-| VM logs | gRPC, MCP |
-| Exec in a container | REST, gRPC, QUIC, MCP |
-| Attest a VM, and verify the evidence | REST, gRPC, QUIC, MCP |
-| Attest a container (quote and PCR values) | REST, gRPC, QUIC, MCP |
+| VM metrics | REST, gRPC, QUIC, MCP |
 | Console attach | gRPC streaming only |
 | Two-phase migration (`Prepare` / `Finalize`) | REST, gRPC, QUIC, MCP |
 

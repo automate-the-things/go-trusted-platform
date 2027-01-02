@@ -61,7 +61,7 @@ func seedParityZone(t *testing.T, server *DNSServiceServer) {
 		ZoneName: parityZone,
 		Record: &platformv1.Record{
 			Type:   platformv1.RecordType_RECORD_TYPE_A,
-			Record: &platformv1.Record_A{A: &platformv1.ARecord{Name: "www", Value: "10.0.0.1", Ttl: 300}},
+			Record: &platformv1.Record_A{A: &platformv1.ARecord{Name: "www", Value: "192.0.2.1", Ttl: 300}},
 		},
 	})
 	require.NoError(t, err)
@@ -83,7 +83,7 @@ func protoNamesJSON(t *testing.T, message proto.Message) map[string]interface{} 
 	return result
 }
 
-var aRecordWWW = map[string]interface{}{"type": "RECORD_TYPE_A", "a": map[string]interface{}{"name": "www", "value": "10.0.0.1", "ttl": 300}}
+var aRecordWWW = map[string]interface{}{"type": "RECORD_TYPE_A", "a": map[string]interface{}{"name": "www", "value": "192.0.2.1", "ttl": 300}}
 
 // Each MCP DNS tool gives the answer and the error class its gRPC RPC gives
 // for the same request over the same DNS service.
@@ -108,14 +108,14 @@ func TestDNSMCPTools_MatchGRPC(t *testing.T) {
 		{"zones", "delete unknown", "dns_zone_delete", dnsRPCOf((*DNSServiceServer).DeleteZone), map[string]interface{}{"name": "missing.internal."}, codes.NotFound},
 
 		{"records", "create", "dns_record_create", dnsRPCOf((*DNSServiceServer).AddRecord),
-			map[string]interface{}{"zone_name": parityZone, "record": map[string]interface{}{"type": "RECORD_TYPE_A", "a": map[string]interface{}{"name": "api", "value": "10.0.0.2"}}}, codes.OK},
+			map[string]interface{}{"zone_name": parityZone, "record": map[string]interface{}{"type": "RECORD_TYPE_A", "a": map[string]interface{}{"name": "api", "value": "192.0.2.2"}}}, codes.OK},
 		{"records", "create in unknown zone", "dns_record_create", dnsRPCOf((*DNSServiceServer).AddRecord),
 			map[string]interface{}{"zone_name": "missing.internal.", "record": aRecordWWW}, codes.NotFound},
 		{"records", "create without a record", "dns_record_create", dnsRPCOf((*DNSServiceServer).AddRecord), map[string]interface{}{"zone_name": parityZone}, codes.InvalidArgument},
 		{"records", "list", "dns_record_list", dnsRPCOf((*DNSServiceServer).ListRecords), map[string]interface{}{"zone_name": parityZone}, codes.OK},
 		{"records", "list unknown zone", "dns_record_list", dnsRPCOf((*DNSServiceServer).ListRecords), map[string]interface{}{"zone_name": "missing.internal."}, codes.NotFound},
 		{"records", "update", "dns_record_update", dnsRPCOf((*DNSServiceServer).UpdateRecord),
-			map[string]interface{}{"zone_name": parityZone, "old_record": aRecordWWW, "new_record": map[string]interface{}{"type": "RECORD_TYPE_A", "a": map[string]interface{}{"name": "www", "value": "10.0.0.9"}}}, codes.OK},
+			map[string]interface{}{"zone_name": parityZone, "old_record": aRecordWWW, "new_record": map[string]interface{}{"type": "RECORD_TYPE_A", "a": map[string]interface{}{"name": "www", "value": "192.0.2.9"}}}, codes.OK},
 		{"records", "update in unknown zone", "dns_record_update", dnsRPCOf((*DNSServiceServer).UpdateRecord),
 			map[string]interface{}{"zone_name": "missing.internal.", "old_record": aRecordWWW, "new_record": aRecordWWW}, codes.NotFound},
 		{"records", "delete", "dns_record_delete", dnsRPCOf((*DNSServiceServer).DeleteRecord), map[string]interface{}{"zone_name": parityZone, "type": "RECORD_TYPE_A", "name": "www"}, codes.OK},
@@ -133,7 +133,7 @@ func TestDNSMCPTools_MatchGRPC(t *testing.T) {
 		{"dnssec", "status", "dns_zone_dnssec_status", dnsRPCOf((*DNSServiceServer).GetDNSSECStatus), map[string]interface{}{"zone_name": parityZone}, codes.OK},
 		{"dnssec", "status unknown", "dns_zone_dnssec_status", dnsRPCOf((*DNSServiceServer).GetDNSSECStatus), map[string]interface{}{"zone_name": "missing.internal."}, codes.NotFound},
 
-		{"register", "register", "dns_register", dnsRPCOf((*DNSServiceServer).Register), map[string]interface{}{"fqdn": "host1." + parityZone, "ip": "10.0.0.7"}, codes.OK},
+		{"register", "register", "dns_register", dnsRPCOf((*DNSServiceServer).Register), map[string]interface{}{"fqdn": "host1." + parityZone, "ip": "192.0.2.7"}, codes.OK},
 		{"register", "register without an address", "dns_register", dnsRPCOf((*DNSServiceServer).Register), map[string]interface{}{"fqdn": "host1." + parityZone}, codes.InvalidArgument},
 	}
 	for _, tt := range tests {

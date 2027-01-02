@@ -22,9 +22,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/trust"
 )
 
@@ -376,7 +374,8 @@ func (app *App) InitCertManagement(ctx context.Context, scheduler SchedulerServi
 // unmatched cert during the transition window. Failure is non-fatal.
 //
 // OnCertDeployed:
-//  1. Updates the stored TOFU SPKI pin for the BMC endpoint (host:443).
+//  1. Updates the stored TOFU SPKI pin for the BMC endpoint (host and
+//     HTTPS port).
 //  2. Re-publishes the full TLSA record set (DANE-TA from the CA +
 //     DANE-EE per policy) under the device's enrolled DNS name, which is
 //     loaded fresh from Device.BMCEnrollment.DNSName at call time so the
@@ -384,8 +383,21 @@ func (app *App) InitCertManagement(ctx context.Context, scheduler SchedulerServi
 //     call.
 //
 // When the device has no enrolled DNS name, DANE calls are skipped but
-// the TOFU pin is still updated (pin is keyed by host, not by DNS name).
+// the TOFU pin is still updated (it is keyed by host and
+// port, not by DNS name).
 func (app *App) buildBMCRenewalHooks() (
+	onIssued func(context.Context, *x509.Certificate) error,
+	onDeployed func(context.Context, *x509.Certificate, *x509.Certificate) error,
+) {
+	// The pin-store closure is nil when the SDK client is unavailable.
+	return app.bmcRenewalHooks(app.bmcPinUpdater())
+}
+
+// bmcRenewalHooks is buildBMCRenewalHooks with the closure that stores the
+// TOFU pin; nil stores none.
+func (app *App) bmcRenewalHooks(
+	pinUpdater func(ctx context.Context, host string, port int, spkiPin, certFP string) error,
+) (
 	onIssued func(context.Context, *x509.Certificate) error,
 	onDeployed func(context.Context, *x509.Certificate, *x509.Certificate) error,
 ) {
@@ -404,19 +416,19 @@ func (app *App) buildBMCRenewalHooks() (
 		internalZone = app.DNSConfig.InternalServer.Zone.Name
 	}
 
-	// Resolve pin-store factory once — nil when SDK client unavailable.
-	pinUpdater := app.bmcPinUpdater()
-
 	// BMC host address for pin keying (host only, no port in BMC address field).
-	bmcHost := ""
+	// The pin and the TLSA records are kept under the HTTPS port.
+	bmcHost, bmcPort, trustPort := "", 0, uint16(bmcHTTPSPort)
 	if app.BMCConfig != nil {
 		bmcHost = app.BMCConfig.Address
+		bmcPort = bmcControllerPort(app.BMCConfig)
+		trustPort = bmcTrustPort(bmc.HTTPSEndpoint(app.BMCConfig))
 	}
 
 	// dnsNameLoader loads the enrolled DNS name fresh at each hook
 	// call so enrollments that happen after boot are reflected. It is
-	// keyed by the BMC host so the right device record is matched.
-	dnsNameLoader := app.buildBMCDNSNameLoader(bmcHost)
+	// keyed by the BMC host and port so the right device record is matched.
+	dnsNameLoader := app.buildBMCDNSNameLoader(bmcHost, bmcPort)
 
 	// OnCertIssued: pre-publish the new DANE-EE record before deploy.
 	onIssued = func(issuedCtx context.Context, leaf *x509.Certificate) error {
@@ -431,16 +443,16 @@ func (app *App) buildBMCRenewalHooks() (
 			}
 			return nil
 		}
-		return dp.PrePublishRollover(issuedCtx, leaf, dnsName, 443, internalZone)
+		return dp.PrePublishRollover(issuedCtx, leaf, dnsName, trustPort, internalZone)
 	}
 
 	// OnCertDeployed: update TOFU pin + full TLSA re-publish after deploy.
 	onDeployed = func(deployedCtx context.Context, leaf, ca *x509.Certificate) error {
-		// Step 1: update TOFU SPKI pin (keyed by host, independent of DNS).
+		// Step 1: update TOFU SPKI pin (keyed by host and port, independent of DNS).
 		if bmcHost != "" && pinUpdater != nil {
 			spki := certSPKISHA256(leaf)
-			fp := certDERSHA256(leaf)
-			if err := pinUpdater(deployedCtx, bmcHost, 443, spki, fp); err != nil {
+			fp := bmc.CertDERSHA256Hex(leaf)
+			if err := pinUpdater(deployedCtx, bmcHost, int(trustPort), spki, fp); err != nil {
 				if app.Logger != nil {
 					app.Logger.Errorf("bmc-cert renewal: TOFU pin update failed: host=%s err=%v",
 						bmcHost, err)
@@ -463,7 +475,7 @@ func (app *App) buildBMCRenewalHooks() (
 			}
 			return nil
 		}
-		return dp.PublishForCertificate(deployedCtx, leaf, ca, dnsName, 443, internalZone)
+		return dp.PublishForCertificate(deployedCtx, leaf, ca, dnsName, trustPort, internalZone)
 	}
 
 	return onIssued, onDeployed
@@ -477,55 +489,35 @@ type daneRenewalPublisher interface {
 }
 
 // buildBMCDNSNameLoader returns a closure that loads the enrolled DNS
-// name for the BMC at the given host from the Device entities at call
-// time. The device is matched by BMCEnrollment.Host — the join key the
-// enrollment ceremony stamps — so on a control plane holding many
-// enrolled devices the renewal hooks never publish under another
-// device's name. An empty string is returned when the device service
-// is unavailable, no device matches the host, or the matched
-// enrollment has no DNS name.
+// name for the BMC at the given host and port from the Device entities at
+// call time. The device is matched by the host and port the enrollment
+// ceremony stamps, so on a control plane holding many enrolled devices the
+// renewal hooks never publish under another device's name. An empty string
+// is returned when the lookup fails or cannot tell which device it is, no
+// device matches, or the matched enrollment has no DNS name.
 //
-// The lookup is best-effort — failures are silently swallowed
+// The lookup is best-effort — failures are only logged
 // because the hooks are non-fatal and the DNS name is only needed for
 // DANE publication. The trailing dot is stripped before returning.
-func (app *App) buildBMCDNSNameLoader(bmcHost string) func(ctx context.Context) string {
+func (app *App) buildBMCDNSNameLoader(bmcHost string, bmcPort int) func(ctx context.Context) string {
 	return func(ctx context.Context) string {
 		if bmcHost == "" {
 			return ""
 		}
 		// This closure returns a DNS name and has nowhere to send an error;
 		// an empty result is its documented "unknown" answer. Logged so a
-		// registry failure is not indistinguishable from "no name found".
-		sr, err := app.ServiceRegistry()
+		// failure is not indistinguishable from "no name found".
+		dev, err := app.bmcControllers().enrolledDevice(ctx, bmcHost, bmcPort)
 		if err != nil {
-			app.Logger.Warn("service registry unavailable resolving BMC DNS name",
+			app.Logger.Warn("enrolled device unavailable resolving BMC DNS name",
 				"error", err)
 			return ""
 		}
-		svc := sr.DeviceService()
-		if svc == nil {
+		if dev == nil {
 			return ""
-		}
-		page, err := svc.Page(ctx, datastore.NewPageQuery())
-		if err != nil {
-			return ""
-		}
-		return enrolledDNSNameForHost(page.Entities, bmcHost)
-	}
-}
-
-// enrolledDNSNameForHost returns the enrolled DNS name (trailing dot
-// stripped) of the device whose BMCEnrollment.Host matches bmcHost, or
-// an empty string when no device matches or the matched enrollment has
-// no DNS name. Pure function — testable without a device service.
-func enrolledDNSNameForHost(devices []*entities.Device, bmcHost string) string {
-	for _, dev := range devices {
-		if dev == nil || dev.BMCEnrollment == nil || dev.BMCEnrollment.Host != bmcHost {
-			continue
 		}
 		return strings.TrimSuffix(dev.BMCEnrollment.DNSName, ".")
 	}
-	return ""
 }
 
 // bmcPinUpdater returns a closure that persists an updated TOFU pin

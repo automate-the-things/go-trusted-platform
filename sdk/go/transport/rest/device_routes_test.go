@@ -2,6 +2,14 @@
 // Copyright (c) 2026 Automate The Things, LLC
 //
 // This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package rest
 
@@ -41,39 +49,39 @@ type deviceServerRoute struct {
 // the two.
 var deviceServerRoutes = map[protoreflect.Name]deviceServerRoute{
 	"CreateDevice": {
-		template: "POST /api/v1/devices",
+		template: "POST /api/v1/platform/devices",
 		req:      &platformv1.CreateDeviceRequest{},
-		wire:     "POST /api/v1/devices",
+		wire:     "POST /api/v1/platform/devices",
 	},
 	"GetDevice": {
-		template: "GET /api/v1/devices/{id:[0-9]+}",
+		template: "GET /api/v1/platform/devices/{id:[0-9]+}",
 		req:      &platformv1.GetDeviceRequest{Id: 42},
-		wire:     "GET /api/v1/devices/42",
+		wire:     "GET /api/v1/platform/devices/42",
 	},
 	"UpdateDevice": {
-		template: "PUT /api/v1/devices/{id:[0-9]+}",
+		template: "PUT /api/v1/platform/devices/{id:[0-9]+}",
 		req:      &platformv1.UpdateDeviceRequest{Device: &platformv1.Device{Id: 7}},
-		wire:     "PUT /api/v1/devices/7",
+		wire:     "PUT /api/v1/platform/devices/7",
 	},
 	"DeleteDevice": {
-		template: "DELETE /api/v1/devices/{id:[0-9]+}",
+		template: "DELETE /api/v1/platform/devices/{id:[0-9]+}",
 		req:      &platformv1.DeleteDeviceRequest{Id: 7},
-		wire:     "DELETE /api/v1/devices/7",
+		wire:     "DELETE /api/v1/platform/devices/7",
 	},
 	"ListDevices": {
-		template: "GET /api/v1/devices",
+		template: "GET /api/v1/platform/devices",
 		req:      &platformv1.ListDevicesRequest{},
-		wire:     "GET /api/v1/devices",
+		wire:     "GET /api/v1/platform/devices",
 	},
 	"FindDeviceBySerial": {
-		template: "GET /api/v1/devices/serial/{serial}",
+		template: "GET /api/v1/platform/devices/serial/{serial}",
 		req:      &platformv1.FindDeviceBySerialRequest{Serial: "SN-1"},
-		wire:     "GET /api/v1/devices/serial/SN-1",
+		wire:     "GET /api/v1/platform/devices/serial/SN-1",
 	},
 	"CountDevices": {
-		template: "GET /api/v1/devices/count",
+		template: "GET /api/v1/platform/devices/count",
 		req:      &platformv1.CountDevicesRequest{},
-		wire:     "GET /api/v1/devices/count",
+		wire:     "GET /api/v1/platform/devices/count",
 	},
 	"CreateProfile": {
 		template: "POST /api/v1/device/profiles",
@@ -136,29 +144,29 @@ var deviceServerRoutes = map[protoreflect.Name]deviceServerRoute{
 		wire:     "POST /api/v1/device/boot",
 	},
 	"AttestDevice": {
-		template: "POST /api/v1/devices/{id}/attest",
+		template: "POST /api/v1/platform/devices/{id}/attest",
 		req:      &platformv1.AttestDeviceRequest{DeviceId: "dev-1"},
-		wire:     "POST /api/v1/devices/dev-1/attest",
+		wire:     "POST /api/v1/platform/devices/dev-1/attest",
 	},
 	"IssueAttestationChallenge": {
-		template: "POST /api/v1/devices/{id}/attest/challenge",
+		template: "POST /api/v1/platform/devices/{id}/attest/challenge",
 		req:      &platformv1.IssueAttestationChallengeRequest{DeviceId: "dev-1"},
-		wire:     "POST /api/v1/devices/dev-1/attest/challenge",
+		wire:     "POST /api/v1/platform/devices/dev-1/attest/challenge",
 	},
 	"RecordAttestationCertificate": {
-		template: "POST /api/v1/devices/{id:[0-9]+}/attest-cert/record",
+		template: "POST /api/v1/platform/devices/{id:[0-9]+}/attest-cert/record",
 		req:      &platformv1.RecordAttestationCertificateRequest{DeviceId: "9"},
-		wire:     "POST /api/v1/devices/9/attest-cert/record",
+		wire:     "POST /api/v1/platform/devices/9/attest-cert/record",
 	},
 	"DisableDevice": {
-		template: "POST /api/v1/devices/{id:[0-9]+}/disable",
+		template: "POST /api/v1/platform/devices/{id:[0-9]+}/disable",
 		req:      &platformv1.DisableDeviceRequest{DeviceId: "11", Reason: "decommissioned"},
-		wire:     "POST /api/v1/devices/11/disable",
+		wire:     "POST /api/v1/platform/devices/11/disable",
 	},
 	"EnableDevice": {
-		template: "POST /api/v1/devices/{id:[0-9]+}/enable",
+		template: "POST /api/v1/platform/devices/{id:[0-9]+}/enable",
 		req:      &platformv1.EnableDeviceRequest{DeviceId: "11"},
-		wire:     "POST /api/v1/devices/11/enable",
+		wire:     "POST /api/v1/platform/devices/11/enable",
 	},
 	"CreateTemplate": {
 		template: "POST /api/v1/device/templates",
@@ -298,13 +306,13 @@ func TestDeviceLists_PageTravelsInTheQuery(t *testing.T) {
 			method: platformv1.DeviceService_ListDevices_FullMethodName,
 			req:    &platformv1.ListDevicesRequest{Pagination: &platformv1.PaginationRequest{Page: 2, PageSize: 10}},
 			resp:   &platformv1.ListDevicesResponse{},
-			wire:   "GET /api/v1/devices?page=2&page_size=10",
+			wire:   "GET /api/v1/platform/devices?page=2&page_size=10",
 		},
 		"ListDevices with a page only": {
 			method: platformv1.DeviceService_ListDevices_FullMethodName,
 			req:    &platformv1.ListDevicesRequest{Pagination: &platformv1.PaginationRequest{Page: 3}},
 			resp:   &platformv1.ListDevicesResponse{},
-			wire:   "GET /api/v1/devices?page=3",
+			wire:   "GET /api/v1/platform/devices?page=3",
 		},
 		"ListProfiles": {
 			method: platformv1.DeviceService_ListProfiles_FullMethodName,
@@ -348,7 +356,7 @@ func TestGetDevice_WithIDNeverHitsTheListEndpoint(t *testing.T) {
 	list := sdkClaims()["/platform.v1.DeviceService/ListDevices"]
 	require.Equal(t, http.MethodGet, method)
 	require.NotEqual(t, list.Path, path, "GetDevice reached the ListDevices endpoint")
-	require.Equal(t, "/api/v1/devices/42", path)
+	require.Equal(t, "/api/v1/platform/devices/42", path)
 }
 
 // TestUpdateRoutes_IdentifierLeavesTheBody checks the nested path parameter:

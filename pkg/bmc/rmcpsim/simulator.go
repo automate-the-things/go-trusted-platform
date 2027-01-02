@@ -23,8 +23,9 @@
 // The simulator is NOT a fully conformant BMC -- it supports only the
 // handful of commands the platform's IPMI client exercises. It is
 // sufficient for functional testing; production code paths that
-// require features not implemented here (SOL, SEL, FRU, sensor data,
-// etc.) must target real hardware or extend the simulator.
+// require features not implemented here (SEL, sensor data, etc.) must
+// target real hardware or extend the simulator. Its serial console has
+// no machine behind it: it sends back what is typed.
 //
 // Thread safety:
 //
@@ -56,13 +57,16 @@ import (
 	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"hash"
 	"log/slog"
 	"net"
+	"os"
 	"sync"
 	"sync/atomic"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc/internal/rmcpwire"
 )
 
 // Options controls simulator construction.
@@ -127,9 +131,17 @@ type session struct {
 	clientSessionID uint32
 	clientRand      [16]byte
 	authAlgo        uint8
+	integrityAlgo   uint8
+	cryptoAlgo      uint8
 	sik             []byte
 	k1              []byte
 	k2              []byte
+	// rakp3Code is the code RAKP Message 3 must carry, nil before RAKP
+	// Message 1.
+	rakp3Code []byte
+	// envelope opens and wraps the packets of the session. It is nil until
+	// the client has proved the password, and no command is taken before.
+	envelope rmcpwire.Envelope
 }
 
 // Simulator is a minimal IPMI 2.0 RMCP+ BMC simulator bound to a UDP
@@ -167,6 +179,18 @@ type Simulator struct {
 	// valid user IDs are 1-15.
 	userMu sync.RWMutex
 	users  [userTableSize]userEntry
+
+	// console is the state of the serial console. Only the serve
+	// goroutine touches it.
+	console consoleState
+
+	// requestSession is the BMC session ID of the IPMI command being handled.
+	// Only the serve goroutine touches it.
+	requestSession uint32
+
+	// requestClient is where the packet being handled came from. Only the
+	// serve goroutine touches it.
+	requestClient *net.UDPAddr
 }
 
 // New constructs a Simulator with the given options. The UDP socket
@@ -193,6 +217,7 @@ func New(opts Options) (*Simulator, error) {
 
 	sim.initUserTable()
 	sim.registerUserHandlers()
+	sim.registerConsoleHandlers()
 
 	return sim, nil
 }
@@ -274,7 +299,15 @@ func (s *Simulator) serve() {
 
 	buf := make([]byte, 2048)
 	for s.running.Load() {
+		if err := s.conn.SetReadDeadline(s.consoleDeadline()); err != nil {
+			s.logger.Debug("rmcpsim: set read deadline", "err", err)
+			return
+		}
 		n, remoteAddr, err := s.conn.ReadFromUDP(buf)
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			s.reply(s.resendConsole())
+			continue
+		}
 		if err != nil {
 			if s.running.Load() {
 				s.logger.Debug("rmcpsim: read error", "err", err)
@@ -288,12 +321,18 @@ func (s *Simulator) serve() {
 		packet := make([]byte, n)
 		copy(packet, buf[:n])
 
-		resp := s.handlePacket(packet)
-		if resp != nil {
-			if _, err := s.conn.WriteToUDP(resp, remoteAddr); err != nil {
-				s.logger.Debug("rmcpsim: write error", "err", err)
-			}
-		}
+		s.requestClient = remoteAddr
+		s.reply(s.handlePacket(packet), remoteAddr)
+	}
+}
+
+// reply sends resp to a client; nil is nothing to send.
+func (s *Simulator) reply(resp []byte, client *net.UDPAddr) {
+	if resp == nil {
+		return
+	}
+	if _, err := s.conn.WriteToUDP(resp, client); err != nil {
+		s.logger.Debug("rmcpsim: write error", "err", err)
 	}
 }
 
@@ -304,9 +343,11 @@ func (s *Simulator) handlePacket(packet []byte) []byte {
 		return nil
 	}
 
+	if isAuthCapabilitiesRequest(packet) {
+		return authCapabilitiesResponse()
+	}
+
 	payloadType := packet[5] & 0x3F
-	isEncrypted := packet[5]&0x80 != 0
-	isAuthenticated := packet[5]&0x40 != 0
 
 	switch payloadType {
 	case bmc.PayloadTypeOpenSessionReq:
@@ -316,17 +357,77 @@ func (s *Simulator) handlePacket(packet []byte) []byte {
 	case bmc.PayloadTypeRAKP3:
 		return s.handleRAKP3(packet)
 	case bmc.PayloadTypeIPMI:
-		return s.handleIPMI(packet, isEncrypted, isAuthenticated)
+		return s.handleIPMI(packet)
+	case rmcpwire.PayloadTypeSOL:
+		return s.handleSOL(packet)
 	default:
 		s.logger.Debug("rmcpsim: unknown payload type", "type", payloadType)
 		return nil
 	}
 }
 
+// The IPMI 1.5 envelope of a request outside a session: RMCP(4) + auth type(1)
+// + sequence(4) + session ID(4) + message length(1), then the IPMI message.
+const (
+	ipmi15HeaderSize     = 14
+	ipmi15RequestSize    = ipmi15HeaderSize + 9
+	ipmi15AuthTypeOffset = 4
+)
+
+// isAuthCapabilitiesRequest reports whether packet is the Get Channel
+// Authentication Capabilities request a client sends before it opens a session.
+func isAuthCapabilitiesRequest(packet []byte) bool {
+	return len(packet) == ipmi15RequestSize &&
+		packet[ipmi15AuthTypeOffset] == 0 &&
+		packet[ipmi15HeaderSize+1] == bmc.NetFnApp<<2 &&
+		packet[ipmi15HeaderSize+5] == rmcpwire.CmdGetAuthCapabilities
+}
+
+// authCapabilitiesResponse says that the BMC takes IPMI 2.0 sessions (IPMI 2.0
+// Table 22-15).
+func authCapabilitiesResponse() []byte {
+	msg := []byte{
+		0x81, (bmc.NetFnApp + 1) << 2, 0, // rqAddr, netFn, checksum
+		0x20, 0, rmcpwire.CmdGetAuthCapabilities, ccSuccess, // rsAddr, rsSeq, command, completion code
+		0x01, 0x80, 0x04, 0x02, // channel, IPMI 2.0 extended data, named users, IPMI 2.0
+		0, 0, 0, 0, // OEM ID and data
+		0, // checksum
+	}
+	msg[2] = bmc.IPMIChecksum(msg[:2])
+	msg[len(msg)-1] = bmc.IPMIChecksum(msg[3 : len(msg)-1])
+	header := make([]byte, ipmi15HeaderSize, ipmi15HeaderSize+len(msg))
+	header[0], header[2], header[3] = bmc.RMCPVersion, 0xFF, bmc.RMCPClassIPMI
+	header[ipmi15HeaderSize-1] = byte(len(msg))
+	return append(header, msg...)
+}
+
+// RMCP+ status codes of an Open Session Response (IPMI 2.0 Table 13-15).
+const (
+	rmcpStatusOK                     = 0x00
+	rmcpStatusInvalidAuth            = 0x04
+	rmcpStatusInvalidIntegrity       = 0x05
+	rmcpStatusInvalidConfidentiality = 0x10
+)
+
+// suiteStatus returns the status of a request for these algorithms. The
+// simulator has no session without authentication, integrity or
+// confidentiality, and none with an algorithm it does not implement.
+func suiteStatus(authAlgo, integrityAlgo, cryptoAlgo uint8) uint8 {
+	switch {
+	case authAlgo != bmc.AuthAlgoHMACSHA1 && authAlgo != bmc.AuthAlgoHMACSHA256:
+		return rmcpStatusInvalidAuth
+	case integrityAlgo != bmc.IntegrityAlgoHMACSHA1_96 && integrityAlgo != bmc.IntegrityAlgoHMACSHA256_128:
+		return rmcpStatusInvalidIntegrity
+	case cryptoAlgo != bmc.CryptoAlgoAESCBC128:
+		return rmcpStatusInvalidConfidentiality
+	}
+	return rmcpStatusOK
+}
+
 // handleOpenSession handles Open Session Request and returns Open
-// Session Response. Each call creates a new session entry with a
-// unique BMC session ID so that concurrent sessions do not share
-// crypto state.
+// Session Response. Each request for a suite the simulator has creates a new
+// session entry with a unique BMC session ID so that concurrent sessions do
+// not share crypto state; any other is refused and leaves no session.
 func (s *Simulator) handleOpenSession(packet []byte) []byte {
 	payload, err := bmc.ExtractUnauthPayload(packet, bmc.PayloadTypeOpenSessionReq)
 	if err != nil {
@@ -347,6 +448,16 @@ func (s *Simulator) handleOpenSession(packet []byte) []byte {
 	integAlgo := payload[20]
 	cryptoAlgo := payload[28]
 
+	if status := suiteStatus(authAlgo, integAlgo, cryptoAlgo); status != rmcpStatusOK {
+		s.logger.Debug("rmcpsim: open session refused", "status", status,
+			"auth", authAlgo, "integrity", integAlgo, "confidentiality", cryptoAlgo)
+		resp := make([]byte, 8)
+		resp[0] = payload[0]
+		resp[1] = status
+		binary.LittleEndian.PutUint32(resp[4:8], clientSessionID)
+		return bmc.BuildRMCPPlusUnauthPacket(bmc.PayloadTypeOpenSessionResp, 0, 0, resp)
+	}
+
 	// Assign a unique, non-zero BMC session ID for this session.
 	bmcSessionID := s.sessionCounter.Add(1)
 
@@ -354,6 +465,8 @@ func (s *Simulator) handleOpenSession(packet []byte) []byte {
 		bmcSessionID:    bmcSessionID,
 		clientSessionID: clientSessionID,
 		authAlgo:        authAlgo,
+		integrityAlgo:   integAlgo,
+		cryptoAlgo:      cryptoAlgo,
 	}
 
 	s.sessMu.Lock()
@@ -423,6 +536,11 @@ func (s *Simulator) handleRAKP1(packet []byte) []byte {
 		s.logger.Debug("rmcpsim: RAKP1 unknown session", "bmcSessionID", bmcSessionID)
 		return nil
 	}
+	if sess.envelope != nil {
+		s.sessMu.Unlock()
+		s.logger.Debug("rmcpsim: RAKP1 for an established session", "bmcSessionID", bmcSessionID)
+		return nil
+	}
 	copy(sess.clientRand[:], payload[8:24])
 	// Snapshot immutable fields needed outside the lock.
 	clientSessionID := sess.clientSessionID
@@ -468,6 +586,15 @@ func (s *Simulator) handleRAKP1(packet []byte) []byte {
 	mac.Write(hmacData)
 	authCode := mac.Sum(nil)
 
+	// The code of RAKP3: HMAC(password, bmcRand || clientSID || role || userLen || username).
+	mac = hmac.New(hf, []byte(password))
+	mac.Write(bmcRand[:])
+	binary.LittleEndian.PutUint32(sidBuf, clientSessionID)
+	mac.Write(sidBuf)
+	mac.Write([]byte{privilege, userLen})
+	mac.Write(payload[28 : 28+userLen])
+	rakp3Code := mac.Sum(nil)
+
 	// Derive SIK for RAKP4.
 	sikData := make([]byte, 0, 34+int(userLen))
 	sikData = append(sikData, clientRand[:]...)
@@ -502,6 +629,7 @@ func (s *Simulator) handleRAKP1(packet []byte) []byte {
 	sess.sik = sik
 	sess.k1 = k1
 	sess.k2 = k2
+	sess.rakp3Code = rakp3Code
 	s.sessMu.Unlock()
 
 	resp := make([]byte, 40+len(authCode))
@@ -549,7 +677,26 @@ func (s *Simulator) handleRAKP3(packet []byte) []byte {
 	clientSessionID := sess.clientSessionID
 	clientRand := sess.clientRand
 	sik := sess.sik
+	proved := sess.rakp3Code != nil && hmac.Equal(sess.rakp3Code, payload[8:])
+	if proved && sess.envelope == nil {
+		sess.envelope = rmcpwire.NewEnvelope(rmcpwire.Params{
+			CryptoAlgo:    sess.cryptoAlgo,
+			IntegrityAlgo: sess.integrityAlgo,
+			LocalID:       bmcSessionID,
+			PeerID:        clientSessionID,
+			K1:            sess.k1,
+			K2:            sess.k2,
+			Logger:        s.logger,
+		})
+	}
 	s.sessMu.Unlock()
+	if !proved {
+		s.logger.Debug("rmcpsim: RAKP3 authentication code refused", "bmcSessionID", bmcSessionID)
+		resp := make([]byte, 8)
+		resp[1] = rakpInvalidIntegrityCheck
+		binary.LittleEndian.PutUint32(resp[4:8], clientSessionID)
+		return bmc.BuildRMCPPlusUnauthPacket(bmc.PayloadTypeRAKP4, 0, 0, resp)
+	}
 
 	// HMAC(SIK, clientRand || bmcSID || bmcGUID).
 	icvData := make([]byte, 0, 36)
@@ -573,58 +720,51 @@ func (s *Simulator) handleRAKP3(packet []byte) []byte {
 	return bmc.BuildRMCPPlusUnauthPacket(bmc.PayloadTypeRAKP4, 0, 0, resp)
 }
 
-// handleIPMI handles an authenticated IPMI command payload.
-//
-// Session lookup uses the BMC session ID embedded in the RMCP+ session
-// header at packet[6:10]. Packets with an unrecognized session ID are
-// dropped silently (returns nil). Recognized sessions with unhandled
-// commands receive a 0xC1 "invalid/illegal command" completion code
-// response so the client gets a fast error rather than a 5-second
-// UDP timeout.
-func (s *Simulator) handleIPMI(packet []byte, isEncrypted, isAuthenticated bool) []byte {
-	if len(packet) < 16 {
-		return nil
-	}
+// rakpInvalidIntegrityCheck is the RMCP+ status of a message whose code does
+// not match (IPMI 2.0 Table 13-15).
+const rakpInvalidIntegrityCheck = 0x0F
 
+// openPacket returns the session of a packet and its payload. The packet must
+// name an established session and carry the integrity and the confidentiality
+// that session negotiated; ok is false for any other, which is dropped.
+func (s *Simulator) openPacket(packet []byte) (sess *session, payload []byte, ok bool) {
+	if len(packet) < 16 {
+		return nil, nil, false
+	}
 	// RMCP+ session header: RMCP(4) + authType(1) + payloadType(1) +
 	// sessionID(4) + seqNum(4) + payloadLen(2) = 16 bytes.
-	// The session ID the client sends is the BMC session ID from Open
-	// Session Response (the "managed system session ID" per IPMI spec
-	// Table 13-8).
 	bmcSessionID := binary.LittleEndian.Uint32(packet[6:10])
-
 	s.sessMu.Lock()
-	sess, ok := s.sessions[bmcSessionID]
-	if !ok {
-		s.sessMu.Unlock()
-		if bmcSessionID != 0 {
-			s.logger.Debug("rmcpsim: IPMI unknown session", "bmcSessionID", bmcSessionID)
-		}
-		return nil
+	sess = s.sessions[bmcSessionID]
+	var envelope rmcpwire.Envelope
+	if sess != nil {
+		envelope = sess.envelope
 	}
-	k1 := sess.k1
-	k2 := sess.k2
-	authAlgo := sess.authAlgo
-	clientSessionID := sess.clientSessionID
 	s.sessMu.Unlock()
+	if envelope == nil {
+		s.logger.Debug("rmcpsim: packet of no established session", "bmcSessionID", bmcSessionID)
+		return nil, nil, false
+	}
+	payload, _, err := envelope.Open(packet)
+	if err != nil {
+		s.logger.Debug("rmcpsim: packet refused", "bmcSessionID", bmcSessionID, "err", err)
+		return nil, nil, false
+	}
+	return sess, payload, true
+}
 
-	payloadLen := binary.LittleEndian.Uint16(packet[14:16])
-	payloadStart := 16
-	payloadEnd := payloadStart + int(payloadLen)
-	if payloadEnd > len(packet) {
+// handleIPMI handles an IPMI command payload of an established session.
+//
+// Packets that openPacket refuses are dropped silently (returns nil).
+// Unhandled commands receive a 0xC1 "invalid/illegal command" completion code
+// response so the client gets a fast error rather than a 5-second
+// UDP timeout.
+func (s *Simulator) handleIPMI(packet []byte) []byte {
+	sess, payload, ok := s.openPacket(packet)
+	if !ok {
 		return nil
 	}
-
-	payload := packet[payloadStart:payloadEnd]
-
-	if isEncrypted && k2 != nil {
-		decrypted, err := bmc.DecryptSessionPayload(bmc.CryptoAlgoAESCBC128, k2, payload)
-		if err != nil {
-			s.logger.Debug("rmcpsim: decrypt", "err", err)
-			return nil
-		}
-		payload = decrypted
-	}
+	bmcSessionID := sess.bmcSessionID
 
 	if len(payload) < 7 {
 		return nil
@@ -633,6 +773,7 @@ func (s *Simulator) handleIPMI(packet []byte, isEncrypted, isAuthenticated bool)
 	netfn := payload[1] >> 2
 	cmd := payload[5]
 
+	s.requestSession = bmcSessionID
 	respData, completionCode, handled := s.dispatchIPMI(netfn, cmd, payload)
 	if !handled {
 		s.logger.Debug("rmcpsim: unhandled IPMI command", "netfn", netfn, "cmd", cmd)
@@ -656,20 +797,7 @@ func (s *Simulator) handleIPMI(packet []byte, isEncrypted, isAuthenticated bool)
 	}
 	ipmiResp[len(ipmiResp)-1] = bmc.IPMIChecksum(ipmiResp[3 : len(ipmiResp)-1])
 
-	// Wrap response in RMCP+ session envelope. Use the negotiated
-	// integrity algorithm -- SHA256-128 for SHA256 auth, SHA1-96
-	// otherwise.
-	integAlgo := uint8(bmc.IntegrityAlgoHMACSHA1_96)
-	if authAlgo == bmc.AuthAlgoHMACSHA256 {
-		integAlgo = uint8(bmc.IntegrityAlgoHMACSHA256_128)
-	}
-	cryptoAlgo := uint8(bmc.CryptoAlgoAESCBC128)
-	if k2 == nil {
-		cryptoAlgo = uint8(bmc.CryptoAlgoNone)
-		integAlgo = uint8(bmc.IntegrityAlgoNone)
-	}
-
-	wrapped, err := bmc.WrapSessionPayload(cryptoAlgo, integAlgo, clientSessionID, k1, k2, ipmiResp, s.logger)
+	wrapped, err := sess.envelope.WrapIPMI(ipmiResp)
 	if err != nil {
 		s.logger.Debug("rmcpsim: wrap", "err", err)
 		return nil
@@ -680,6 +808,7 @@ func (s *Simulator) handleIPMI(packet []byte, isEncrypted, isAuthenticated bool)
 		s.sessMu.Lock()
 		delete(s.sessions, bmcSessionID)
 		s.sessMu.Unlock()
+		s.releaseConsole(bmcSessionID)
 	}
 
 	return wrapped

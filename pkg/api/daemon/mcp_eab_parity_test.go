@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"maps"
 	"strconv"
 	"testing"
 
@@ -68,12 +69,12 @@ func TestEABParity_ErrorClass(t *testing.T) {
 			name: "create negative expiry",
 			grpc: func(f eabParityFixture) error {
 				_, err := f.grpc.CreateCredential(ctx, &platformv1.CreateEABCredentialRequest{
-					ProfileId: 1, TenantId: "t", ExpiresInSeconds: -60,
+					ProfileId: 1, TenantId: "system", ExpiresInSeconds: -60,
 				})
 				return err
 			},
 			mcp: func(f eabParityFixture) error {
-				_, err := f.mcp.EABCreateCredential(ctx, 1, "t", -60, 0)
+				_, err := f.mcp.EABCreateCredential(ctx, 1, "system", -60, 0)
 				return err
 			},
 			want: codes.InvalidArgument,
@@ -117,13 +118,13 @@ func TestEABParity_ErrorClass(t *testing.T) {
 		},
 		{
 			name:    "list invalid tenant",
-			arrange: func(f eabParityFixture) { f.svc.errListByTenant = eab.ErrInvalidTenantID{TenantID: "t"} },
+			arrange: func(f eabParityFixture) { f.svc.errListByTenant = eab.ErrInvalidTenantID{TenantID: "system"} },
 			grpc: func(f eabParityFixture) error {
-				_, err := f.grpc.ListCredentials(ctx, &platformv1.ListEABCredentialsRequest{TenantId: "t"})
+				_, err := f.grpc.ListCredentials(ctx, &platformv1.ListEABCredentialsRequest{TenantId: "system"})
 				return err
 			},
 			mcp: func(f eabParityFixture) error {
-				_, err := f.mcp.EABListCredentials(ctx, mcp.EABListParams{TenantID: "t"})
+				_, err := f.mcp.EABListCredentials(ctx, mcp.EABListParams{TenantID: "system"})
 				return err
 			},
 			want: codes.InvalidArgument,
@@ -167,8 +168,12 @@ func TestEABParity_ErrorClass(t *testing.T) {
 			want: codes.NotFound,
 		},
 		{
-			name:    "mark used on a revoked credential",
-			arrange: func(f eabParityFixture) { f.svc.errMarkUsed = eab.ErrCredentialRevoked{ID: 1} },
+			name: "mark used on a revoked credential",
+			arrange: func(f eabParityFixture) {
+				cred := &eab.Credential{ID: 1, KeyID: "key-1", TenantID: "system", Status: eab.StatusRevoked}
+				f.svc.byID[cred.ID], f.svc.byKeyID[cred.KeyID] = cred, cred
+				f.svc.errMarkUsed = eab.ErrCredentialRevoked{ID: 1}
+			},
 			grpc: func(f eabParityFixture) error {
 				_, err := f.grpc.MarkCredentialUsed(ctx, &platformv1.MarkEABCredentialUsedRequest{CredentialId: 1})
 				return err
@@ -181,7 +186,7 @@ func TestEABParity_ErrorClass(t *testing.T) {
 		},
 		{
 			name:    "cleanup store failure",
-			arrange: func(f eabParityFixture) { f.svc.errCleanupExpired = errors.New("store down") },
+			arrange: func(f eabParityFixture) { f.svc.errListByTenant = errors.New("store down") },
 			grpc: func(f eabParityFixture) error {
 				_, err := f.grpc.CleanupExpiredCredentials(ctx, &platformv1.CleanupExpiredEABCredentialsRequest{})
 				return err
@@ -269,7 +274,7 @@ func TestEABParity_NotConfiguredIsUnavailable(t *testing.T) {
 
 func TestEABParity_UnknownStatusFilterRefused(t *testing.T) {
 	f := newEABParityFixture()
-	seedEABCredential(t, f.svc, "t", eab.StatusActive)
+	seedEABCredential(t, f.svc, "system", eab.StatusActive)
 
 	_, err := f.mcp.EABListCredentials(operatorContext(), mcp.EABListParams{Status: "bogus"})
 	if status.Code(err) != codes.InvalidArgument {
@@ -316,9 +321,9 @@ func TestEABParity_ListAnswer(t *testing.T) {
 	ctx := operatorContext()
 	f := newEABParityFixture()
 	for i := 0; i < 6; i++ {
-		seedEABCredential(t, f.svc, "t", eab.StatusActive)
+		seedEABCredential(t, f.svc, "system", eab.StatusActive)
 	}
-	seedEABCredential(t, f.svc, "t", eab.StatusRevoked)
+	seedEABCredential(t, f.svc, "system", eab.StatusRevoked)
 	seedEABCredential(t, f.svc, "other", eab.StatusActive)
 
 	cases := []struct {
@@ -326,8 +331,8 @@ func TestEABParity_ListAnswer(t *testing.T) {
 		grpc *platformv1.ListEABCredentialsRequest
 		mcp  mcp.EABListParams
 	}{
-		{"whole store", &platformv1.ListEABCredentialsRequest{}, mcp.EABListParams{}},
-		{"one tenant", &platformv1.ListEABCredentialsRequest{TenantId: "t"}, mcp.EABListParams{TenantID: "t"}},
+		{"no tenant", &platformv1.ListEABCredentialsRequest{}, mcp.EABListParams{}},
+		{"one tenant", &platformv1.ListEABCredentialsRequest{TenantId: "system"}, mcp.EABListParams{TenantID: "system"}},
 		{
 			"status filter",
 			&platformv1.ListEABCredentialsRequest{StatusFilter: platformv1.EABCredentialStatus_EAB_CREDENTIAL_STATUS_REVOKED},
@@ -363,7 +368,7 @@ func TestEABParity_ListAnswer(t *testing.T) {
 func TestEABParity_ReadAnswers(t *testing.T) {
 	ctx := operatorContext()
 	f := newEABParityFixture()
-	cred := seedEABCredential(t, f.svc, "t", eab.StatusActive)
+	cred := seedEABCredential(t, f.svc, "system", eab.StatusActive)
 
 	grpcGet, err := f.grpc.GetCredential(ctx, &platformv1.GetEABCredentialRequest{CredentialId: cred.ID})
 	if err != nil {
@@ -423,7 +428,7 @@ func TestEABParity_ReadAnswers(t *testing.T) {
 }
 
 func TestEABParity_TenantScopedCleanup(t *testing.T) {
-	ctx := operatorContext()
+	ctx := tokenCallerContext("a")
 	seed := func(f eabParityFixture) *eab.Credential {
 		seedEABCredential(t, f.svc, "a", eab.StatusExpired)
 		seedEABCredential(t, f.svc, "a", eab.StatusActive)
@@ -456,6 +461,58 @@ func TestEABParity_TenantScopedCleanup(t *testing.T) {
 	if _, kept := viaMCP.svc.byID[otherMCP.ID]; !kept {
 		t.Error("MCP tenant-a cleanup deleted tenant-b's credential")
 	}
+}
+
+// TestEABParity_SystemSide: for the system tenant and the local operator, the
+// gRPC and the MCP surface answer every verb with the same class and leave the
+// same store, whether the request names no tenant, the system tenant or
+// another tenant.
+func TestEABParity_SystemSide(t *testing.T) {
+	callers := map[string]context.Context{
+		"system tenant": tokenCallerContext("system"),
+		"operator":      operatorContext(),
+	}
+	requests := []struct {
+		tenant string
+		pick   func(eabSystemSide) *eab.Credential
+		want   codes.Code
+	}{
+		{"", func(f eabSystemSide) *eab.Credential { return f.own }, codes.OK},
+		{"system", func(f eabSystemSide) *eab.Credential { return f.own }, codes.OK},
+		{"tenant-b", func(f eabSystemSide) *eab.Credential { return f.other }, codes.PermissionDenied},
+	}
+	for name, ctx := range callers {
+		for _, req := range requests {
+			count := len(eabGRPCVerbs(t, newEABSystemSide(t, "system"), &eab.Credential{}, ""))
+			for i := range count {
+				viaGRPC, viaMCP := newEABSystemSide(t, "system"), newEABSystemSide(t, "system")
+				grpcVerb := eabGRPCVerbs(t, viaGRPC, req.pick(viaGRPC), req.tenant)[i]
+				mcpVerb := eabMCPVerbs(t, viaMCP, req.pick(viaMCP), req.tenant)[i]
+				if grpcVerb.name != mcpVerb.name {
+					t.Fatalf("verb %d: gRPC %q, MCP %q", i, grpcVerb.name, mcpVerb.name)
+				}
+				what := name + " " + grpcVerb.name + " naming " + strconv.Quote(req.tenant)
+				requireEABCode(t, "gRPC "+what, grpcVerb.call(ctx), req.want)
+				requireEABCode(t, "MCP "+what, mcpVerb.call(ctx), req.want)
+				grpcIDs, mcpIDs := storedEABStatuses(viaGRPC), storedEABStatuses(viaMCP)
+				if !maps.Equal(grpcIDs, mcpIDs) {
+					t.Fatalf("%s: gRPC left %v, MCP left %v", what, grpcIDs, mcpIDs)
+				}
+				if g, m := viaGRPC.spy.lastGenerate.TenantID, viaMCP.spy.lastGenerate.TenantID; g != m {
+					t.Fatalf("%s: generated for tenant gRPC %q, MCP %q", what, g, m)
+				}
+			}
+		}
+	}
+}
+
+// storedEABStatuses maps each stored credential's id to its status.
+func storedEABStatuses(f eabSystemSide) map[uint64]eab.Status {
+	out := make(map[uint64]eab.Status, len(f.spy.byID))
+	for id, cred := range f.spy.byID {
+		out[id] = cred.Status
+	}
+	return out
 }
 
 // TestEABParity_TenantBinding_Create pins that gRPC and MCP create decide the

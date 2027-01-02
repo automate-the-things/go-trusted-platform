@@ -3,7 +3,7 @@
 > **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-26
 > Conflicts with this document are defects. Fix them here first.
 
-Planned, not built. The provider, `terraform-provider-trustedplatform`, has no repository yet. Until it has one, this page holds its SPEC rows, so the seam is built against the provider that will consume it. The repository is created when the rows `platform-iac-contract` and `platform-kinds` are in progress and terraform-provider-quicbaas has released `providerkit`. When the repository exists, the rows of section 2 move to its `docs/SPEC.md` unchanged and section 2 becomes one line naming it.
+Planned, not built. The provider, `terraform-provider-trustedplatform`, has no repository yet. Until it has one, this page holds its SPEC rows, so the seam is built against the provider that will consume it. The repository is created when the platform's part is built: when the rows `platform-iac-contract` and `platform-kinds` are in progress and terraform-provider-quicbaas has released `providerkit`. When the repository exists, the rows of section 2 move to its `docs/SPEC.md` unchanged and section 2 becomes one line naming it.
 
 ## 1. What the seam serves
 
@@ -29,7 +29,7 @@ Kept here until the provider's repository exists. Every row is in Dev complete s
 | node-pool | planned | The provider has a resource and a data source for a node pool (the cloud account it names, compute backend, confidential class, size, count, zones), with read of every settable field, lookup by name and import. The resource never creates a cloud object itself: the platform does, through its compute seam. The cloud account is a go-quicbaas kind and a resource of terraform-provider-quicbaas, not of this provider. Seams: go-trusted-platform `platform-iac-contract` and `compute-provider-instances`. | none |
 | gates | planned | Against a platform started from its node image and a signed seed, CI passes on every pull request: apply; a plan with no changes; an import round trip for every resource; destroy then apply; data wiped then apply with the same outputs; a delete of a seed-written object is refused; all inside the pull-request time budget. The harness is `providerkit`'s. | none |
 | sdk-contract | planned | The build fails when a go-trusted-platform SDK request or response type used by a resource has a field that is neither mapped to an attribute nor listed as deliberately ignored. | none |
-| public-surface-stability | planned | Every public surface is listed with its version: the provider configuration schema, each resource and data-source schema with its schema version, and the import identifier of each resource. Until the platform's version 1 release-candidate freeze any surface may change with no compatibility or migration code. From the freeze: no removal or incompatible change within a major version, additive change only, a state upgrader for every schema version change, a deprecation period stated in the release notes, and an upgrade from the previous release's state tested in CI. Guards, each failing the build on an incompatible change: a schema snapshot diff, a state file written by the previous release applied with an empty plan, and the gates. | none |
+| public-surface-stability | planned | Every public surface is listed with its version: the provider's registry address, the provider configuration schema, each resource and data-source schema with its schema version, and the import identifier of each resource. Until the production release of the platform's version 1 any surface may change, in a release candidate too, with no compatibility or migration code. From that release: no removal or incompatible change within a major version, additive change only, a state upgrader for every schema version change, a deprecation period stated in the release notes, and an upgrade from the previous release's state tested in CI. Guards, each failing the build on an incompatible change: a schema snapshot diff, a state file written by the previous release applied with an empty plan, and the gates. | none |
 
 ## 3. Boundaries of the provider
 
@@ -41,6 +41,10 @@ Kept here until the provider's repository exists. Every row is in Dev complete s
 - State is encrypted on the client always.
 - A resource is named after the kind it manages and an attribute after the SDK field it maps, in snake case; the provider invents no name.
 - Its licence is that of the SDK it imports: AGPL-3.0, or a commercial licence.
+- Its address in the OpenTofu registry is `automate-the-things/trustedplatform`: the namespace is the company's GitHub organization, as for terraform-provider-quicbaas (`automate-the-things/quicbaas`). A user writes the address in every configuration, so it never changes after the first publication (the project owner's decision, company ruling 2379).
+- It is published there, from a public repository, with the first release candidate. No earlier release is published. The schemas may still change until the production release of version 1 (the project owner's decision, company ruling 2382); the address stays as first published.
+- A release carries the OpenPGP signature the registry checks, which is classical and shown as classical (go-xkms `docs/crypto-agility/engineering.md`, section 2). The project's own signature, hybrid by default (go-xkms `release-statement`), and the SBOM ship beside it.
+- The key of the registry's signature is the provider's own, signs nothing else and can be replaced.
 
 ## 4. What is not this provider's
 

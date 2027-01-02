@@ -4,8 +4,8 @@
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [user.md](user.md).
 
-The row is `volume` in [docs/SPEC.md](../SPEC.md), issue #92. Its plan, with
-the open owner questions, is [docs/plans/92.md](../plans/92.md). This folder
+The row is `volume` in [docs/SPEC.md](../SPEC.md), issue #92. Its plan is
+[docs/plans/92.md](../plans/92.md). This folder
 has no `cli.md` or `api.md`: the platform has no volume verb and no volume
 capability on any transport.
 
@@ -115,16 +115,23 @@ volume rule adds go-blockstore and go-objstore.
 - **Live migration on volumes.** Live migration of a QEMU guest is gated on a
   shared-storage declaration ([compute/engineering.md](../compute/engineering.md#vm-migration)),
   which names no volume.
-- **NFS root.** There is no NFS root; the boot models are `sd`, `diskless`
-  and `diskless-nbd`.
+- **A state volume for a diskless node.** A `diskless` node runs from a verified
+  image held in memory and keeps nothing over a restart. It is to take one
+  platform volume for its state: from the volume service, behind the same gate
+  and fence, encrypted by the node with the key sealed to its TPM, and mounted
+  at the state directories only. The programs stay the signed image's.
 
-How each of these is to be built, and the one question that is open (what NFS
-root is), are in [docs/plans/92.md](../plans/92.md).
+There is no NFS root, and none is planned: a root served by NFS cannot be
+verified block by block, and its server could change it while the node runs.
+
+How each of these is to be built is in [docs/plans/92.md](../plans/92.md).
 
 ## 5. Options not taken
 
 - **Import go-blockstore here and build its providers.** Refused by SPEC
   Boundaries; the import rule of §3 holds it.
+- **An NFS root.** The root of a diskless node stays the verified image; only
+  its state goes on a volume (§4).
 - **A volume service of the platform's own**, with placement, leases or
   replica roles. The coordination is go-blockstore's and go-qrdb's; the
   platform adds none.

@@ -188,14 +188,14 @@ platformctl bootstrap secrets migrate --config /etc/trusted-platform/config.yaml
    (regex plus an indentation-aware nested scan), then separately for `file://`.
 2. **Resolve** each — `env://` and `file://` only; see §6.
 3. **Encrypt** each resolved value with `kmsClient.EncryptDomain(ctx, keyID,
-   value, []byte(kmsPath), nil)`. The output calls this step "store"; the
-   ciphertext is discarded.
+   value, []byte(kmsPath), nil)`. The ciphertext is discarded, and the output
+   warns that the values are not stored, also with `--dry-run`.
 4. **Back up** the config file unless `--no-backup`. The copy lies beside it as
    `<name>.<YYYYMMDD-HHMMSS>.backup<ext>` (UTC), with mode `0600`.
 5. **Rewrite** the YAML nodes to `kms://config/<dotted.path.with.slashes>`,
    atomically. **If the rewrite fails and a backup exists, it is restored.**
 6. **Verify** by encrypting a probe value for each new path.
-7. **Summarise**: total, resolved, stored, verified, skipped-already-KMS,
+7. **Summarise**: total, resolved, encrypted, verified, skipped-already-KMS,
    failed, plus the backup path.
 
 `bmc.password` becomes `kms://config/bmc/password`.
@@ -259,7 +259,189 @@ can resolve.
 `migrate --dry-run` and the migrate summary; `table` is the default and its columns
 are not a stable interface. Parse JSON. `verify` and `migrate` also write
 progress lines to standard output before the JSON or YAML document, so skip to the
-start of the document first.
+start of the document first. The fields are under
+[Machine-readable output](#machine-readable-output).
+
+---
+
+## Machine-readable output
+
+The global flag `--output` (`-o`) selects the format: `table` (the default),
+`json` or `yaml`. JSON and YAML carry the same field names. The document goes to
+stdout; an error goes to stderr as one `Error:` line.
+
+`verify` and `migrate` also write progress lines to stdout **before** the
+document, in every format. A parser must skip them: the JSON document starts at
+the first line that is only `{`.
+
+### `bootstrap secrets status`
+
+| Field | Type | Meaning | Left out when |
+|---|---|---|---|
+| `config_path` | string | the file that was read | never |
+| `summary` | object | the number of secrets, in total and by scheme | never |
+| `summary.total_secrets` | number | all secret URIs found | never |
+| `summary.kms_managed` | number | `kms://` URIs | never |
+| `summary.environment` | number | `env://` URIs | never |
+| `summary.remote_kms` | number | `remote-kms://` URIs | never |
+| `summary.unknown` | number | URIs of any other scheme found, which is `idevid://` | never |
+| `schemes` | array | one entry for each scheme found, in no fixed order | never; `null` in JSON and `[]` in YAML when the file holds no secret |
+| `schemes[].name` | string | the scheme: `kms`, `remote-kms`, `env` or `idevid` | never |
+| `schemes[].count` | number | the URIs of this scheme | never |
+| `schemes[].available` | boolean | `true` when the CLI knows a resolver for the scheme; `false` for `idevid` | never |
+| `schemes[].paths` | array of strings | the configuration keys that hold the URIs | `--show-uris` is not set |
+
+```json
+{
+  "config_path": "bootstrap.yaml",
+  "summary": {
+    "total_secrets": 1,
+    "kms_managed": 0,
+    "environment": 1,
+    "remote_kms": 0,
+    "unknown": 0
+  },
+  "schemes": [
+    {
+      "name": "env",
+      "count": 1,
+      "available": true,
+      "paths": [
+        "db_password"
+      ]
+    }
+  ]
+}
+```
+
+### `bootstrap secrets verify`
+
+No document is printed when the file holds no secret, or when `--fail-fast`
+stops the run. When a secret fails, the document is printed and the command
+then exits non-zero.
+
+| Field | Type | Meaning | Left out when |
+|---|---|---|---|
+| `config_path` | string | the file that was read | never |
+| `dry_run` | boolean | `true` with `--dry-run`: only the resolver was checked, no value was read | never |
+| `total_secrets` | number | all secret URIs found | never |
+| `verified` | number | the secrets that passed | never |
+| `failed` | number | the secrets that failed | never |
+| `results` | array | one entry for each secret | never |
+| `results[].path` | string | the configuration key | never |
+| `results[].scheme` | string | the scheme of the URI | never |
+| `results[].success` | boolean | `true` when the secret passed | never |
+| `results[].value` | string | the secret in clear text | `--show-secrets` is not set, the run is a dry run, the secret failed, or the value is empty |
+| `results[].error` | string | why the secret failed | the secret passed |
+
+```json
+{
+  "config_path": "bootstrap.yaml",
+  "dry_run": false,
+  "total_secrets": 1,
+  "verified": 1,
+  "failed": 0,
+  "results": [
+    {
+      "path": "db_password",
+      "scheme": "env",
+      "success": true
+    }
+  ]
+}
+```
+
+### `bootstrap secrets resolve`
+
+No document is printed when the URI does not resolve.
+
+| Field | Type | Meaning | Left out when |
+|---|---|---|---|
+| `uri` | string | the URI, masked | never |
+| `scheme` | string | the scheme of the URI | never |
+| `resolved` | boolean | always `true` | never |
+| `value` | string | the secret: masked, or in clear text with `--raw` or `--masked=false` | never |
+| `length` | number | the length of the unmasked secret in bytes | never |
+| `masked` | boolean | `true` when `value` is masked | never |
+
+```json
+{
+  "uri": "env://***",
+  "scheme": "env",
+  "resolved": true,
+  "value": "ex****le",
+  "length": 14,
+  "masked": true
+}
+```
+
+### `bootstrap secrets migrate --dry-run`
+
+Without `--force`, a secret that does not resolve ends the command with an error
+and no document. No document is printed either when there is nothing to migrate.
+
+| Field | Type | Meaning | Left out when |
+|---|---|---|---|
+| `dry_run` | boolean | always `true` | never |
+| `config_path` | string | the file that was read | never |
+| `changes` | array | one entry for each secret found | never |
+| `changes[].path` | string | the configuration key | never |
+| `changes[].scheme` | string | the scheme of the URI, including `file` | never |
+| `changes[].original_uri` | string | the URI in the file, masked; `***` for a `file://` URI | never |
+| `changes[].new_uri` | string | the `kms://` URI that would replace it | never; empty when the secret is skipped or did not resolve |
+| `changes[].resolved` | boolean | `true` when the value was read; `false` for a skipped secret | never |
+| `changes[].skipped` | boolean | `true` when the URI is already `kms://` | never |
+| `changes[].error` | string | why the secret did not resolve | it resolved or was skipped |
+
+```json
+{
+  "dry_run": true,
+  "config_path": "bootstrap.yaml",
+  "changes": [
+    {
+      "path": "db_password",
+      "scheme": "env",
+      "original_uri": "env://***",
+      "new_uri": "kms://config/db_password",
+      "resolved": true,
+      "skipped": false
+    }
+  ]
+}
+```
+
+### `bootstrap secrets migrate`
+
+The summary is printed after the configuration file is rewritten. No document is
+printed when there is nothing to migrate, when no value could be encrypted, or
+when the command stops on an earlier error. When only the last check fails, the
+summary is printed and the command then exits non-zero.
+
+| Field | Type | Meaning | Left out when |
+|---|---|---|---|
+| `config_path` | string | the file that was rewritten | never |
+| `backup_path` | string | the copy of the file made before the change | `--no-backup` is set |
+| `total_secrets` | number | all secret URIs found, including `file://` | never |
+| `resolved` | number | the secrets whose value was read | never |
+| `stored_in_kms` | number | the values the KMS key encrypted; the KMS does not keep them | never |
+| `verified` | number | the entries for which the KMS key then encrypted a test value | never |
+| `failed` | number | the failures in all steps together | never |
+| `skipped_already_kms` | number | the URIs that were already `kms://` | never |
+| `success` | boolean | `true` when `failed` is 0 | never |
+
+```json
+{
+  "config_path": "bootstrap.yaml",
+  "backup_path": "bootstrap.20260115-093000.backup.yaml",
+  "total_secrets": 3,
+  "resolved": 2,
+  "stored_in_kms": 2,
+  "verified": 2,
+  "failed": 0,
+  "skipped_already_kms": 1,
+  "success": true
+}
+```
 
 ---
 

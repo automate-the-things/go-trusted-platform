@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipsec/config"
 	govici "github.com/strongswan/govici/vici"
 )
 
@@ -100,6 +101,48 @@ func TestConnectionRendering(t *testing.T) {
 	}
 }
 
+// TestConnection_PortSelector checks the selectors of the port form at both
+// ends: the port is the server's, so each end's local selector is the other
+// end's remote one, and everything else of the connection stays as it is
+// between nodes.
+func TestConnection_PortSelector(t *testing.T) {
+	root := newTestPKI(t).ca
+	const client, server = "198.51.100.11", "198.51.100.1"
+	for _, tt := range []struct {
+		name          string
+		local, remote string
+		localTS       []string
+		remoteTS      []string
+	}{
+		{"client", client, server, []string{"dynamic[6]"}, []string{"dynamic[6/10809]"}},
+		{"server", server, client, []string{"dynamic[6/10809]"}, []string{"dynamic[6]"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			render := func(port *config.SinglePortConfig) *Connection {
+				cfg := validConfig()
+				cfg.LocalAddress, cfg.StaticPeers, cfg.SinglePort = tt.local, []string{tt.remote}, port
+				filter, _ := newTestFilter(t, cfg)
+				ctl, err := NewController(cfg, staticPeersOnly{}, filter, &fakeIdentity{})
+				if err != nil {
+					t.Fatalf("NewController: %v", err)
+				}
+				return ctl.cfg.connection(endpointPair{addr(tt.local), addr(tt.remote)}, root)
+			}
+			got := render(&config.SinglePortConfig{Server: server, Port: 10809})
+			child := got.Children["overlay"]
+			if !slices.Equal(child.LocalTS, tt.localTS) || !slices.Equal(child.RemoteTS, tt.remoteTS) {
+				t.Fatalf("selectors = %v, %v, want %v, %v", child.LocalTS, child.RemoteTS, tt.localTS, tt.remoteTS)
+			}
+
+			child.LocalTS, child.RemoteTS = []string{"dynamic"}, []string{"dynamic"}
+			got.Children["overlay"] = child
+			if want := render(nil); !reflect.DeepEqual(got, want) {
+				t.Fatalf("beside its selectors the connection = %+v\nwant %+v", got, want)
+			}
+		})
+	}
+}
+
 // TestConnectionMessage checks the load-conn body charon receives: the
 // option names, the yes/no and integer encodings, and that an unset
 // option is left out rather than sent empty.
@@ -137,6 +180,64 @@ func TestConnectionMessage(t *testing.T) {
 	child := section(t, section(t, m, "children"), "overlay")
 	if got := child.Get("replay_window"); got != "1024" {
 		t.Errorf("replay_window = %v", got)
+	}
+}
+
+// TestTunnelConnectionMessage checks the load-conn body of a relay tunnel's
+// connection: its CHILD_SA selects the carriers' protocols alone, is made
+// at once, uses the overlay's proposals and has a rekey time.
+func TestTunnelConnectionMessage(t *testing.T) {
+	root := newTestPKI(t).ca
+	pair := endpointPair{addr("192.0.2.6"), addr("203.0.113.100")}
+	base := settings{profile: relayProfile(), reauthTime: 36 * time.Hour}
+	tests := []struct {
+		name      string
+		protocols []uint8
+		selectors []string
+	}{
+		{"one carrier", []uint8{47}, []string{"dynamic[47]"}},
+		{"two carriers", []uint8{4, 47}, []string{"dynamic[4]", "dynamic[47]"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := base.with(childSettings{replayWindow: 2048, rekeyTime: 30 * time.Minute, protocols: tt.protocols})
+			m, err := govici.MarshalMessage(s.connection(pair, root))
+			if err != nil {
+				t.Fatalf("MarshalMessage: %v", err)
+			}
+			if got, _ := m.Get("proposals").([]string); !slices.Equal(got, []string{ikeProposal}) {
+				t.Errorf("proposals = %v, want the overlay's", got)
+			}
+			if got := m.Get("reauth_time"); got != "129600s" {
+				t.Errorf("reauth_time = %v", got)
+			}
+			child := section(t, section(t, m, "children"), "relay")
+			for k, want := range map[string]string{
+				"mode": "transport", "start_action": "trap|start", "dpd_action": "trap", "close_action": "trap",
+				"rekey_time": "1800s", "replay_window": "2048",
+			} {
+				if got := child.Get(k); got != want {
+					t.Errorf("%s = %v, want %q", k, got, want)
+				}
+			}
+			for k, want := range map[string][]string{
+				"esp_proposals": {espProposal}, "local_ts": tt.selectors, "remote_ts": tt.selectors,
+			} {
+				if got, _ := child.Get(k).([]string); !slices.Equal(got, want) {
+					t.Errorf("%s = %v, want %v", k, got, want)
+				}
+			}
+		})
+	}
+
+	// The overlay names no rekey time, and its message says so.
+	overlay := &settings{profile: overlayProfile(pair.local), reauthTime: time.Hour, replayWindow: 1024}
+	m, err := govici.MarshalMessage(overlay.connection(pair, root))
+	if err != nil {
+		t.Fatalf("MarshalMessage: %v", err)
+	}
+	if got := section(t, section(t, m, "children"), "overlay").Get("rekey_time"); got != nil {
+		t.Errorf("overlay rekey_time = %v, want none", got)
 	}
 }
 

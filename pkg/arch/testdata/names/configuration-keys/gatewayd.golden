@@ -1,0 +1,570 @@
+# Public names: configuration-keys. Public surface guard public-names (docs/public-surface/README.md).
+# Written by make update-public-surface; review the diff.
+control-plane.base-url string
+control-plane.ca-file string
+control-plane.cert-file string
+control-plane.enabled bool
+control-plane.gateway-id string
+control-plane.interval duration
+control-plane.key-file string
+control-plane.reconcile-interval duration
+data-dir string
+gateway.anycast-ip string
+gateway.anycast.device-id uint
+gateway.anycast.fail-threshold int
+gateway.anycast.health-checks[].address string
+gateway.anycast.health-checks[].name string
+gateway.anycast.health-checks[].timeout duration
+gateway.anycast.hold-down duration
+gateway.anycast.holder string
+gateway.anycast.interval duration
+gateway.anycast.next-hop string
+gateway.anycast.no-permit bool
+gateway.anycast.origin-asn uint
+gateway.anycast.pass-threshold int
+gateway.anycast.permit-authorities list of string
+gateway.anycast.permit-file string
+gateway.anycast.prefix string
+gateway.anycast.rpki.roas[].asn uint
+gateway.anycast.rpki.roas[].max-length int
+gateway.anycast.rpki.roas[].prefix string
+gateway.anycast.rpki.validators list of string
+gateway.anycast.verdict-clock-skew duration
+gateway.anycast.verdict-max-age duration
+gateway.anycast.verifier-grace duration
+gateway.bgp.announce.ipv4 list of string
+gateway.bgp.announce.ipv6 list of string
+gateway.bgp.asn uint
+gateway.bgp.capabilities.announce-ipv4-block bool
+gateway.bgp.capabilities.announce-ipv6-block bool
+gateway.bgp.capabilities.evpn bool
+gateway.bgp.capabilities.ipv4-unicast bool
+gateway.bgp.capabilities.ipv6-unicast bool
+gateway.bgp.capabilities.rpki-validation bool
+gateway.bgp.cluster-id string
+gateway.bgp.dampening bool
+gateway.bgp.dampening-half-life duration
+gateway.bgp.dampening-max-suppress duration
+gateway.bgp.families list of text
+gateway.bgp.graceful-restart bool
+gateway.bgp.graceful-restart-time uint
+gateway.bgp.keychains[].keys[].algorithm text
+gateway.bgp.keychains[].keys[].exclude-tcp-options bool
+gateway.bgp.keychains[].keys[].master-key-ref string
+gateway.bgp.keychains[].keys[].receive-id uint
+gateway.bgp.keychains[].keys[].send-id uint
+gateway.bgp.keychains[].name string
+gateway.bgp.listen-addresses list of text
+gateway.bgp.listen-port uint
+gateway.bgp.multipath bool
+gateway.bgp.peers[].address text
+gateway.bgp.peers[].admin-down bool
+gateway.bgp.peers[].asn uint
+gateway.bgp.peers[].auth-key-ref string
+gateway.bgp.peers[].auth-type text
+gateway.bgp.peers[].bfd.desired-min-tx-interval duration
+gateway.bgp.peers[].bfd.detection-multiplier uint
+gateway.bgp.peers[].bfd.enabled bool
+gateway.bgp.peers[].bfd.port uint
+gateway.bgp.peers[].bfd.required-min-rx-interval duration
+gateway.bgp.peers[].connect-retry uint
+gateway.bgp.peers[].description string
+gateway.bgp.peers[].ebgp-multihop uint
+gateway.bgp.peers[].evpn bool
+gateway.bgp.peers[].families list of text
+gateway.bgp.peers[].hold-time uint
+gateway.bgp.peers[].ipv4-unicast bool
+gateway.bgp.peers[].ipv6-unicast bool
+gateway.bgp.peers[].keepalive-interval uint
+gateway.bgp.peers[].keychain string
+gateway.bgp.peers[].max-evpn-prefixes uint
+gateway.bgp.peers[].max-prefixes uint
+gateway.bgp.peers[].name string
+gateway.bgp.peers[].passive bool
+gateway.bgp.peers[].policy.export-allow[].max-length uint
+gateway.bgp.peers[].policy.export-allow[].prefix text
+gateway.bgp.peers[].policy.export-default-accept bool
+gateway.bgp.peers[].policy.export-route-targets list of string
+gateway.bgp.peers[].policy.export.communities.action string
+gateway.bgp.peers[].policy.export.communities.values list of string
+gateway.bgp.peers[].policy.export.large-communities.action string
+gateway.bgp.peers[].policy.export.large-communities.values list of string
+gateway.bgp.peers[].policy.export.local-pref uint
+gateway.bgp.peers[].policy.export.med uint
+gateway.bgp.peers[].policy.export.prepend.asn uint
+gateway.bgp.peers[].policy.export.prepend.count uint
+gateway.bgp.peers[].policy.import-allow[].max-length uint
+gateway.bgp.peers[].policy.import-allow[].prefix text
+gateway.bgp.peers[].policy.import-default-accept bool
+gateway.bgp.peers[].policy.import-route-targets list of string
+gateway.bgp.peers[].policy.import.communities.action string
+gateway.bgp.peers[].policy.import.communities.values list of string
+gateway.bgp.peers[].policy.import.large-communities.action string
+gateway.bgp.peers[].policy.import.large-communities.values list of string
+gateway.bgp.peers[].policy.import.local-pref uint
+gateway.bgp.peers[].policy.import.med uint
+gateway.bgp.peers[].policy.import.prepend.asn uint
+gateway.bgp.peers[].policy.import.prepend.count uint
+gateway.bgp.peers[].remove-private-as bool
+gateway.bgp.peers[].route-reflector-client bool
+gateway.bgp.route-reflector bool
+gateway.bgp.router-id text
+gateway.bgp.tier text
+gateway.dhcp.enabled bool
+gateway.dhcp.interface string
+gateway.dhcp.lease-duration duration
+gateway.dhcp.pool-end string
+gateway.dhcp.pool-start string
+gateway.dhcp.zone string
+gateway.edge.enabled bool
+gateway.edge.listen string
+gateway.edge.max-devices int
+gateway.edge.max-services int
+gateway.edge.service-discovery bool
+gateway.enabled bool
+gateway.fhrp.enabled bool
+gateway.fhrp.groups[].accept-mode bool
+gateway.fhrp.groups[].addresses list of string
+gateway.fhrp.groups[].advert-interval-cs uint
+gateway.fhrp.groups[].interface string
+gateway.fhrp.groups[].preempt bool
+gateway.fhrp.groups[].priority uint
+gateway.fhrp.groups[].source string
+gateway.fhrp.groups[].vrid uint
+gateway.firewall.bridge string
+gateway.firewall.default-policy string
+gateway.firewall.enabled bool
+gateway.hostfw.base-ruleset-path string
+gateway.hostfw.enabled bool
+gateway.hostfw.extra[].comment string
+gateway.hostfw.extra[].interface string
+gateway.hostfw.extra[].port uint
+gateway.hostfw.extra[].protocol string
+gateway.hostfw.extra[].sources list of text
+gateway.hostfw.icmp.burst uint
+gateway.hostfw.icmp.rate uint
+gateway.hostfw.peers[].addresses list of text
+gateway.hostfw.peers[].interface string
+gateway.hostfw.peers[].protocol string
+gateway.hostfw.tunnels list of string
+gateway.hostfw.unfiltered list of string
+gateway.id string
+gateway.inspection.enabled bool
+gateway.ipv4-pool string
+gateway.ipv6-pool string
+gateway.load-balancer.algorithm string
+gateway.load-balancer.bridge string
+gateway.load-balancer.enabled bool
+gateway.load-balancer.hairpin-prefixes list of string
+gateway.load-balancer.health-check-fall int
+gateway.load-balancer.health-check-interval duration
+gateway.load-balancer.health-check-rise int
+gateway.load-balancer.health-check-timeout duration
+gateway.load-balancer.max-backends int
+gateway.load-balancer.vips[].address string
+gateway.load-balancer.vips[].algorithm string
+gateway.load-balancer.vips[].backends[].address string
+gateway.load-balancer.vips[].backends[].port uint
+gateway.load-balancer.vips[].backends[].weight uint
+gateway.load-balancer.vips[].port uint
+gateway.load-balancer.vips[].protocol string
+gateway.management_vpn.allow-to list of string
+gateway.management_vpn.data-planes list of string
+gateway.management_vpn.enabled bool
+gateway.management_vpn.lease-ttl duration
+gateway.management_vpn.listener.bind-host string
+gateway.management_vpn.listener.port int
+gateway.management_vpn.masque.routes list of text
+gateway.management_vpn.masque.template string
+gateway.management_vpn.nonce-ttl duration
+gateway.management_vpn.pool string
+gateway.management_vpn.posture-policy string
+gateway.management_vpn.renew-window duration
+gateway.management_vpn.require-person-factor.on-admit bool
+gateway.management_vpn.require-person-factor.on-renew bool
+gateway.management_vpn.wireguard.address text
+gateway.management_vpn.wireguard.key-ref string
+gateway.management_vpn.wireguard.listen-port int
+gateway.nat.bridge string
+gateway.nat.enabled bool
+gateway.nat.external-ip string
+gateway.nat.internal-cidr string
+gateway.nat.max-sessions int
+gateway.nat.port-range-end uint
+gateway.nat.port-range-start uint
+gateway.nat.static[].external string
+gateway.nat.static[].internal string
+gateway.nat.static[].uplink string
+gateway.nat.uplink-port string
+gateway.nat.uplinks[].addresses list of string
+gateway.nat.uplinks[].default bool
+gateway.nat.uplinks[].destinations list of string
+gateway.nat.uplinks[].name string
+gateway.nat.uplinks[].port string
+gateway.nat.uplinks[].port-range-end uint
+gateway.nat.uplinks[].port-range-start uint
+gateway.nat64.bridge string
+gateway.nat64.client-zones[].name string
+gateway.nat64.client-zones[].vlan uint
+gateway.nat64.enabled bool
+gateway.nat64.instance string
+gateway.nat64.pool4.addresses list of string
+gateway.nat64.pool4.port-range-end uint
+gateway.nat64.pool4.port-range-start uint
+gateway.nat64.pool4.uplink string
+gateway.nat64.prefix string
+gateway.nat64.session-timeouts.icmp duration
+gateway.nat64.session-timeouts.tcp-established duration
+gateway.nat64.session-timeouts.tcp-transitory duration
+gateway.nat64.session-timeouts.udp duration
+gateway.nat64.translator-port string
+gateway.node-id uint
+gateway.overlay.access-port string
+gateway.overlay.admission-sweep-interval duration
+gateway.overlay.anycast-gateway-mac string
+gateway.overlay.default-vni uint
+gateway.overlay.enabled bool
+gateway.overlay.ipsec.cert-lifetime duration
+gateway.overlay.ipsec.certificate-file string
+gateway.overlay.ipsec.cp-outage-tolerance duration
+gateway.overlay.ipsec.crl-files list of string
+gateway.overlay.ipsec.enabled bool
+gateway.overlay.ipsec.fabric-interface string
+gateway.overlay.ipsec.ike-burst uint
+gateway.overlay.ipsec.ike-rate uint
+gateway.overlay.ipsec.local-address string
+gateway.overlay.ipsec.replay-window uint
+gateway.overlay.ipsec.single-port.port int
+gateway.overlay.ipsec.single-port.server string
+gateway.overlay.ipsec.static-peers list of string
+gateway.overlay.ipsec.token.handle string
+gateway.overlay.ipsec.token.module string
+gateway.overlay.ipsec.token.pin-file string
+gateway.overlay.ipsec.token.slot uint
+gateway.overlay.ipsec.underlay-slaac bool
+gateway.overlay.ipsec.vici-socket string
+gateway.overlay.l3vni uint
+gateway.overlay.local-vtep text
+gateway.overlay.max-vnis int
+gateway.overlay.overlay-asn uint
+gateway.overlay.rr-peers[].address text
+gateway.overlay.rr-peers[].admin-down bool
+gateway.overlay.rr-peers[].asn uint
+gateway.overlay.rr-peers[].auth-key-ref string
+gateway.overlay.rr-peers[].auth-type text
+gateway.overlay.rr-peers[].bfd.desired-min-tx-interval duration
+gateway.overlay.rr-peers[].bfd.detection-multiplier uint
+gateway.overlay.rr-peers[].bfd.enabled bool
+gateway.overlay.rr-peers[].bfd.port uint
+gateway.overlay.rr-peers[].bfd.required-min-rx-interval duration
+gateway.overlay.rr-peers[].connect-retry uint
+gateway.overlay.rr-peers[].description string
+gateway.overlay.rr-peers[].ebgp-multihop uint
+gateway.overlay.rr-peers[].evpn bool
+gateway.overlay.rr-peers[].families list of text
+gateway.overlay.rr-peers[].hold-time uint
+gateway.overlay.rr-peers[].ipv4-unicast bool
+gateway.overlay.rr-peers[].ipv6-unicast bool
+gateway.overlay.rr-peers[].keepalive-interval uint
+gateway.overlay.rr-peers[].keychain string
+gateway.overlay.rr-peers[].max-evpn-prefixes uint
+gateway.overlay.rr-peers[].max-prefixes uint
+gateway.overlay.rr-peers[].name string
+gateway.overlay.rr-peers[].passive bool
+gateway.overlay.rr-peers[].policy.export-allow[].max-length uint
+gateway.overlay.rr-peers[].policy.export-allow[].prefix text
+gateway.overlay.rr-peers[].policy.export-default-accept bool
+gateway.overlay.rr-peers[].policy.export-route-targets list of string
+gateway.overlay.rr-peers[].policy.export.communities.action string
+gateway.overlay.rr-peers[].policy.export.communities.values list of string
+gateway.overlay.rr-peers[].policy.export.large-communities.action string
+gateway.overlay.rr-peers[].policy.export.large-communities.values list of string
+gateway.overlay.rr-peers[].policy.export.local-pref uint
+gateway.overlay.rr-peers[].policy.export.med uint
+gateway.overlay.rr-peers[].policy.export.prepend.asn uint
+gateway.overlay.rr-peers[].policy.export.prepend.count uint
+gateway.overlay.rr-peers[].policy.import-allow[].max-length uint
+gateway.overlay.rr-peers[].policy.import-allow[].prefix text
+gateway.overlay.rr-peers[].policy.import-default-accept bool
+gateway.overlay.rr-peers[].policy.import-route-targets list of string
+gateway.overlay.rr-peers[].policy.import.communities.action string
+gateway.overlay.rr-peers[].policy.import.communities.values list of string
+gateway.overlay.rr-peers[].policy.import.large-communities.action string
+gateway.overlay.rr-peers[].policy.import.large-communities.values list of string
+gateway.overlay.rr-peers[].policy.import.local-pref uint
+gateway.overlay.rr-peers[].policy.import.med uint
+gateway.overlay.rr-peers[].policy.import.prepend.asn uint
+gateway.overlay.rr-peers[].policy.import.prepend.count uint
+gateway.overlay.rr-peers[].remove-private-as bool
+gateway.overlay.rr-peers[].route-reflector-client bool
+gateway.overlay.underlay-interface string
+gateway.overlay.underlay-mtu int
+gateway.overlay.verdict-clock-skew duration
+gateway.overlay.verdict-max-age duration
+gateway.overlay.vnis[].subnet text
+gateway.overlay.vnis[].vlan uint
+gateway.overlay.vnis[].vni uint
+gateway.overlay.vxlan-port uint
+gateway.pxe.bootstrap-strategy string
+gateway.pxe.config-server-url string
+gateway.pxe.enabled bool
+gateway.pxe.firmware-dir string
+gateway.pxe.http-port int
+gateway.pxe.initrd-path string
+gateway.pxe.interface string
+gateway.pxe.kernel-path string
+gateway.pxe.tftp-port int
+gateway.routing-uplinks[].addresses list of string
+gateway.routing-uplinks[].gateway-v4 string
+gateway.routing-uplinks[].gateway-v6 string
+gateway.routing-uplinks[].interface string
+gateway.routing-uplinks[].name string
+gateway.routing-uplinks[].priority int
+gateway.routing-uplinks[].table int
+gateway.tier string
+gateway.transit.enabled bool
+gateway.tunnels[].ipsec.key-ref string
+gateway.tunnels[].ipsec.peer-key-ref string
+gateway.tunnels[].ipsec.rekey-interval duration
+gateway.tunnels[].ipsec.replay-window int
+gateway.tunnels[].ipsec.spi-in uint
+gateway.tunnels[].ipsec.spi-out uint
+gateway.tunnels[].key uint
+gateway.tunnels[].local string
+gateway.tunnels[].mtu int
+gateway.tunnels[].name string
+gateway.tunnels[].remote string
+gateway.tunnels[].transport string
+gateway.tunnels[].ttl int
+gateway.tunnels[].tunnel-ip string
+gateway.tunnels[].tunnel-ipv6 string
+gateway.tunnels[].type string
+gateway.tunnels[].uplink string
+gateway.tunnels[].wireguard.key-ref string
+gateway.tunnels[].wireguard.listen-port int
+gateway.tunnels[].wireguard.peer-public-key string
+gateway.tunnels[].wireguard.persistent-keepalive duration
+gateway.tunnels[].wireguard.remote-port int
+gateway.uplinks[].ip-addresses list of string
+gateway.uplinks[].mtu int
+gateway.uplinks[].name string
+gateway.uplinks[].pci-address string
+gateway.uplinks[].vlan uint
+metrics.enabled bool
+metrics.listen string
+platform-ca-file string
+process.cgroup-parent string
+process.cgroup-root string
+process.enabled bool
+process.group string
+process.platform-uids list of uint
+process.ready-timeout duration
+process.restart-budget int
+process.restart-window duration
+process.runtime-dir string
+process.stop-timeout duration
+process.user string
+process.watchdog-interval duration
+proxy.attestation.cache-ttl duration
+proxy.attestation.enabled bool
+proxy.attestation.negative-cache-ttl duration
+proxy.audit.enabled bool
+proxy.audit.quicbaas-addr string
+proxy.audit.quicbaas-transport string
+proxy.audit.service string
+proxy.defaults.attestation-max-age duration
+proxy.defaults.backend-zone string
+proxy.enabled bool
+proxy.listeners[].address string
+proxy.listeners[].id string
+proxy.listeners[].protocols list of string
+proxy.listeners[].tenant string
+proxy.opa.enabled bool
+proxy.opa.policy-dir string
+proxy.platformd.cert-file string
+proxy.platformd.grpc-addr string
+proxy.platformd.key-file string
+proxy.platformd.protocol string
+proxy.platformd.socket string
+proxy.platformd.token-file string
+proxy.pools[].backends[].url string
+proxy.pools[].backends[].weight int
+proxy.pools[].balancer string
+proxy.pools[].id string
+proxy.pools[].idle-conn-timeout duration
+proxy.pools[].max-idle-conns-per-host int
+proxy.pools[].tls.mtls-client-cert bool
+proxy.pools[].tls.trust-class string
+proxy.routes[].auth.allowed-zones list of string
+proxy.routes[].auth.attestation-max-age duration
+proxy.routes[].auth.backend-zone string
+proxy.routes[].auth.mode string
+proxy.routes[].auth.opa-policy string
+proxy.routes[].auth.require-attestation bool
+proxy.routes[].auth.require-idevid bool
+proxy.routes[].auth.required-scopes list of string
+proxy.routes[].auth.token-zone string
+proxy.routes[].hosts list of string
+proxy.routes[].id string
+proxy.routes[].passthrough-tcp bool
+proxy.routes[].path-prefix string
+proxy.routes[].pool string
+proxy.routes[].preserve-host bool
+proxy.routes[].strip-prefix bool
+proxy.sync.enabled bool
+proxy.sync.interval duration
+proxy.tls.cert-file string
+proxy.tls.client-ca-file string
+proxy.tls.key-file string
+proxy.token-auth.allow-bearer bool
+proxy.token-auth.audience string
+proxy.token-auth.authz-mode string
+proxy.token-auth.cache-ttl duration
+proxy.token-auth.enabled bool
+proxy.token-auth.introspection-bearer-token secret string
+proxy.token-auth.introspection-client-id string
+proxy.token-auth.introspection-client-secret secret string
+proxy.token-auth.introspection-url string
+proxy.token-auth.issuer string
+proxy.token-auth.jwks-url string
+proxy.token-auth.liveness-cache-ttl duration
+sdn.controller bool
+sdn.dhcp.enabled bool
+sdn.dhcp.interface string
+sdn.enabled bool
+sdn.environment.base text
+sdn.environment.id uint
+sdn.environment.overrides[].subnet text
+sdn.environment.overrides[].subnet6 text
+sdn.environment.overrides[].vlan uint
+sdn.environment.overrides[].zone string
+sdn.environment.ula text
+sdn.fabric.lags[].esi string
+sdn.fabric.lags[].id string
+sdn.fabric.lags[].lacp-mode string
+sdn.fabric.lags[].lacp-rate string
+sdn.fabric.lags[].mclag bool
+sdn.fabric.lags[].members[].lag-id string
+sdn.fabric.lags[].members[].port string
+sdn.fabric.lags[].members[].switch-id string
+sdn.fabric.lags[].port-channel-id uint
+sdn.fabric.peers[].keepalive-dest string
+sdn.fabric.peers[].peer-link-ports list of string
+sdn.fabric.peers[].switch-a string
+sdn.fabric.peers[].switch-b string
+sdn.fabric.ports[].class string
+sdn.fabric.ports[].description string
+sdn.fabric.ports[].lag-id string
+sdn.fabric.ports[].port string
+sdn.fabric.ports[].switch-id string
+sdn.fabric.switches[].credentials-ref string
+sdn.fabric.switches[].id string
+sdn.fabric.switches[].known-hosts-path string
+sdn.fabric.switches[].mgmt-ip string
+sdn.fabric.switches[].model string
+sdn.fabric.switches[].ssh-key-path string
+sdn.fabric.switches[].ssh-password secret string
+sdn.fabric.switches[].ssh-port int
+sdn.fabric.switches[].ssh-user string
+sdn.fabric.switches[].transport string
+sdn.fabric.switches[].vendor string
+sdn.gateway.datapath-socket string
+sdn.gateway.enabled bool
+sdn.identity.encode_zone_in_cert bool
+sdn.identity.platform_zone string
+sdn.ipam.asn uint
+sdn.ipam.backend string
+sdn.ipam.pools[].cidr text
+sdn.ipam.pools[].dhcp bool
+sdn.ipam.pools[].dns list of text
+sdn.ipam.pools[].gateway text
+sdn.ipam.pools[].lease-duration duration
+sdn.ipam.pools[].name string
+sdn.ipam.pools[].range-end text
+sdn.ipam.pools[].range-start text
+sdn.ipam.pools[].zone string
+sdn.management_vpn.allow_to list of string
+sdn.management_vpn.enabled bool
+sdn.management_vpn.type string
+sdn.overlay.enabled bool
+sdn.overlay.ipsec.cert-lifetime duration
+sdn.overlay.ipsec.certificate-file string
+sdn.overlay.ipsec.cp-outage-tolerance duration
+sdn.overlay.ipsec.crl-files list of string
+sdn.overlay.ipsec.enabled bool
+sdn.overlay.ipsec.fabric-interface string
+sdn.overlay.ipsec.ike-burst uint
+sdn.overlay.ipsec.ike-rate uint
+sdn.overlay.ipsec.local-address string
+sdn.overlay.ipsec.replay-window uint
+sdn.overlay.ipsec.single-port.port int
+sdn.overlay.ipsec.single-port.server string
+sdn.overlay.ipsec.static-peers list of string
+sdn.overlay.ipsec.token.handle string
+sdn.overlay.ipsec.token.module string
+sdn.overlay.ipsec.token.pin-file string
+sdn.overlay.ipsec.token.slot uint
+sdn.overlay.ipsec.underlay-slaac bool
+sdn.overlay.ipsec.vici-socket string
+sdn.overlay.underlay-interface string
+sdn.overlay.vtep-address string
+sdn.overlay.vxlan-port uint
+sdn.ovs.bridge string
+sdn.ovs.datapath string
+sdn.ovs.dpdk.extra map of string
+sdn.ovs.dpdk.init bool
+sdn.ovs.dpdk.lcore-mask string
+sdn.ovs.dpdk.n-rxq int
+sdn.ovs.dpdk.pmd-cpu-mask string
+sdn.ovs.dpdk.socket-mem string
+sdn.ovs.hw-offload bool
+sdn.ovs.protocols list of string
+sdn.ovs.socket string
+sdn.ovs.tc-policy string
+sdn.zones[].allow_to[].services list of string
+sdn.zones[].allow_to[].zone string
+sdn.zones[].internet_ingress bool
+sdn.zones[].isolate bool
+sdn.zones[].isolate_from list of string
+sdn.zones[].lifecycle_role string
+sdn.zones[].name string
+sdn.zones[].offset uint
+sdn.zones[].omit bool
+sdn.zones[].oob bool
+sdn.zones[].port_classes list of string
+sdn.zones[].privileged_access.approved_by string
+sdn.zones[].privileged_access.reason string
+sdn.zones[].services list of string
+secret-store.quicbaas-addr string
+secret-store.quicbaas-transport string
+secret-store.timeout duration
+trust.bmc.bundle-path string
+trust.bmc.ca-file string
+trust.bmc.dane.dns-over-tls bool
+trust.bmc.dane.dns-server string
+trust.bmc.dane.dns-tls-server-name string
+trust.bmc.hostname string
+trust.bmc.install-to-system-trust bool
+trust.bmc.noise.server-addr string
+trust.bmc.noise.server-p256-static-key string
+trust.bmc.noise.server-static-key string
+trust.bmc.per-method-timeout duration
+trust.bmc.server-url string
+trust.bmc.spki.pin string
+trust.bmc.spki.pin-file string
+trust.bmc.strategies list of string
+trust.bootstrap.bundle-path string
+trust.bootstrap.ca-file string
+trust.bootstrap.dane.dns-over-tls bool
+trust.bootstrap.dane.dns-server string
+trust.bootstrap.dane.dns-tls-server-name string
+trust.bootstrap.hostname string
+trust.bootstrap.install-to-system-trust bool
+trust.bootstrap.noise.server-addr string
+trust.bootstrap.noise.server-p256-static-key string
+trust.bootstrap.noise.server-static-key string
+trust.bootstrap.per-method-timeout duration
+trust.bootstrap.server-url string
+trust.bootstrap.spki.pin string
+trust.bootstrap.spki.pin-file string
+trust.bootstrap.strategies list of string

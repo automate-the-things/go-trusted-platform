@@ -431,7 +431,9 @@ func (e *SecureBootEnroller) GetEnrollmentStatus() (*uefi.EnrollmentStatus, erro
 	return status, nil
 }
 
-// fileExists checks if a file exists
+// fileExists reports whether path may exist: only a path that is certainly
+// absent counts as missing. util.FileExists differs: there a path that cannot
+// be examined is absent.
 func fileExists(path string) bool {
 	_, err := os.Stat(path)
 	return !os.IsNotExist(err)

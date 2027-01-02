@@ -49,6 +49,7 @@ type BMCCommands interface {
 	// Sensors and system info
 	GetSensors(ctx context.Context, profileID uint64) ([]bmcsvc.SensorReading, error)
 	GetSystemInfo(ctx context.Context, profileID uint64) (*bmcsvc.SystemInfo, error)
+	DiscoverMACs(ctx context.Context, profileID uint64) ([]string, error)
 
 	// Certificate management
 	GetWebCertificate(ctx context.Context, profileID uint64) (*bmcsvc.CertificateInfo, error)
@@ -61,6 +62,12 @@ type BMCCommands interface {
 
 	// Factory certificate restore ceremony
 	RestoreBMC(ctx context.Context, profileID uint64) (*RestoreResult, error)
+}
+
+// ProvisionStatusReader is implemented by the adapters that read the state of
+// a provisioning run.
+type ProvisionStatusReader interface {
+	ProvisionStatus(ctx context.Context, profileID uint64) (*bmcsvc.ProvisioningStatus, error)
 }
 
 // =============================================================================

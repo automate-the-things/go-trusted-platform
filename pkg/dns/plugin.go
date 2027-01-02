@@ -141,7 +141,7 @@ func (cp TrustedPlatformPlugin) ServeDNS(ctx context.Context, w dns.ResponseWrit
 		return plugin.NextOrFailure(cp.Name(), cp.Next, ctx, w, r)
 	}
 
-	if port == strconv.Itoa(Configuration.PublicServer.Port) && zone.Internal {
+	if zone.Internal && Configuration.PublicServer != nil && port == strconv.Itoa(Configuration.PublicServer.Port) {
 
 		// Reject queries for internal zones against the public server
 
@@ -664,7 +664,8 @@ func processZone(zone entities.Zone, zoneDAO dao.ZoneDAO, serverType string) err
 	if restored {
 		// The zone data changed: a newer serial tells secondaries to
 		// transfer it again.
-		existingZone.RecordSet.SOARecord.Serial++
+		soa := &existingZone.RecordSet.SOARecord
+		soa.Serial = nextSerial(soa.Serial)
 	}
 	if restored || needsDNSSECSigning(existingZone) {
 		log.Infof("Zone %s (%s server) needs DNSSEC signing, signing...", zone.Name, serverType)
@@ -842,7 +843,8 @@ func SignUnsignedZones() error {
 }
 
 // Saves a new zone file to the datastore. If DNSSEC is enabled, the zone
-// is signed before saving. This function uses the global zoneDAO that's
+// is signed before saving. A zone that is stored already keeps the higher SOA
+// serial, raised by one when its records change. This function uses the global zoneDAO that's
 // initialized during plugin setup.
 func Save(ctx context.Context, zone *entities.Zone) error {
 	if zoneDAO == nil {
@@ -854,6 +856,10 @@ func Save(ctx context.Context, zone *entities.Zone) error {
 	}
 	if zone.ID == 0 {
 		zone.ID = util.NewID([]byte(zone.Name))
+	}
+
+	if err := carryStoredSerial(ctx, zoneDAO, zone); err != nil {
+		return err
 	}
 
 	// Sign the zone with DNSSEC if enabled

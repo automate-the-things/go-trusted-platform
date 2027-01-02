@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -478,10 +479,10 @@ func TestHelperFunctions(t *testing.T) {
 
 	t.Run("fileExists", func(t *testing.T) {
 		file := filepath.Join(tmpDir, "test.txt")
-		assert.False(t, fileExists(file))
+		assert.False(t, util.FileExists(file))
 
 		require.NoError(t, os.WriteFile(file, []byte("content"), 0644))
-		assert.True(t, fileExists(file))
+		assert.True(t, util.FileExists(file))
 	})
 
 	t.Run("copyFile", func(t *testing.T) {

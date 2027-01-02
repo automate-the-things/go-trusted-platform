@@ -364,8 +364,12 @@ every bank the TPM supports.
 
 There is no per-policy PCR list in the configuration (`attestation.policies`
 does not exist). The `attestation:` section (`config.Attestation`,
-`pkg/config/attestation.go`) carries the quote PCR selection and one policy
-engine block:
+`pkg/config/attestation.go`) carries a quote PCR selection, one policy engine
+block, the `workload` and `manifest` groups and the `reporting` group. Only
+`reporting` changes what the daemon does; it runs the control plane's collector
+and selects who may request a quote. Every key is listed in the
+[attestation configuration](../attestation/engineering.md#5-configuration). The
+quote and policy keys look like this:
 
 ```yaml
 attestation:
@@ -403,6 +407,7 @@ decision.
 - [PCRs](engineering.md#pcr-assignments) - Platform Configuration Register reference
 - [Security](security.md) - Security considerations and CVEs
 - [API Reference](api.md) - index of transports and RPCs
+- [Attestation](../attestation/architecture.md) - the control plane's collector, baselines and device verdicts
 - [CA ACME](../ca/acme.md) - ACME server and enroll-01
 
 ## References
@@ -410,7 +415,7 @@ decision.
 ### TCG Specifications
 
 - [TCG Remote Attestation](https://trustedcomputinggroup.org/resource/tcg-attestation/)
-- [TPM 2.0 Keys for Device Identity](https://trustedcomputinggroup.org/wp-content/uploads/TPM-2p0-Keys-for-Device-Identity-and-Attestation_v1_r12_pub10082021.pdf)
+- [TPM 2.0 Keys for Device Identity and Attestation, version 1.1](https://www.trustedcomputinggroup.org/resources/documents/tpm-2-0-keys-for-device-identity-and-attestation)
 - [TCG TPM 2.0 Provisioning Guidance](https://trustedcomputinggroup.org/wp-content/uploads/TCG-TPM-v2.0-Provisioning-Guidance-Published-v1r1.pdf)
 
 ### Implementation Guides

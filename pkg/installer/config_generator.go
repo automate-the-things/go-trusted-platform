@@ -80,6 +80,9 @@ type OSYAMLConfig struct {
 type SecurityYAMLConfig struct {
 	TPM        TPMYAMLConfig        `yaml:"tpm"`
 	SecureBoot SecureBootYAMLConfig `yaml:"secure_boot"`
+
+	// SeedTrustKey is Config.SeedTrustKey.
+	SeedTrustKey string `yaml:"seed_trust_key,omitempty"`
 }
 
 // TPMYAMLConfig represents TPM configuration in YAML format
@@ -99,7 +102,9 @@ func GenerateInstallConfig(buildConfig *Config) ([]byte, error) {
 		return nil, &MessageError{Msg: "config cannot be nil"}
 	}
 
-	if err := buildConfig.Validate(); err != nil {
+	// The file is a template: a FIPS profile is written without a seed trust
+	// key, and LoadInstallConfig refuses it until one is named.
+	if err := buildConfig.validate(); err != nil {
 		return nil, &WrappedError{Msg: "invalid config", Err: err}
 	}
 
@@ -214,6 +219,7 @@ func GenerateInstallConfig(buildConfig *Config) ([]byte, error) {
 			Enabled:  buildConfig.EnableTPMSealing,
 			SealPCRs: buildConfig.PCRs,
 		},
+		SeedTrustKey: buildConfig.SeedTrustKey,
 	}
 	// Carry the full Secure Boot shape into the autoinstall YAML when
 	// configured; a nil pointer leaves SecureBoot zero-valued (Enabled=false).

@@ -65,7 +65,7 @@ caller's nonce bind it to the HTTPS connection and are refused over stdio
 | Device reports (fleet) | `GET /api/v1/attestation/reports` | `ListDeviceReports` | `MISSING — docs/13 G7` | `attestation_device_reports` | yes |
 | Refresh a device report (enqueue) | `POST /api/v1/attestation/reports/{device_id}/refresh` | `RefreshDeviceReport` | `MISSING — docs/13 G7` | `attestation_device_refresh` | yes |
 | Device verdict feed (`attestation:read`, tenant-filtered — §5.5, [engineering §9](engineering.md#device-verdict-events)) | `GET /api/v1/attestation/verdicts?cursor=&wait_ms=` (long-poll) | `StreamDeviceVerdicts` (server stream), `PollDeviceVerdicts` | `OpAttestPollVerdicts` (`0x75`, long-poll) | `attestation_device_verdicts_poll` (long-poll) | yes (long-poll) |
-| Issue a device challenge ([`docs/device/api.md`](../device/api.md)) | `POST /api/v1/devices/{id}/attest/challenge` | `DeviceService.IssueAttestationChallenge` | `MISSING — docs/13 G7` (`0x74` has no handler) | `device_attest_challenge` | yes |
+| Issue a device challenge ([`docs/device/api.md`](../device/api.md)) | `POST /api/v1/platform/devices/{id}/attest/challenge` | `DeviceService.IssueAttestationChallenge` | `MISSING — docs/13 G7` (`0x74` has no handler) | `device_attest_challenge` | yes |
 | Get AK | `MISSING` — served by the TPM surface, [`docs/tpm/`](../tpm/) | — | `MISSING` (`0x73` has no handler) | — | — |
 
 **Reading the gaps.** Manifests, quotes and the verdict feed are on every
@@ -442,7 +442,8 @@ others carry no server stream, so they long-poll one RPC,
 
 An empty cursor answers at once with the current position and no verdicts —
 that is how a follow starts "from now on". Each later poll passes the cursor the
-previous reply returned and waits up to `wait_ms` (clamped to 20 s) for a
+previous reply returned and waits up to `wait_ms` (a whole number, clamped to
+20 s) for a
 verdict it may see before answering an empty page. Always pass the returned
 cursor on: it moves past verdicts of tenants the caller may not see, even on
 an empty page. The reply is the

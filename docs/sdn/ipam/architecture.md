@@ -52,6 +52,8 @@ type Allocator interface {
     GetPoolByCIDR(ctx context.Context, cidr netip.Prefix) (*Pool, error)
     ListPools(ctx context.Context) ([]*Pool, error)
     UpdatePool(ctx context.Context, pool *Pool) error
+    // Read, change and store in one atomic step; partial updates use it.
+    ModifyPool(ctx context.Context, poolID string, change func(*Pool) error) (*Pool, error)
     DeletePool(ctx context.Context, poolID string) error
     GetPoolStats(ctx context.Context, poolID string) (*PoolStats, error)
 
@@ -515,8 +517,10 @@ func (d *QuicBaaSBackend) Allocate(ctx context.Context, req *AllocationRequest) 
     pool, err := d.GetPool(ctx, req.PoolID)
     allocations, err := d.GetAllocationsByPool(ctx, req.PoolID)
     ip := pool.NextDynamic(...) // lowest address not in allocations
+    // held: the allocations that are active or reserved. The counters of the
+    // pool record are set from it, not from their stored values.
 
-    if err := d.UpdatePool(ctx, pool); err != nil {
+    if err := d.storeHeldCount(ctx, pool, held+1); err != nil {
         return nil, &ErrPoolOperationFailed{PoolID: pool.ID, Operation: "allocate", Cause: err}
     }
     if err := d.client.Put(ctx, entityTypeAllocation, ipID, data); err != nil {
@@ -531,6 +535,8 @@ func (d *QuicBaaSBackend) Allocate(ctx context.Context, req *AllocationRequest) 
 - Two instances on one store that read the same pool state can pick the same
   address. Both writes succeed and the last one wins; neither caller sees an
   error.
+- `ModifyPool` holds the same lock from its read of the pool to its write, so it
+  is atomic within one backend instance.
 - A pool write that fails is returned as `ErrPoolOperationFailed` and no
   allocation is stored (on `Release`, the allocation stays active).
   `ExpireInactive` stores the allocations first: it returns them and logs the

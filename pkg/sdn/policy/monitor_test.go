@@ -16,6 +16,7 @@ package policy
 import (
 	"context"
 	"crypto/x509"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -399,4 +400,63 @@ func TestCertificateMonitor_CallbacksDispatchConcurrently(t *testing.T) {
 	}
 
 	close(release)
+}
+
+// TestCertificateMonitor_HandleExpiryErrors tests error paths in handleExpiry
+func TestCertificateMonitor_HandleExpiryErrors(t *testing.T) {
+	t.Run("Expiry with flow controller error", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			controller := newMockFlowController()
+			config := Config{
+				Decider:          testPortDecider(),
+				BridgeName:       "br0",
+				FlowController:   controller,
+				EnableMonitoring: true,
+				MonitorConfig: MonitorConfig{
+					CheckInterval:   50 * time.Millisecond,
+					ExpiryThreshold: 1 * time.Hour,
+				},
+			}
+
+			engine, err := NewEngine(config)
+			require.NoError(t, err)
+
+			monitor := engine.GetMonitor()
+
+			// Set up port with expired certificate
+			cert := createTestCertificate(t, x509.Certificate{})
+			policy := &PortPolicy{
+				TenantID:    "tenant-1",
+				VLAN:        100,
+				Certificate: cert,
+				ExpiresAt:   time.Now().Add(-1 * time.Hour), // Already expired
+			}
+
+			// Follow proper state machine flow
+			require.NoError(t, engine.stateMachine.SetState("port1", PortStateProvisioning))
+			require.NoError(t, engine.stateMachine.SetState("port1", PortStateAuthenticating))
+			require.NoError(t, engine.stateMachine.SetState("port1", PortStateAuthorized))
+			require.NoError(t, engine.stateMachine.SetPolicy("port1", policy))
+
+			// Set flow controller to fail before the monitor goroutine
+			// starts to avoid an unsynchronized write
+			controller.deleteError = errors.New("flow deletion failed")
+
+			// Observe sweeps before starting: onCheck is read by the monitor
+			// goroutine, so it must be set before that goroutine exists.
+			checks := observeChecks(monitor)
+
+			// Start monitoring
+			ctx := context.Background()
+			require.NoError(t, monitor.Start(ctx))
+
+			// Wait for a sweep that provably ran, rather than 150ms of hope.
+			awaitChecks(t, checks, 1)
+
+			// Stop monitor
+			require.NoError(t, monitor.Stop())
+
+			// Even with error, monitoring should have attempted to handle expiry
+		})
+	})
 }

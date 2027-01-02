@@ -231,6 +231,70 @@ function hasContext(context: unknown): boolean {
   return context !== undefined && context !== '';
 }
 
+/**
+ * Makes the first call, and the second when the first answers 404. The two
+ * listeners serve encrypt and decrypt on different routes: the daemon
+ * (pkg/api/rest) reads the key from key_id at /encrypt and /decrypt, the
+ * webservice (pkg/webservice/v1/rest/kms) routes only /encrypt/{name} and
+ * /decrypt/{name}. A 404 means nothing ran, so the second call is never a
+ * replay. When both answer 404, or there is no second call, the first answer
+ * stands. A client built with throwOnError throws its 404 instead.
+ */
+async function firstServed<W>(
+  first: () => Promise<ApiResponse<W>>,
+  second: (() => Promise<ApiResponse<W>>) | undefined,
+): Promise<ApiResponse<W>> {
+  let firstAnswer: () => ApiResponse<W>;
+  try {
+    const reply = await first();
+    if (reply.success || reply.error?.status !== 404) {
+      return reply;
+    }
+    firstAnswer = () => reply;
+  } catch (err) {
+    if (!isNotFound(err)) {
+      throw err;
+    }
+    firstAnswer = () => {
+      throw err;
+    };
+  }
+  if (second === undefined) {
+    return firstAnswer();
+  }
+  try {
+    const reply = await second();
+    return !reply.success && reply.error?.status === 404 ? firstAnswer() : reply;
+  } catch (err) {
+    return isNotFound(err) ? firstAnswer() : Promise.reject(err);
+  }
+}
+
+function isNotFound(err: unknown): boolean {
+  return isRecord(err) && err.status === 404;
+}
+
+/**
+ * The encrypt answer: the daemon listener names the version key_version and
+ * stamps the answer, the webservice names it version and sends no nonce.
+ */
+interface WireEncryptResponse {
+  key_id?: string;
+  key_version?: number;
+  version?: number;
+  ciphertext?: string;
+  nonce?: string;
+  timestamp?: number;
+}
+
+/** The decrypt answer; the webservice sends the plaintext alone. */
+interface WireDecryptResponse {
+  key_id?: string;
+  key_version?: number;
+  plaintext?: string;
+  timestamp?: number;
+}
+
 /** The rewrap answer; the webservice and daemon listeners share its shape. */
 interface WireRewrapResponse {
   source_key_id?: string;
@@ -486,7 +550,40 @@ export class KMSService extends BaseService {
    * @returns Ciphertext
    */
   async encrypt(request: EncryptRequest): Promise<ApiResponse<EncryptResponse>> {
-    return this.client.post<EncryptResponse>(this.buildUrl('/encrypt'), request);
+    const { keyId } = request;
+    const body = {
+      plaintext: request.plaintext,
+      ...(request.context ? { context: request.context } : {}),
+      ...(request.nonce ? { nonce: request.nonce } : {}),
+    };
+    const resp = await firstServed(
+      () => this.client.post<WireEncryptResponse>(this.buildUrl('/encrypt'), { key_id: keyId, ...body }),
+      // The webservice route reads no nonce, so a request naming one is not sent there.
+      keyId && !request.nonce
+        ? () => this.client.post<WireEncryptResponse>(this.buildUrl(`/encrypt/${this.encodePathSegment(keyId)}`), body)
+        : undefined,
+    );
+    if (resp.success) {
+      const w: Record<string, unknown> = isRecord(resp.data) ? resp.data : {};
+      if (typeof w.ciphertext !== 'string' || !isWrappedKey(w.ciphertext)) {
+        return this.refuse('MALFORMED_CIPHERTEXT', 'the server answered no base64 ciphertext');
+      }
+      if (!isKeyVersion(w.key_version ?? w.version)) {
+        return this.refuse('MALFORMED_KEY_VERSION', 'the server answered no usable key version');
+      }
+      // Without a nonce it names, the caller cannot open the ciphertext.
+      if (w.nonce !== undefined && (typeof w.nonce !== 'string' || !isWrappedKey(w.nonce))) {
+        return this.refuse('MALFORMED_NONCE', 'the server answered a nonce that is not base64');
+      }
+    }
+    return mapAnswer(resp, (w) => ({
+      status: okStatus(),
+      keyId: w.key_id ?? request.keyId,
+      keyVersion: w.key_version ?? w.version ?? 0,
+      ciphertext: w.ciphertext ?? '',
+      ...(w.nonce ? { nonce: w.nonce } : {}),
+      timestamp: receivedAt(w.timestamp),
+    }));
   }
 
   /**
@@ -496,7 +593,44 @@ export class KMSService extends BaseService {
    * @returns Plaintext
    */
   async decrypt(request: DecryptRequest): Promise<ApiResponse<DecryptResponse>> {
-    return this.client.post<DecryptResponse>(this.buildUrl('/decrypt'), request);
+    // A version a double cannot hold exactly would name another version.
+    if (request.keyVersion !== undefined && !isKeyVersion(request.keyVersion)) {
+      return this.refuse('INVALID_KEY_VERSION', 'keyVersion must be a whole number from 0 to 2^53 - 1');
+    }
+    const { keyId } = request;
+    const body = {
+      ciphertext: request.ciphertext,
+      ...(request.context ? { context: request.context } : {}),
+      ...(request.nonce ? { nonce: request.nonce } : {}),
+      // 0 names the current version, as an unset one does.
+      ...(request.keyVersion ? { key_version: request.keyVersion } : {}),
+    };
+    const resp = await firstServed(
+      () => this.client.post<WireDecryptResponse>(this.buildUrl('/decrypt'), { key_id: keyId, ...body }),
+      // The webservice route reads no nonce and takes no key version, so a
+      // request naming one is not sent there.
+      keyId && !request.nonce && !request.keyVersion
+        ? () => this.client.post<WireDecryptResponse>(this.buildUrl(`/decrypt/${this.encodePathSegment(keyId)}`), body)
+        : undefined,
+    );
+    if (resp.success) {
+      const w: Record<string, unknown> = isRecord(resp.data) ? resp.data : {};
+      // An empty plaintext is a valid one; an answer without any is not.
+      if (typeof w.plaintext !== 'string' || base64ByteLength(w.plaintext) === undefined) {
+        return this.refuse('MALFORMED_PLAINTEXT', 'the server answered no base64 plaintext');
+      }
+      if (w.key_version !== undefined && !isKeyVersion(w.key_version)) {
+        return this.refuse('MALFORMED_KEY_VERSION', 'the server answered no usable key version');
+      }
+    }
+    return mapAnswer(resp, (w) => ({
+      status: okStatus(),
+      keyId: w.key_id ?? request.keyId,
+      // The webservice does not name the version it used: 0.
+      keyVersion: w.key_version ?? 0,
+      plaintext: w.plaintext ?? '',
+      timestamp: receivedAt(w.timestamp),
+    }));
   }
 
   /**

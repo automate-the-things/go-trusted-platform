@@ -647,13 +647,11 @@ func (h *VTPMHandlers) handleValidateBundle(w http.ResponseWriter, r *http.Reque
 
 	err := h.service.ValidateBundle(ctx, bundleID)
 
-	// Check if the error is a "not found" type - return proper HTTP error status
-	if err != nil {
-		var bundleNotFound vtpm.ErrBundleNotFound
-		if errors.As(err, &bundleNotFound) {
-			h.writeVTPMError(w, "validate", err)
-			return
-		}
+	// A validation that could not run is an error, not an answer.
+	if fault := vtpm.ValidationFault(bundleID, err); fault != nil {
+		h.logger.Error("Bundle validation could not run", "error", err, "id", bundleID)
+		h.writeVTPMError(w, "validate", fault)
+		return
 	}
 
 	// For validation errors (bundle exists but has issues), return 200 with valid=false
@@ -1034,6 +1032,18 @@ func (h *VTPMHandlers) handleUnseal(w http.ResponseWriter, r *http.Request) {
 // Export/Import Handlers
 // =============================================================================
 
+// startedWriter records whether a write reached the response, which commits
+// its status and headers.
+type startedWriter struct {
+	http.ResponseWriter
+	started bool
+}
+
+func (w *startedWriter) Write(p []byte) (int, error) {
+	w.started = true
+	return w.ResponseWriter.Write(p)
+}
+
 // handleExportBundle handles GET /api/v1/vtpm/bundles/{id}/export
 func (h *VTPMHandlers) handleExportBundle(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -1053,8 +1063,15 @@ func (h *VTPMHandlers) handleExportBundle(w http.ResponseWriter, r *http.Request
 	w.Header().Set("Content-Type", "application/gzip")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%s.tar.gz", bundleID))
 
-	if err := h.service.ExportBundle(ctx, bundleID, w); err != nil {
+	body := &startedWriter{ResponseWriter: w}
+	if err := h.service.ExportBundle(ctx, bundleID, body); err != nil {
 		h.logger.Error("Failed to export bundle", "error", err, "id", bundleID)
+		if body.started {
+			// The 200 is sent: only a broken connection tells the client
+			// that the archive is incomplete.
+			panic(http.ErrAbortHandler)
+		}
+		w.Header().Del("Content-Disposition")
 		h.writeVTPMError(w, "export", err)
 		return
 	}
@@ -1430,6 +1447,7 @@ func (h *VTPMHandlers) writeError(w http.ResponseWriter, status int, err error) 
 func (h *VTPMHandlers) writeVTPMError(w http.ResponseWriter, operation string, err error) {
 	var status int
 
+	var bundleUnreadable vtpm.ErrBundleUnreadable
 	var bundleNotFound vtpm.ErrBundleNotFound
 	var bundleExists vtpm.ErrBundleAlreadyExists
 	var templateNotFound vtpm.ErrTemplateNotFound
@@ -1446,6 +1464,9 @@ func (h *VTPMHandlers) writeVTPMError(w http.ResponseWriter, operation string, e
 	var unsupportedVersion vtpm.ErrUnsupportedManifestVersion
 
 	switch {
+	// Before the invalid manifest, which can be the cause of this error.
+	case errors.As(err, &bundleUnreadable):
+		status = http.StatusInternalServerError
 	case errors.As(err, &bundleNotFound):
 		status = http.StatusNotFound
 	case errors.As(err, &bundleExists):

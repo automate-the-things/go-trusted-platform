@@ -86,7 +86,7 @@ empty; any other profile gets `ErrRemoteSignNotConfigured`. The installer's end
 is `pkg/installer/remote_sign_client.go`.
 
 **The boot-time config fetch is a different route.**
-`GET /api/v1/devices/config?mac=…|serial=…` (`pkg/webservice/v1/rest/device`)
+`GET /api/v1/platform/devices/config?mac=…|serial=…` (`pkg/webservice/v1/rest/device`)
 returns the matching profile's config as YAML. Only a webservice with `surface: provisioning` mounts it, and
 startup refuses that listener unless its `bind-host` is inside the provisioning
 zone ([`docs/web/engineering.md`](../web/engineering.md),
@@ -161,7 +161,7 @@ the profile, or let config delivery match the device by MAC address.
 
 | Item | Status | Requirement |
 |---|---|---|
-| EK-bound challenge on `GET /api/v1/devices/config` | PLANNED | The provisioning listener releases a profile's config only to the machine whose EK the profile names. The caller answers a challenge that only the TPM holding that EK can answer. |
+| EK-bound challenge on `GET /api/v1/platform/devices/config` | PLANNED | The provisioning listener releases a profile's config only to the machine whose EK the profile names. The caller answers a challenge that only the TPM holding that EK can answer. |
 
 ## 4. The installer
 
@@ -209,7 +209,8 @@ Three facts matter to provisioning:
    platform.**
 5. **A PXE device follows a fixed state table** (`ValidTransitions`,
    `pkg/compute/pxe/state.go`). Every state can move to `failed` or
-   `quarantined`, except that `unknown` cannot move to `quarantined`. Both put
+   `quarantined`, except that `unknown` cannot move to `quarantined`, and
+   `authorized` and `quarantined` cannot move to `failed`. Both put
    the port under quarantine flows. The way back to
    `discovered` is `Retry`, which counts against `max-retries`.
 6. **`UpdateState` cannot set `authorized`, `enrolled` or `discovered`.** Those

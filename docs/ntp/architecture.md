@@ -143,7 +143,7 @@ App.StartNTP
     │     ├─ Render(cfg, paths) ⇒ chrony.conf text
     │     ├─ writeConfigFile    ⇒ changed? (byte comparison against the existing file)
     │     ├─ rc-update add chronyd default
-    │     └─ config and NTS material unchanged && running ⇒ no-op;
+    │     └─ config and NTS material unchanged && no restart due && running ⇒ no-op;
     │        otherwise rc-service chronyd restart
     │        (Apply failure is logged, StartNTP returns, the gate does not run)
     │

@@ -70,7 +70,7 @@ CLI — nothing more.
 |---|---|---|
 | TPM lifecycle at boot — open, provision, policy restore, recovery | `pkg/app/app.go` (`OpenTPM`, `InitTPM`) | this repo |
 | **TPM target resolution** (hardware / swtpm / simulator) | `pkg/vtpm/target.go` (`ResolveTPMTarget`) | this repo |
-| Hardware TPM auto-detection | `pkg/initrd` (`NewTPMDetector`, `DetectTPMType`) | this repo |
+| Hardware TPM auto-detection | `pkg/tpmdetect` (`TPMDetector`), used by `pkg/initrd` and `pkg/firstboot` (`NewTPMDetector`) | this repo |
 | gRPC `TPMService` implementation | `pkg/api/daemon/tpm_grpc_service.go` | this repo |
 | QUIC TPM2 category handler (`0x99`) | `pkg/api/quic/tpm_handlers.go` | this repo |
 | REST routes under `/api/v1/tpm` | `pkg/webservice/v1/rest/tpm/` | this repo |
@@ -260,7 +260,7 @@ the TPM alone (`pkg/app/tpm_diskless.go`):
    4. The control plane refuses unless the presented leaf is the recorded
       IDevID, it chains to the platform CA with the client-auth usage, the
       quote's nonce is the connection's, and the device quote verifier — the
-      one `POST /api/v1/devices/{id}/attest` runs — returns a verified verdict for
+      one `POST /api/v1/platform/devices/{id}/attest` runs — returns a verified verdict for
       that device. Revoked and suspended devices are refused; a quarantined one
       may boot (quarantine is enforced on its port). It then returns that
       device's IDevID chain, IAK certificate, the platform CA bundle and its
@@ -570,7 +570,9 @@ Wire contract:
   `payload = [0x1D] + codec(CreateLDevIDRequest)`.
 - **MCP** arguments mirror the pb field names (`template`, `algorithm`,
   `handle`, `profile`, `validity_days`, `overwrite`); the tool returns the pb
-  response as JSON.
+  response as JSON. A `handle` or `validity_days` that is negative, has a
+  fraction or is above 32 bits is refused with `InvalidArgument`, and the error
+  names the argument.
 
 The `gRPC → transport` routing tables live in the SDK adapters
 (`sdk/go/transport/{rest,quic,mcp}`), so `idevid.Client.CreateLDevID` works
@@ -714,7 +716,7 @@ https://blog.salrashid.dev/articles/2022/golang-jwt-signer/
 
 ### Endorsement Keys
 
-* [TCG EK Credential Profile](https://trustedcomputinggroup.org/wp-content/uploads/TCG_IWG_Credential_Profile_EK_V2.1_R13.pdf)
+* [TCG EK Credential Profile for TPM Family 2.0, version 2.7](https://www.trustedcomputinggroup.org/resources/documents/http-trustedcomputinggroup-org-wp-content-uploads-tcg-ek-credential-profile)
 
 ---
 

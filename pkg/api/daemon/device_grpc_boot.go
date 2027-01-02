@@ -15,8 +15,10 @@ package daemon
 
 import (
 	"context"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 
 	"google.golang.org/grpc/codes"
@@ -51,7 +53,7 @@ func WithDeviceBootCA(ca BootCABundle) DeviceGRPCOption {
 }
 
 // newDeviceBootProvider builds the shared boot service over this gRPC
-// service, which is its own quote verifier. The device and profile services
+// service, which is its own boot attestor. The device and profile services
 // must also resolve identities and find a device's profile (*device.Service
 // and *device.ProfileService do). It returns nil (an untyped nil interface)
 // when any dependency is missing.
@@ -72,6 +74,31 @@ func newDeviceBootProvider(s *DeviceGRPCService) BootProvider {
 		return nil
 	}
 	return boot
+}
+
+// AttestBootDevice judges a boot quote against channelNonce, the nonce of the
+// TLS connection the boot delivery arrived on. That nonce is the challenge of
+// a boot, so no issued challenge is consumed, and a service that requires one
+// (WithDeviceAttestChallengeRequired) still serves a boot. An empty channel
+// nonce and evidence over any other nonce are refused before the verifier
+// runs. It is the in-process entry of the boot service, not an RPC: it is
+// registered on no transport.
+func (s *DeviceGRPCService) AttestBootDevice(
+	ctx context.Context,
+	req *platformv1.AttestDeviceRequest,
+	channelNonce []byte,
+) (*platformv1.AttestDeviceResponse, error) {
+	if len(channelNonce) == 0 {
+		return nil, ErrBootChannelNonceRequired{}
+	}
+	var evidence DeviceQuoteEvidence
+	if err := json.Unmarshal(req.GetEvidence(), &evidence); err != nil {
+		return nil, s.toGRPCError(ErrInvalidAttestationEvidence{Reason: "evidence must be JSON-encoded device quote evidence"})
+	}
+	if subtle.ConstantTimeCompare(evidence.Nonce, channelNonce) != 1 {
+		return nil, ErrBootNonceMismatch{}
+	}
+	return s.attestVerdict(ctx, req)
 }
 
 // Transport names used in ErrBootChannelRequired.

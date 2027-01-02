@@ -1,3 +1,4 @@
+// Copyright (c) 2025 Jeremy Hahn
 // Copyright (c) 2025 Automate The Things, LLC
 //
 // This file is part of go-trusted-platform.
@@ -99,6 +100,33 @@ func TestDecodeTenantList_Errors(t *testing.T) {
 	var wrongType ErrUnexpectedReplyType
 	if err := decodeTenantList([]byte(`{"tenants":[]}`), &platformv1.GetTenantByNameResponse{}); !errors.As(err, &wrongType) {
 		t.Fatalf("wrong reply: err = %v, want ErrUnexpectedReplyType", err)
+	}
+}
+
+// TestDecodeTenant_CarriesVRF reads the vrf object both REST servers write; a
+// reply without one, or with a null, reads as no VRF.
+func TestDecodeTenant_CarriesVRF(t *testing.T) {
+	want := &platformv1.TenantVRF{Name: "vrf-acme", L3Vni: 50001}
+	tests := []struct {
+		name string
+		raw  string
+		want *platformv1.TenantVRF
+	}{
+		{"daemon", `{"id":"t-1","isolation_class":"shared-network","vrf":{"name":"vrf-acme","l3vni":50001}}`, want},
+		{"web service", `{"tenant":{"id":"t-1","isolationClass":"TENANT_ISOLATION_CLASS_UNSPECIFIED","vrf":{"name":"vrf-acme","l3vni":50001}}}`, want},
+		{"absent", `{"id":"t-1"}`, nil},
+		{"null", `{"id":"t-1","vrf":null}`, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resp := &platformv1.GetTenantByNameResponse{}
+			if err := decodeTenantByName([]byte(tt.raw), resp); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if resp.GetTenant().GetId() != "t-1" || !proto.Equal(resp.GetTenant().GetVrf(), tt.want) {
+				t.Errorf("tenant = %v, want t-1 with VRF %v", resp.GetTenant(), tt.want)
+			}
+		})
 	}
 }
 

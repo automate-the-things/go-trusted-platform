@@ -181,7 +181,7 @@ platformctl ca renew 0a1b2c3d --days 90
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
-| `--reason` | string | `unspecified` | `unspecified`, `key-compromise`, `ca-compromise`, `superseded`, `cessation`, `hold` |
+| `--reason` | string | `unspecified` | `unspecified`, `key-compromise`, `ca-compromise`, `affiliation-changed`, `superseded`, `cessation`, `hold`, `privilege-withdrawn`, `remove-from-crl`, `aa-compromise`; also the names of the API, such as `REVOCATION_REASON_KEY_COMPROMISE` |
 | `--delete-keys` | bool | `false` | Delete the associated key pair |
 
 **`--reason` is not recorded.** platformd accepts it from the CLI and shows it in
@@ -219,11 +219,10 @@ platformctl ca verify ./web-01.pem --crl=false
 | `--page` | `-p` | uint32 | `1` | Page number |
 | `--page-size` | `-s` | uint32 | `50` | Certificates returned, at most 1000 |
 
-**Only `--page-size` has an effect.** platformd ignores `--status`, `--issuer`
-and `--page` and answers with the root, the intermediate and the stored
-certificates up to the page size. The status shown comes from the validity
-dates alone; use `ca crl --entries` or `ca verify` to learn whether a
-certificate is revoked.
+The filters apply before paging, so the totals count the matching
+certificates. The root comes first, then the intermediate, then the issued
+certificates from the oldest start of validity. The status shows a revoked
+certificate as revoked. A page past the last one is empty.
 
 ### `ca bundle`
 

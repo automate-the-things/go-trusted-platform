@@ -19,6 +19,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"maps"
+	"net"
 	"net/netip"
 	"slices"
 	"sync"
@@ -42,11 +43,24 @@ type Dropper interface {
 	Undrop(ctx context.Context, peer netip.Addr) error
 }
 
-// settings are the connection parameters fixed by the configuration.
+// settings are the connection parameters fixed by the configuration. The
+// replay window, the rekey time and the protocols are those of the CHILD_SA
+// (childSettings), which a pair may have its own of.
 type settings struct {
 	profile      profile
 	reauthTime   time.Duration
 	replayWindow uint32
+	rekeyTime    time.Duration
+	protocols    []uint8
+	// port limits every connection to one TCP port. Its zero value is the
+	// form between nodes.
+	port portForm
+}
+
+// with is s with the CHILD_SA parameters child.
+func (s settings) with(child childSettings) *settings {
+	s.replayWindow, s.rekeyTime, s.protocols = child.replayWindow, child.rekeyTime, child.protocols
+	return &s
 }
 
 // Controller keeps charon's connections equal to the endpoint pairs it is
@@ -76,6 +90,9 @@ type Controller struct {
 	dropPending  map[netip.Addr]struct{}              // evicted remotes whose kernel drop failed
 	loaded       map[endpointPair]struct{}            // connections charon holds
 	unsynced     map[endpointPair]struct{}            // pairs charon does not hold as wanted
+	children     map[endpointPair]childSettings       // static pairs with CHILD_SA parameters of their own
+	stale        map[endpointPair]struct{}            // loaded connections whose parameters changed since
+	ending       map[endpointPair]struct{}            // pairs given up whose IKE_SAs are to be ended
 	auditPending bool                                 // charon's IKE_SAs need an audit
 	crls         map[crlIssuer]*x509.RevocationList   // issuer → its newest CRL
 	unloadedCRLs map[crlIssuer]struct{}               // issuers whose held CRL charon failed to load
@@ -115,6 +132,7 @@ func NewController(cfg *config.Config, admitter Admitter, dropper Dropper, ident
 		profile:      overlayProfile(local),
 		reauthTime:   cfg.ReauthTime(),
 		replayWindow: cfg.EffectiveReplayWindow(),
+		port:         newPortForm(cfg, local),
 	}, pairs, admitter, dropper, identity)
 }
 
@@ -137,6 +155,9 @@ func newController(cfg settings, pairs []endpointPair, admitter Admitter, droppe
 		dropPending:  make(map[netip.Addr]struct{}),
 		loaded:       make(map[endpointPair]struct{}),
 		unsynced:     make(map[endpointPair]struct{}),
+		children:     make(map[endpointPair]childSettings),
+		stale:        make(map[endpointPair]struct{}),
+		ending:       make(map[endpointPair]struct{}),
 		crls:         make(map[crlIssuer]*x509.RevocationList),
 		unloadedCRLs: make(map[crlIssuer]struct{}),
 		pendingCRLs:  make(map[crlIssuer]*x509.RevocationList),
@@ -170,6 +191,7 @@ func (c *Controller) Attach(ctx context.Context, sess Session) error {
 	c.cmd = nil
 	c.loaded = make(map[endpointPair]struct{})
 	c.unsynced = make(map[endpointPair]struct{})
+	clear(c.stale)
 
 	id, err := c.loadIdentity(ctx, sess)
 	if err != nil {
@@ -194,6 +216,13 @@ func (c *Controller) Attach(ctx context.Context, sess Session) error {
 		if !c.wanted(pair) {
 			// Held by charon, so settle unloads it.
 			c.loaded[pair] = struct{}{}
+			errs = append(errs, c.settle(ctx, pair, false))
+		}
+	}
+	for _, pair := range slices.SortedFunc(maps.Keys(c.ending), endpointPair.compare) {
+		// Unloaded above, or in an earlier session that failed to end its
+		// IKE_SAs. One that failed just now is left to Converge.
+		if _, failed := c.unsynced[pair]; !failed {
 			errs = append(errs, c.settle(ctx, pair, false))
 		}
 	}
@@ -386,6 +415,7 @@ func (c *Controller) Detach() {
 	defer c.mu.Unlock()
 	c.cmd = nil
 	c.loaded = make(map[endpointPair]struct{})
+	clear(c.stale)
 	// The next Attach loads every held CRL.
 	clear(c.unloadedCRLs)
 }
@@ -752,9 +782,59 @@ func (c *Controller) settleRemote(ctx context.Context, remote netip.Addr, cut bo
 	return errors.Join(errs...)
 }
 
+// setPair makes pair a static pair whose CHILD_SA has the parameters child.
+// Its connection is loaded, or loaded again when the one charon holds was
+// loaded with others: charon then replaces the CHILD_SA. While detached the
+// next Attach loads it.
+func (c *Controller) setPair(ctx context.Context, pair endpointPair, child childSettings) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	held, known := c.children[pair]
+	if _, loaded := c.loaded[pair]; loaded && (!known || !held.equal(child)) {
+		c.stale[pair] = struct{}{}
+	}
+	c.static[pair] = struct{}{}
+	c.children[pair] = child
+	delete(c.ending, pair)
+	return c.settle(ctx, pair, false)
+}
+
+// dropPair gives up a pair setPair made: its connection is unloaded, so no
+// trap starts it again, and then its IKE_SAs are ended. What fails is
+// retried by Converge or the next Attach.
+func (c *Controller) dropPair(ctx context.Context, pair endpointPair) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.static, pair)
+	delete(c.children, pair)
+	delete(c.stale, pair)
+	c.ending[pair] = struct{}{}
+	return c.settle(ctx, pair, false)
+}
+
+// childSAs lists the CHILD_SAs charon holds for pair. There are none to
+// rely on (ErrNoChildSA) unless charon holds the pair's connection as
+// loaded with the parameters want.
+func (c *Controller) childSAs(ctx context.Context, pair endpointPair, want childSettings) ([]HeldChild, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cmd == nil {
+		return nil, ErrCharonGone
+	}
+	_, loaded := c.loaded[pair]
+	if _, stale := c.stale[pair]; stale || !loaded || !c.children[pair].equal(want) {
+		return nil, ErrNoChildSA
+	}
+	held, err := c.cmd.ChildSAs(ctx, c.cfg.profile.connName(pair))
+	if err != nil {
+		return nil, &PeerError{Peer: pair.remote, Op: "list-sas", Err: err}
+	}
+	return held, nil
+}
+
 // settle brings charon to the wanted state for pair, as sync does, and ends
-// the IKE_SAs of an evicted peer when cut is set or an earlier attempt
-// failed. A pair that fails is recorded as unsynced and Converge retries
+// the IKE_SAs of a pair given up, and those of an evicted peer when cut is
+// set or an earlier attempt failed. A pair that fails is recorded as unsynced and Converge retries
 // it. While detached there is nothing to settle: Attach does it. Callers
 // hold mu.
 func (c *Controller) settle(ctx context.Context, pair endpointPair, cut bool) error {
@@ -763,8 +843,9 @@ func (c *Controller) settle(ctx context.Context, pair endpointPair, cut bool) er
 	}
 	_, evicted := c.evicted[pair.remote]
 	_, retrying := c.unsynced[pair]
+	_, ending := c.ending[pair]
 	err := c.sync(ctx, pair)
-	if evicted && (cut || retrying) {
+	if ending || evicted && (cut || retrying) {
 		err = errors.Join(err, c.terminate(ctx, pair))
 	}
 	if err != nil {
@@ -773,15 +854,17 @@ func (c *Controller) settle(ctx context.Context, pair endpointPair, cut bool) er
 		return err
 	}
 	delete(c.unsynced, pair)
+	delete(c.ending, pair)
 	return nil
 }
 
-// sync loads or unloads pair's connection to match whether it is wanted.
-// Callers hold mu.
+// sync loads or unloads pair's connection to match whether it is wanted,
+// and loads a stale one again. Callers hold mu.
 func (c *Controller) sync(ctx context.Context, pair endpointPair) error {
 	_, loaded := c.loaded[pair]
+	_, stale := c.stale[pair]
 	switch want := c.wanted(pair); {
-	case c.cmd == nil || want == loaded:
+	case c.cmd == nil || want == loaded && !stale:
 		return nil
 	case want:
 		return c.load(ctx, pair)
@@ -790,13 +873,34 @@ func (c *Controller) sync(ctx context.Context, pair endpointPair) error {
 	}
 }
 
-// load pushes pair's connection. Callers hold mu and a session.
+// load pushes pair's connection. A pair added since the identity was loaded
+// may run from an address that certificate does not name; the one the
+// provider holds now is then loaded first. Callers hold mu and a session.
 func (c *Controller) load(ctx context.Context, pair endpointPair) error {
-	if err := c.cmd.LoadConn(ctx, c.cfg.profile.connName(pair), c.cfg.connection(pair, c.root)); err != nil {
+	if !names(c.cert, pair.local) {
+		if _, err := c.loadIdentity(ctx, c.cmd); err != nil {
+			return &PeerError{Peer: pair.remote, Op: "load identity for", Err: err}
+		}
+	}
+	cfg := &c.cfg
+	if child, ok := c.children[pair]; ok {
+		cfg = c.cfg.with(child)
+	}
+	if err := c.cmd.LoadConn(ctx, c.cfg.profile.connName(pair), cfg.connection(pair, c.root)); err != nil {
 		return &PeerError{Peer: pair.remote, Op: "load-conn", Err: err}
 	}
 	c.loaded[pair] = struct{}{}
+	delete(c.stale, pair)
 	return nil
+}
+
+// names reports whether cert carries local as an IP subject alternative
+// name.
+func names(cert *x509.Certificate, local netip.Addr) bool {
+	return slices.ContainsFunc(cert.IPAddresses, func(ip net.IP) bool {
+		addr, ok := netip.AddrFromSlice(ip)
+		return ok && addr.Unmap() == local
+	})
 }
 
 // unload removes pair's connection and its trap. Callers hold mu and a
@@ -806,6 +910,7 @@ func (c *Controller) unload(ctx context.Context, pair endpointPair) error {
 		return &PeerError{Peer: pair.remote, Op: "unload-conn", Err: err}
 	}
 	delete(c.loaded, pair)
+	delete(c.stale, pair)
 	return nil
 }
 

@@ -103,11 +103,18 @@ type TenantDetail struct {
 	Name        string            `json:"name" yaml:"name"`
 	DisplayName string            `json:"display_name" yaml:"display_name"`
 	State       string            `json:"state" yaml:"state"`
+	VRF         *VRFDetail        `json:"vrf,omitempty" yaml:"vrf,omitempty"`
 	Quotas      *QuotaDetail      `json:"quotas" yaml:"quotas"`
 	Labels      map[string]string `json:"labels,omitempty" yaml:"labels,omitempty"`
 	Annotations map[string]string `json:"annotations,omitempty" yaml:"annotations,omitempty"`
 	CreatedAt   string            `json:"created_at" yaml:"created_at"`
 	UpdatedAt   string            `json:"updated_at" yaml:"updated_at"`
+}
+
+// VRFDetail is a tenant's virtual routing domain
+type VRFDetail struct {
+	Name  string `json:"name" yaml:"name"`
+	L3VNI uint32 `json:"l3vni" yaml:"l3vni"`
 }
 
 // QuotaDetail represents quota details
@@ -149,6 +156,10 @@ func toTenantDetail(t *sdktenant.Tenant) *TenantDetail {
 		Annotations: t.Annotations,
 		CreatedAt:   formatTime(t.CreatedAt),
 		UpdatedAt:   formatTime(t.UpdatedAt),
+	}
+
+	if t.VRF != nil {
+		detail.VRF = &VRFDetail{Name: t.VRF.Name, L3VNI: t.VRF.L3VNI}
 	}
 
 	detail.Quotas = &QuotaDetail{

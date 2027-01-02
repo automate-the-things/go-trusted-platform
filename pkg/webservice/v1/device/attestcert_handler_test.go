@@ -78,8 +78,8 @@ func recordedResponse() *platformv1.RecordAttestationCertificateResponse {
 func recordPost(t *testing.T, h AttestCertHandler, id, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	router := mux.NewRouter()
-	router.HandleFunc("/api/v1/devices/{id:[0-9]+}/attest-cert/record", h.HandleRecordAttestCert).Methods(http.MethodPost)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/"+id+"/attest-cert/record", strings.NewReader(body))
+	router.HandleFunc("/api/v1/platform/devices/{id:[0-9]+}/attest-cert/record", h.HandleRecordAttestCert).Methods(http.MethodPost)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices/"+id+"/attest-cert/record", strings.NewReader(body))
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 	return rec

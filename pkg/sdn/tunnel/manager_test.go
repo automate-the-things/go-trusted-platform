@@ -275,6 +275,74 @@ func TestManager_EnsureTunnel_GRECarrierThatWillNotGoIsReportedWithTheFailure(t 
 	assert.Equal(t, config.Name, removeErr.Name)
 }
 
+func TestManager_EnsureTunnel_EveryFailedStepRemovesTheLink(t *testing.T) {
+	cause := errors.New("netlink failed")
+	steps := map[string]func(*mockNetlinkOps){
+		"read back": func(m *mockNetlinkOps) { m.linkByNameFn = unreadableOnceAdded(m, cause) },
+		"mtu":       func(m *mockNetlinkOps) { m.linkSetMTUFn = func(vnl.Link, int) error { return cause } },
+		"address":   func(m *mockNetlinkOps) { m.addrAddFn = func(vnl.Link, *vnl.Addr) error { return cause } },
+		"set up":    func(m *mockNetlinkOps) { m.linkSetUpFn = func(vnl.Link) error { return cause } },
+	}
+	gre6 := validGREConfig()
+	gre6.Type = TunnelTypeGRE6
+	gre6.Local, gre6.Remote = "2001:db8::1", "2001:db8::2"
+	ipip := validGREConfig()
+	ipip.Type = TunnelTypeIPIP
+	configs := map[string]TunnelConfig{"gre": validGREConfig(), "gre6": gre6, "ipip": ipip}
+
+	for kind, config := range configs {
+		for step, fail := range steps {
+			t.Run(kind+" "+step, func(t *testing.T) {
+				mock := newMockNetlinkOps()
+				fail(mock)
+				err := newManagerWithOps(testLogger(), mock).EnsureTunnel(context.Background(), config)
+
+				require.ErrorIs(t, err, cause)
+				var createErr *ErrTunnelCreateFailed
+				require.ErrorAs(t, err, &createErr)
+				assert.NotContains(t, mock.links, config.Name)
+			})
+		}
+	}
+
+	t.Run("a link that will not go is reported", func(t *testing.T) {
+		mock := newMockNetlinkOps()
+		mock.linkByNameFn = unreadableOnceAdded(mock, cause)
+		stuck := errors.New("link busy")
+		mock.linkDelFn = func(vnl.Link) error { return stuck }
+		err := newManagerWithOps(testLogger(), mock).EnsureTunnel(context.Background(), validGREConfig())
+
+		assert.ErrorIs(t, err, cause)
+		assert.ErrorIs(t, err, stuck)
+		var removeErr *ErrTunnelRemoveFailed
+		assert.ErrorAs(t, err, &removeErr)
+	})
+
+	t.Run("a link already gone is only the failed start", func(t *testing.T) {
+		mock := newMockNetlinkOps()
+		mock.linkAddFn = func(vnl.Link) error { return nil }
+		err := newManagerWithOps(testLogger(), mock).EnsureTunnel(context.Background(), validGREConfig())
+
+		var createErr *ErrTunnelCreateFailed
+		require.ErrorAs(t, err, &createErr)
+		var removeErr *ErrTunnelRemoveFailed
+		assert.False(t, errors.As(err, &removeErr))
+	})
+}
+
+// unreadableOnceAdded is a LinkByName that fails with err for a link the
+// mock holds, and finds no other.
+func unreadableOnceAdded(m *mockNetlinkOps, err error) func(string) (vnl.Link, error) {
+	return func(name string) (vnl.Link, error) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if _, ok := m.links[name]; ok {
+			return nil, err
+		}
+		return nil, mockLinkNotFound{}
+	}
+}
+
 func TestManager_RemoveTunnel(t *testing.T) {
 	mock := newMockNetlinkOps()
 	mgr := newManagerWithOps(testLogger(), mock)
@@ -492,6 +560,35 @@ func TestManager_ListTunnels(t *testing.T) {
 	assert.True(t, names["gre2"])
 }
 
+func TestManager_ListTunnels_ReportsTheUnreadableOnes(t *testing.T) {
+	mock := newMockNetlinkOps()
+	mgr := newManagerWithOps(testLogger(), mock)
+	ctx := context.Background()
+	for _, name := range []string{"gre1", "gre2", "gre3"} {
+		config := validGREConfig()
+		config.Name = name
+		require.NoError(t, mgr.EnsureTunnel(ctx, config))
+	}
+	cause := errors.New("netlink failed")
+	readable := mock.links["gre2"]
+	mock.linkByNameFn = func(name string) (vnl.Link, error) {
+		if name == "gre2" {
+			return readable, nil
+		}
+		return nil, cause
+	}
+
+	tunnels, err := mgr.ListTunnels(ctx)
+
+	require.Len(t, tunnels, 1, "the readable tunnel is still listed")
+	assert.Equal(t, "gre2", tunnels[0].Name)
+	require.ErrorIs(t, err, cause)
+	var statusErr *ErrTunnelStatusFailed
+	require.ErrorAs(t, err, &statusErr)
+	assert.ErrorContains(t, err, "gre1")
+	assert.ErrorContains(t, err, "gre3")
+}
+
 func TestManager_Close(t *testing.T) {
 	mock := newMockNetlinkOps()
 	mgr := newManagerWithOps(testLogger(), mock)
@@ -512,7 +609,7 @@ func TestManager_Close(t *testing.T) {
 	require.NoError(t, err)
 
 	// Close should remove all tunnels
-	err = mgr.Close()
+	err = mgr.Close(t.Context())
 	require.NoError(t, err)
 
 	// All links should be gone
@@ -557,7 +654,7 @@ func TestManager_Close_ReportsEveryFailure(t *testing.T) {
 	wgErr := errors.New("wireguard client close")
 	mgr.wg = &closeFailingWG{closeErr: wgErr}
 
-	err := mgr.Close()
+	err := mgr.Close(t.Context())
 
 	assert.ErrorIs(t, err, stuck[first.Name])
 	assert.ErrorIs(t, err, stuck[second.Name])
@@ -726,4 +823,44 @@ func TestManager_NewManager(t *testing.T) {
 	require.NotNil(t, mgr)
 	assert.NotNil(t, mgr.tunnels)
 	assert.NotNil(t, mgr.nl)
+}
+
+func TestManagerUplinks_964(t *testing.T) {
+	t.Run("no uplink manager returns nil", func(t *testing.T) {
+		m := newManagerWithOps(testLogger(), newMockNetlinkOps())
+		assert.Nil(t, m.Uplinks())
+	})
+
+	t.Run("lists the configured uplinks", func(t *testing.T) {
+		mock := uplinkMock()
+		u := newUplinkManagerWithOps(testLogger(), mock)
+		require.NoError(t, u.EnsureUplink(context.Background(), attUplink()))
+		m := newManagerWithOps(testLogger(), mock, WithUplinks(u))
+
+		got := m.Uplinks()
+		require.Len(t, got, 1)
+		assert.Equal(t, "isp-a", got[0].Name)
+		assert.Equal(t, "eth6", got[0].Interface)
+		assert.Equal(t, 101, got[0].Table)
+		assert.Equal(t, 2, got[0].RuleCount)
+	})
+}
+
+func TestLinkOperState_964(t *testing.T) {
+	tests := []struct {
+		name  string
+		attrs vnl.LinkAttrs
+		want  TunnelState
+	}{
+		{"oper up", vnl.LinkAttrs{OperState: vnl.OperUp}, TunnelStateUp},
+		{"oper down even if admin up", vnl.LinkAttrs{OperState: vnl.OperDown, Flags: net.FlagUp}, TunnelStateDown},
+		{"unknown oper, admin up", vnl.LinkAttrs{OperState: vnl.OperUnknown, Flags: net.FlagUp}, TunnelStateUp},
+		{"unknown oper, admin down", vnl.LinkAttrs{OperState: vnl.OperUnknown}, TunnelStateUnknown},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			attrs := tt.attrs
+			assert.Equal(t, tt.want, linkOperState(&attrs))
+		})
+	}
 }

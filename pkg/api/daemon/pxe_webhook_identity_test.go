@@ -59,7 +59,7 @@ const (
 // webhookIdentityFixture is a real PXE service (initialized, not started)
 // behind the daemon's gRPC adapter and the REST router, with no
 // SetWebhookIdentity: the webhook reads the IDevID fingerprint recorded at
-// enrolment through the service, as platformd does (ruling 673).
+// enrolment through the service, as platformd does.
 type webhookIdentityFixture struct {
 	svc      pxe.Service
 	root     *mux.Router
@@ -169,7 +169,7 @@ func webhookIdentityFingerprint(cert *x509.Certificate) string {
 // 5's P1 (a) on #1896: a fresh device reporting from installing, whose IDevID
 // fingerprint was recorded at enrolment, completes through the real service;
 // the cert-serial binding refused it 403 because only SetDeviceEnrolled,
-// after install completion, recorded a serial (ruling 673).
+// after install completion, recorded a serial.
 func TestPXEWebhook_InstallingDeviceWithRecordedIDevIDCompletes(t *testing.T) {
 	ctx := context.Background()
 	cert := webhookIdentityCert(t)

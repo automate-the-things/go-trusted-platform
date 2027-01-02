@@ -227,7 +227,7 @@ func (s *TPMNoPCRStrategy) Install(ctx context.Context, volume *luks.VolumeConfi
 	}
 
 	// Add the key to next available LUKS keyslot (let go-luks2 auto-assign)
-	// Use FIPS-appropriate PBKDF (auto-detected from kernel)
+	// PBKDF2 when the keyslot policy is active (fips.KeyslotPolicyActive)
 	addOpts := &luks.AddKeyOptions{
 		KeySlot: nil, // Auto-assign to next available slot
 		KDFType: fips.GetKDF(),
@@ -235,7 +235,7 @@ func (s *TPMNoPCRStrategy) Install(ctx context.Context, volume *luks.VolumeConfi
 	}
 
 	s.logger.Info("Adding TPM-sealed key to LUKS (auto-selecting available slot)",
-		"fips", fips.IsEnabled(), "kdf", addOpts.KDFType)
+		"fips", fips.KeyslotPolicyActive(), "kdf", addOpts.KDFType)
 	err = s.platform.LUKS.AddKey(ctx, volume.DevicePath, password, key, addOpts)
 	if err != nil {
 		return &WrappedError{Msg: "failed to add key to LUKS", Err: err}

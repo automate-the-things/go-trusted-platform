@@ -18,7 +18,11 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	regsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/registry"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 func TestNewStatusCommand(t *testing.T) {
@@ -443,4 +447,72 @@ func TestConvertStatusDomainResponse_UnhealthyStorageWithoutBackend(t *testing.T
 	if storage == nil || storage.Healthy || storage.Backend != "" {
 		t.Fatalf("storage = %+v, want unhealthy with no backend", storage)
 	}
+}
+
+func registryStatusResponse() *platformv1.RegistryStatusResponse {
+	return &platformv1.RegistryStatusResponse{
+		Health:    platformv1.HealthStatus_HEALTH_STATUS_HEALTHY,
+		Version:   "2.0.0",
+		StartedAt: &timestamppb.Timestamp{Seconds: 1000},
+		Timestamp: &timestamppb.Timestamp{Seconds: 1090},
+		Storage:   &platformv1.StorageStats{UsedBytes: 8192, ArtifactCount: 4},
+		Components: []*platformv1.ComponentHealth{
+			{Name: "storage", Status: platformv1.HealthStatus_HEALTH_STATUS_HEALTHY, Details: map[string]string{"backend": "objstore"}},
+			{Name: "attestation", Status: platformv1.HealthStatus_HEALTH_STATUS_DEGRADED},
+			{Name: "encryption", Status: platformv1.HealthStatus_HEALTH_STATUS_HEALTHY},
+		},
+	}
+}
+
+func TestRunStatus_RendersTheDaemonsStatus(t *testing.T) {
+	srv := &fakeRegistryServer{statusResp: registryStatusResponse()}
+	newFlags := startRegistryServer(t, srv)
+
+	var err error
+	out := captureRegistryStdout(t, func() {
+		err = runStatus(newFlags(cli.OutputFormatJSON), false, false, false, false)
+	})
+	require.NoError(t, err)
+	doc := decodeRegistryJSON(t, out)
+	assert.Equal(t, true, doc["healthy"])
+	assert.Equal(t, "2.0.0", doc["version"])
+	assert.Equal(t, float64(90), doc["uptime_seconds"])
+	assert.Equal(t, float64(4), doc["image_count"])
+	assert.Equal(t, "objstore", doc["storage_backend"])
+
+	// YAML renders the same flat document.
+	out = captureRegistryStdout(t, func() {
+		err = runStatus(newFlags(cli.OutputFormatYAML), false, false, false, false)
+	})
+	require.NoError(t, err)
+	assert.Contains(t, out, "storage_backend: objstore")
+	assert.Contains(t, out, "uptime_seconds: 90")
+	assert.Contains(t, out, "version: 2.0.0")
+
+	out = captureRegistryStdout(t, func() {
+		err = runStatus(newFlags(cli.OutputFormatTable), true, true, true, true)
+	})
+	require.NoError(t, err)
+	assert.Contains(t, out, "2.0.0")
+	assert.Contains(t, out, "objstore")
+}
+
+func TestConvertStatusDomainResponse_ComponentsWithoutStorageStats(t *testing.T) {
+	resp := registryStatusResponse()
+	resp.Storage = nil
+	resp.StartedAt = nil
+
+	srv := &fakeRegistryServer{statusResp: resp}
+	newFlags := startRegistryServer(t, srv)
+
+	var err error
+	out := captureRegistryStdout(t, func() {
+		err = runStatus(newFlags(cli.OutputFormatJSON), false, false, false, false)
+	})
+	require.NoError(t, err)
+	doc := decodeRegistryJSON(t, out)
+	assert.Equal(t, "objstore", doc["storage_backend"])
+	// Without a start time there is no uptime to report.
+	assert.Equal(t, float64(0), doc["uptime_seconds"])
+	assert.Equal(t, true, doc["healthy"])
 }

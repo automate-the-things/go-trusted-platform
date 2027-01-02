@@ -22,6 +22,7 @@ import (
 	"time"
 
 	pb "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	idevidsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/idevid"
 	tpmsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/tpm"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
 	"google.golang.org/grpc"
@@ -289,6 +290,16 @@ func (u *UnixAdapter) EventLog(ctx context.Context) (*EventLogResult, error) {
 	}
 
 	return eventLogResultFromResponse(resp), nil
+}
+
+// IDevIDChain reads the IDevID certificate chain via the SDK client over the
+// Unix socket.
+func (u *UnixAdapter) IDevIDChain(ctx context.Context) (*idevidsvc.IDevIDChain, error) {
+	chain, err := idevidsvc.NewClientFromGRPC(pb.NewIDevIDServiceClient(u.conn)).GetIDevIDChainDomain(ctx)
+	if err != nil {
+		return nil, ErrUnixTPMRPCFailed{Method: "GetIDevIDChain", Err: err}
+	}
+	return chain, nil
 }
 
 // Ensure UnixAdapter implements TPMCommands interface.

@@ -16,6 +16,7 @@ package daemon
 import (
 	"context"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -211,6 +212,59 @@ func TestGRPCAddVIPValidation(t *testing.T) {
 		_, err := svc.AddVIP(ctx, &platformv1.AddVIPRequest{})
 		wantCode(t, err, codes.InvalidArgument)
 	})
+}
+
+func TestGRPCAddVIP_IPv6(t *testing.T) {
+	svc, lb := newLBGatewayService()
+	ctx := context.Background()
+
+	resp, err := svc.AddVIP(ctx, &platformv1.AddVIPRequest{Vip: &platformv1.VIPConfig{
+		Address:  "2001:db8:1::10",
+		Port:     443,
+		Protocol: "tcp",
+		Backends: []*platformv1.VIPBackend{{Address: "2001:db8:2::5", Port: 8443, Weight: 2}},
+	}})
+	if err != nil {
+		t.Fatalf("AddVIP: %v", err)
+	}
+	vip := resp.GetVip().GetVip()
+	if vip.GetAddress() != "2001:db8:1::10" || vip.GetPort() != 443 {
+		t.Errorf("vip = %+v", vip)
+	}
+	if len(vip.GetBackends()) != 1 || vip.GetBackends()[0].GetAddress() != "2001:db8:2::5" || vip.GetBackends()[0].GetPort() != 8443 {
+		t.Errorf("backends = %+v", vip.GetBackends())
+	}
+	if _, stored := lb.vips["tcp/[2001:db8:1::10]:443"]; !stored {
+		t.Errorf("stored vips = %v", lb.vips)
+	}
+
+	if _, err := svc.RemoveVIP(ctx, &platformv1.RemoveVIPRequest{Protocol: "tcp", Address: "2001:db8:1::10", Port: 443}); err != nil {
+		t.Fatalf("RemoveVIP: %v", err)
+	}
+	if len(lb.vips) != 0 {
+		t.Errorf("vips after the removal = %v", lb.vips)
+	}
+}
+
+func TestGRPCAddVIP_BackendRefusalsAreInvalidArgument(t *testing.T) {
+	for _, refusal := range backendRefusals {
+		t.Run(refusal.Error(), func(t *testing.T) {
+			svc, lb := newLBGatewayService()
+			lb.err = refusal
+			ctx := context.Background()
+
+			_, err := svc.AddVIP(ctx, &platformv1.AddVIPRequest{Vip: testVIPProto()})
+			wantCode(t, err, codes.InvalidArgument)
+			if !strings.Contains(err.Error(), refusal.Error()) {
+				t.Errorf("AddVIP = %v, want the reason %q", err, refusal)
+			}
+
+			_, err = svc.SetVIPBackends(ctx, &platformv1.SetVIPBackendsRequest{
+				Protocol: "tcp", Address: "198.19.100.10", Port: 443, Backends: testVIPProto().GetBackends(),
+			})
+			wantCode(t, err, codes.InvalidArgument)
+		})
+	}
 }
 
 func TestGRPCAddVIPNoBackend(t *testing.T) {

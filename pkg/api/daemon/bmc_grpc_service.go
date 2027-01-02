@@ -164,6 +164,7 @@ type BMCServicer interface {
 
 	GetSensors(ctx context.Context, profileID uint64) ([]bmc.SensorReading, error)
 	GetSystemInfo(ctx context.Context, profileID uint64) (*bmc.SystemInfo, error)
+	DiscoverMACs(ctx context.Context, profileID uint64) ([]string, error)
 
 	GetWebCertificate(ctx context.Context, profileID uint64) (*bmc.CertificateInfo, error)
 	ReplaceWebCertificate(ctx context.Context, profileID uint64, certPEM, keyPEM []byte) error
@@ -280,7 +281,7 @@ type BMCGRPCService struct {
 	profileSvc device.DeviceProfileService
 	// restorer is wired via SetRestorer for the RestoreFactoryCert RPC.
 	restorer BMCRestorer
-	// credStore, wired via SetCredentialStore, holds the stored BMC
+	// credStore, wired via setCredentialStore, holds the stored BMC
 	// accounts enrollment and restore use over the profile's own; nil
 	// keeps the profile's account.
 	credStore bmc.CredentialStore
@@ -288,6 +289,12 @@ type BMCGRPCService struct {
 	// system resources, so a platform-token caller of any other tenant may
 	// not change BMC accounts (EnableUser, DisableUser).
 	systemTenantID string
+	// console and consoleAudit are wired via SetConsole for the
+	// AttachConsole stream.
+	console      BMCConsoleOpener
+	consoleAudit ConsoleAuditRecorder
+	// consoles are the open AttachConsole sessions, which a stop ends.
+	consoles liveConsoles
 }
 
 // SetSystemTenant sets the platform's operating (system) tenant, the only
@@ -609,7 +616,27 @@ func (s *BMCGRPCService) GetSystemInfo(ctx context.Context, req *platformv1.BMCG
 		FirmwareVersion: info.FirmwareVersion,
 		BiosVersion:     info.BIOSVersion,
 		PowerState:      powerStateProto(info.PowerState),
+		Health:          info.Health,
 	}, nil
+}
+
+// DiscoverMACs returns the MAC addresses the BMC reports for its machine, the
+// primary first.
+func (s *BMCGRPCService) DiscoverMACs(ctx context.Context, req *platformv1.BMCDiscoverMACsRequest) (*platformv1.BMCDiscoverMACsResponse, error) {
+	if err := s.authorizeSystemTenant(ctx, "discover_macs"); err != nil {
+		return nil, err
+	}
+	if s.service == nil {
+		return nil, bmcNotConfigured(ErrBMCServiceNotConfigured{})
+	}
+	if req.GetProfileId() == 0 {
+		return nil, status.Error(codes.InvalidArgument, ErrInvalidProfileID{}.Error())
+	}
+	macs, err := s.service.DiscoverMACs(ctx, req.GetProfileId())
+	if err != nil {
+		return nil, s.toGRPCError("discover_macs", err)
+	}
+	return &platformv1.BMCDiscoverMACsResponse{Macs: macs}, nil
 }
 
 // =============================================================================
@@ -987,8 +1014,19 @@ func (s *BMCGRPCService) toGRPCError(operation string, err error) error {
 	if errors.As(err, &noTransition) {
 		return status.Error(codes.FailedPrecondition, noTransition.Error())
 	}
+	// A stage refused for the caller's precondition (the enrollment's
+	// controller is not known) is not an upstream failure: retrying cannot
+	// help. The message keeps the stage, which says whether the BMC changed.
+	var precondition interface {
+		error
+		BMCCallerPrecondition() bool
+	}
+	callerPrecondition := errors.As(err, &precondition) && precondition.BMCCallerPrecondition()
 	var transition bmc.ErrCertTrustTransition
 	if errors.As(err, &transition) {
+		if callerPrecondition {
+			return status.Error(codes.FailedPrecondition, transition.Error())
+		}
 		s.logger.Error("bmc grpc: operation failed",
 			slog.String("operation", operation),
 			slog.String("stage", transition.Stage),
@@ -1026,6 +1064,11 @@ func (s *BMCGRPCService) toGRPCError(operation string, err error) error {
 	if errors.As(err, &noEnrolled) {
 		return status.Error(codes.FailedPrecondition, noEnrolled.Error())
 	}
+	// An enrollment or a stored account whose controller is not known: the
+	// message tells the operator how to settle it.
+	if callerPrecondition {
+		return status.Error(codes.FailedPrecondition, precondition.Error())
+	}
 	var deviceLoad app.ErrBMCEnrollDeviceLoad
 	// Only a load that named no device is not found; a datastore fault
 	// falls through to Internal.
@@ -1049,6 +1092,41 @@ func (s *BMCGRPCService) toGRPCError(operation string, err error) error {
 	var unsupported bmc.ErrUnsupportedOperation
 	if errors.As(err, &unsupported) {
 		return status.Error(codes.Unimplemented, unsupported.Error())
+	}
+	var consoleInUse bmc.ErrConsoleInUse
+	if errors.As(err, &consoleInUse) {
+		return status.Error(codes.FailedPrecondition, consoleInUse.Error())
+	}
+	var noConsole bmc.ErrNoConsole
+	if errors.As(err, &noConsole) {
+		return status.Error(codes.Unimplemented, noConsole.Error())
+	}
+	var machineChanged bmc.ErrConsoleMachineChanged
+	if errors.As(err, &machineChanged) {
+		return status.Error(codes.Aborted, machineChanged.Error())
+	}
+	var consoleRecord ErrConsoleAuditRecord
+	if errors.As(err, &consoleRecord) {
+		return status.Error(codes.Unavailable, consoleRecord.Error())
+	}
+	// A controller with no way to report addresses is refused the same way on
+	// every transport; a machine that reports none is not found.
+	var macsUnsupported bmc.ErrMACDiscoveryUnsupported
+	if errors.As(err, &macsUnsupported) {
+		return status.Error(codes.Unimplemented, macsUnsupported.Error())
+	}
+	var macNotFound bmc.ErrMACNotFound
+	if errors.As(err, &macNotFound) {
+		return status.Error(codes.NotFound, macNotFound.Error())
+	}
+	// A read the controller failed says nothing about the addresses, so it is
+	// neither of the two above and the caller may try again.
+	var macRead bmc.ErrMACRead
+	if errors.As(err, &macRead) {
+		s.logger.Error("bmc grpc: operation failed",
+			slog.String("operation", operation),
+			slog.String("error", macRead.Error()))
+		return status.Error(codes.Unavailable, macRead.Error())
 	}
 	var connFailed bmc.ErrConnectionFailed
 	if errors.As(err, &connFailed) {

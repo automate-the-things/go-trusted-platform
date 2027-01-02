@@ -90,6 +90,38 @@ property: the guest never takes part in creating its own identity.
 6. **Sealed data.** `SealVTPM` with PCRs binds a secret to the current values of
    the SHA-256 bank. The binding is the control; the auth value is a second one.
 
+## Guests of a confidential class
+
+**Not available today.** The platform cannot create a guest of a confidential
+class: a VM request has no field that asks for one. The rows `sev-snp`,
+`in-guest-vtpm` and `confidential-node` of [docs/SPEC.md](../SPEC.md) are planned.
+This section is their design, not a description of what runs.
+
+What runs today is the ordinary VM of this page. Its vTPM is a swtpm process on
+the host, so the host and its hypervisor are in the guest's trusted base. Such a
+guest is in the `measured-boot` tier of the
+[threat model](../confidential-node/threat-model.md#1-tiers), and its quote is no
+evidence that the guest is protected from the host.
+
+A guest of a confidential class, such as AMD SEV-SNP, keeps the host outside its
+trusted base. A TPM that the host runs is then on the wrong side of the boundary:
+the host could read its state and extend its PCRs. The design is therefore:
+
+- **The host swtpm is refused for the class.** Such a guest is to get no bundle of
+  this feature and no EK certificate that the host asked for. A digest of the
+  swtpm's key in the SNP report does not change that. A cloud provider's vTPM
+  beside the guest is treated the same way.
+- **The guest owns its measurement register.** For SEV-SNP the register is one of
+  two classes:
+
+| Register | What it is | When |
+|---|---|---|
+| `report-bound` | Not a TPM. The node agent keeps the register inside the guest, and every SNP report binds its head in the report data. A compromised host cannot forge entries; a compromised guest kernel can forge later ones, and the appraisal result is to say so. | Planned first: for a host with a released upstream kernel and for a cloud instance |
+| `svsm-vtpm` | A vTPM inside the guest, run by an SVSM at the most privileged guest level. Its quote counts only when an SNP report from that level binds its key. Its state is ephemeral: it gets a new EK at every boot, and nothing durable is sealed to it. | Planned later, by the row `in-guest-vtpm`: when a released upstream kernel can host such a guest. No patched host kernel is carried |
+
+So the first confidential guests are to have no vTPM at all. The design of the
+class is in the [SEV-SNP architecture](../sev-snp/architecture.md#6-vtpm).
+
 ## What this feature deliberately does not do
 
 - **It does not issue certificates.** The CA does; this feature injects.
@@ -322,7 +354,9 @@ QEMUOrchestrator.Create(ctx, profile)
      │                          ├─▶ CreateBundle(Mode=PreAssigned,
      │                          │        DeviceProfileID=profile.ID)
      │                          ├─▶ (CA configured) issue + inject EK cert
-     │                          └─▶ (Secure Boot) enroll PK/KEK/DB in NVRAM
+     │                          ├─▶ (Secure Boot) enroll PK/KEK/DB in NVRAM
+     │                          └─▶ (assigner configured) assign the EK identity
+     │                                   to the profile; on failure remove the bundle
      │
      └─▶ swtpm runs on the bundle's tpm/ state dir;
          QEMU attaches the socket + the bundle's OVMF_VARS.fd

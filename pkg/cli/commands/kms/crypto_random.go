@@ -48,7 +48,7 @@ randomness suitable for cryptographic operations.
 Output formats:
   - base64: Base64 encoded (default, safe for terminal)
   - hex: Hexadecimal encoded
-  - raw: Raw binary bytes
+  - raw: Raw binary bytes (refused with JSON or YAML output)
 
 Common use cases:
   - Generating encryption keys
@@ -83,6 +83,10 @@ func runCryptoRandom(flags *cli.CommonFlags, cmdFlags *randomFlags) error {
 	if cmdFlags.numBytes <= 0 {
 		return ErrInvalidByteCount{Count: cmdFlags.numBytes}
 	}
+	format, err := parseRandomFormat(cmdFlags.format, flags.OutputFormat)
+	if err != nil {
+		return err
+	}
 
 	base, err := cli.NewBaseCommand(flags)
 	if err != nil {
@@ -108,16 +112,16 @@ func runCryptoRandom(flags *cli.CommonFlags, cmdFlags *randomFlags) error {
 			Format      string `json:"format" yaml:"format"`
 			Timestamp   string `json:"timestamp" yaml:"timestamp"`
 		}{
-			RandomBytes: formatRandomBytes(resp.RandomBytes, cmdFlags.format),
+			RandomBytes: formatRandomBytes(resp.RandomBytes, format),
 			NumBytes:    len(resp.RandomBytes),
-			Format:      cmdFlags.format,
+			Format:      format,
 			Timestamp:   formatTimestamp(resp.Timestamp),
 		}
 		return printer.Print(output)
 
 	case cli.OutputFormatTable:
 		// Handle output based on format
-		switch cmdFlags.format {
+		switch format {
 		case "raw":
 			if err := writeOutputData(cmdFlags.outputPath, resp.RandomBytes, false); err != nil {
 				return err
@@ -141,13 +145,32 @@ func runCryptoRandom(flags *cli.CommonFlags, cmdFlags *randomFlags) error {
 		if cmdFlags.outputPath != "" {
 			printer.PrintSuccess("Random bytes generated")
 			printer.PrintKeyValue("Bytes", fmt.Sprintf("%d", len(resp.RandomBytes)))
-			printer.PrintKeyValue("Format", cmdFlags.format)
+			printer.PrintKeyValue("Format", format)
 			printer.PrintKeyValue("Output", cmdFlags.outputPath)
 		}
 		return nil
 
 	default:
 		return cli.ErrInvalidOutputFormat{Format: string(flags.OutputFormat)}
+	}
+}
+
+// parseRandomFormat returns the encoding --format names; base64 when it is
+// empty. Raw bytes are refused for JSON and YAML, whose text fields would change
+// them.
+func parseRandomFormat(format string, output cli.OutputFormat) (string, error) {
+	switch format {
+	case "", "base64":
+		return "base64", nil
+	case "hex":
+		return format, nil
+	case "raw":
+		if output == cli.OutputFormatJSON || output == cli.OutputFormatYAML {
+			return "", errInvalidEncoding{Format: format, Reason: "JSON and YAML output cannot carry raw bytes; use base64 or hex"}
+		}
+		return format, nil
+	default:
+		return "", errInvalidEncoding{Format: format, Reason: "use base64, hex or raw"}
 	}
 }
 

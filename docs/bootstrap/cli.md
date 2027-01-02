@@ -646,9 +646,11 @@ Resolution order is `--pcrs`, then `seal-pcrs` / `tpm.seal-pcrs` /
 `installer.seal-pcrs` in the first configuration file found.
 
 `secure-wipe-passes` (top level, same files) sets how many overwrite passes
-destroy `installer.luks` when a `TPM-PCR` unlock has proven the seal: 1 (the
-default, NIST SP 800-88: one random pass plus TRIM), 3 (DoD 5220.22-M) or 7
-(DoD ECE). The wipe is done by `platform-initrd boot`
+destroy `installer.luks` when a `TPM-PCR` unlock has proven the seal. The default
+is 1: one random pass, then TRIM. That is the *clear* method of
+[NIST SP 800-88 Rev. 2](../reference/nist/NIST.SP.800-88r2.pdf), which needs no
+second pass. From 3 passes on, the first writes zeros, the second ones, and the
+others random data. The wipe is done by `platform-initrd boot`
 (`pkg/boot/commands/sealconfirm.go`). Firstboot reads the value too, but it never
 wipes: it always preserves the container for that boot to destroy
 (`pkg/firstboot/strategy.go`).
@@ -771,7 +773,7 @@ platformd                  normal operation
 ## 12. Exit codes and output
 
 Verbs follow the `platformctl` conventions: `0` on success, non-zero on failure,
-with the structured error rendered in the selected `--output` format.
+with the error printed as one `Error:` line on stderr in every `--output` format.
 `--output json` is the form to parse; the `table` renderer is for humans and its
 columns are not a stable interface. The day-zero verbs print their own
 fixed-width tables directly to stdout rather than going through the renderer, so
@@ -782,6 +784,126 @@ result block. A BMC-enrollment failure does not make the run non-zero. It is
 logged as a warning (`bmc-enroll: enrollment failed`) and recorded in
 `BootstrapResult.BMCEnrollments`, which the printed result block does not show;
 read the log, then retry with `platformctl bmc enroll`.
+
+---
+
+## Machine-readable output
+
+The global flag `--output` (`-o`) selects the format: `table` (the default),
+`json` or `yaml`. JSON and YAML carry the same field names.
+
+| Command | JSON and YAML |
+|---|---|
+| `platformctl init` | yes, below |
+| `bootstrap probe rpi` | yes, below |
+| `bootstrap probe rpi-http` | yes, below |
+| `bootstrap secrets status`, `verify`, `resolve`, `migrate` | yes, see [`docs/secrets/cli.md`](../secrets/cli.md#machine-readable-output) |
+| `bootstrap run` (also with `--dry-run`), `discover`, `deploy`, `status`, `teardown`, `trust` | no: they print the same text in every format |
+| `bootstrap resolve` | no: it always prints a YAML stream |
+
+### `platformctl init`
+
+The summary goes to stdout. With `--admin-bundle -` the bundle takes stdout and
+the summary goes to stderr. The summary never holds the private key.
+
+| Field | Type | Meaning | Left out when |
+|---|---|---|---|
+| `ceremony_id` | string | the id of the ceremony that `init` ran | the daemon returns none |
+| `state` | string | the state of the platform after the call: `uninitialized`, `sealed`, `unsealing` or `unsealed` | never |
+| `initialized_at` | string, RFC 3339 time | when the platform was initialized | YAML only: the daemon returns none. JSON then holds `0001-01-01T00:00:00Z` |
+| `spki_pin` | string | the SPKI fingerprint of the platform CA certificate | the daemon returns none |
+| `admin_bundle` | string | the path of the written bundle, or `stdout` for `--admin-bundle -` | never |
+
+```json
+{
+  "ceremony_id": "example-ceremony",
+  "state": "unsealed",
+  "initialized_at": "2026-01-15T09:30:00Z",
+  "spki_pin": "<fingerprint>",
+  "admin_bundle": "admin.pem"
+}
+```
+
+### `platformctl bootstrap probe rpi`
+
+The report is printed on stdout, also when the probe fails; it then shows how
+far the probe got, and the command exits non-zero. A flag that is refused
+prints no report.
+
+| Field | Type | Meaning | Left out when |
+|---|---|---|---|
+| `offer` | object | the DHCP offer | never; its values are empty when no offer came |
+| `offer.server` | string | the address the DHCP server names as its own | never; may be empty |
+| `offer.tftp_server` | string | the TFTP server the offer leads to | never; may be empty |
+| `offer.proxy` | boolean | `true` when the offer holds no client address (proxy DHCP) | never |
+| `offer.option43_hex` | string | DHCP option 43 in hexadecimal | never; may be empty |
+| `offer.boot_file` | string | the boot file the offer names | the offer names none |
+| `lease` | object | the acknowledged DHCP lease | the offer is a proxy offer, or the probe ended before the lease |
+| `lease.ip` | string | the leased address | never |
+| `lease.mask` | string | the network mask in dotted form | never |
+| `lease.router` | string | the first router of the lease | the lease names none |
+| `prefix` | string | the per-device directory the files are asked for under | never |
+| `files` | array | one entry for each file asked for, in order | never; `null` in JSON and `[]` in YAML when no file was asked for |
+| `files[].name` | string | the file name | never |
+| `files[].path` | string | the path that was served, or the last one tried | never |
+| `files[].bytes` | number | the bytes received | never |
+| `files[].sha256` | string | the SHA-256 of the file | the file was not received |
+| `files[].optional` | boolean | `true` when the boot goes on without the file | never |
+| `files[].missing` | boolean | `true` when an optional file is absent | never |
+
+```json
+{
+  "offer": {
+    "server": "192.0.2.1",
+    "tftp_server": "192.0.2.1",
+    "proxy": false,
+    "option43_hex": ""
+  },
+  "lease": {
+    "ip": "192.0.2.50",
+    "mask": "255.255.255.0",
+    "router": "192.0.2.1"
+  },
+  "prefix": "0a1b2c3d/",
+  "files": [
+    {
+      "name": "config.txt",
+      "path": "0a1b2c3d/config.txt",
+      "bytes": 512,
+      "sha256": "<64 hex digits>",
+      "optional": false,
+      "missing": false
+    }
+  ]
+}
+```
+
+### `platformctl bootstrap probe rpi-http`
+
+The report is printed on stdout only when the probe succeeds.
+
+| Field | Type | Meaning | Left out when |
+|---|---|---|---|
+| `url` | string | the URL directory that holds `boot.img` and `boot.sig` | never |
+| `bytes` | number | the size of `boot.img` | never |
+| `sha256` | string | the SHA-256 of `boot.img` | never |
+| `ts` | number | the timestamp in `boot.sig`, in Unix seconds | never |
+| `target_soc` | string | the chip `boot.sig` is made for | `boot.sig` names none |
+| `ramdisk` | array of strings | the names of the files in the ramdisk | never |
+
+```json
+{
+  "url": "http://192.0.2.1/boot",
+  "bytes": 50331648,
+  "sha256": "<64 hex digits>",
+  "ts": 1767225600,
+  "target_soc": "2712",
+  "ramdisk": [
+    "config.txt",
+    "kernel8.img"
+  ]
+}
+```
 
 ---
 

@@ -171,8 +171,7 @@ func withHubForwardFilter(t *testing.T, install func(e *vpnHubZoneEnforcement, l
 }
 
 // A valid management-vpn matrix is not enforcement on its own: when the
-// vpn-hub0 forward chain fails to program, the hub stays refused (Tenant
-// Agent ruling 1028).
+// vpn-hub0 forward chain fails to program, the hub stays refused.
 func TestVPNDataPlanes_RefusesTheHubWhenTheForwardFilterFailsToProgram(t *testing.T) {
 	withHubNFTConn(t, &recordingHubConn{flushErr: errors.New("netlink refused")})
 	withHubZoneInstall(t, func(_ *ServeConfig, logger *slog.Logger) (*vpnHubZoneEnforcement, error) {

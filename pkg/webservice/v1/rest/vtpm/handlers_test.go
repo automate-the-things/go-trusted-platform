@@ -1328,6 +1328,46 @@ func TestExportBundle_ServiceError(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, writer.lastStatus)
 }
 
+func TestExportBundle_ErrorBeforeFirstByteIsNoAttachment(t *testing.T) {
+	service := &mockVTPMService{
+		exportBundleFn: func(context.Context, string, io.Writer) error {
+			return errors.New("bundle not found")
+		},
+	}
+	handlers, writer := newTestHandlers(service)
+
+	req := createRequestWithVars(http.MethodGet, "/api/v1/vtpm/bundles/b/export", nil, map[string]string{"id": "b"})
+	rec := httptest.NewRecorder()
+
+	handlers.ExportBundle(rec, req)
+
+	assert.Equal(t, http.StatusNotFound, writer.lastStatus)
+	assert.Empty(t, rec.Header().Get("Content-Disposition"))
+}
+
+func TestExportBundle_ErrorAfterFirstByteBreaksDownload(t *testing.T) {
+	service := &mockVTPMService{
+		exportBundleFn: func(_ context.Context, _ string, w io.Writer) error {
+			if _, err := w.Write(make([]byte, 64<<10)); err != nil {
+				return err
+			}
+			return errors.New("read bundle file")
+		},
+	}
+	handlers, _ := newTestHandlers(service)
+	router := mux.NewRouter()
+	router.HandleFunc("/api/v1/vtpm/bundles/{id}/export", handlers.ExportBundle)
+	srv := httptest.NewServer(router)
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/api/v1/vtpm/bundles/b/export")
+	if err == nil {
+		defer resp.Body.Close()
+		_, err = io.ReadAll(resp.Body)
+	}
+	assert.Error(t, err, "a truncated archive must not end as a complete response")
+}
+
 // Tests for ImportBundle
 
 func TestImportBundle_Success(t *testing.T) {
@@ -1412,7 +1452,10 @@ func TestValidateBundle_MissingID(t *testing.T) {
 func TestValidateBundle_ValidationFails(t *testing.T) {
 	service := &mockVTPMService{
 		validateBundleFn: func(ctx context.Context, id string) error {
-			return errors.New("checksum mismatch for tpm/tpm2-00.permall")
+			return describedError{
+				text:  "checksum mismatch for tpm/tpm2-00.permall",
+				cause: vtpm.ErrChecksumMismatch{File: "tpm/tpm2-00.permall"},
+			}
 		},
 	}
 

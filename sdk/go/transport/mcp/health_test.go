@@ -14,11 +14,13 @@
 package mcp
 
 import (
+	"context"
 	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
@@ -59,6 +61,24 @@ func TestHealthProbeReplies_DecodeAsTheRPCMessage(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, platformv1.HealthStatus_HEALTH_STATUS_DEGRADED, summary.GetStatus())
 	assert.Empty(t, summary.GetComponents())
+}
+
+// The version tool sends each field once, under its proto3 JSON name.
+func TestVersionReply_DecodesAsTheRPCMessage(t *testing.T) {
+	method := platformv1.PlatformDaemon_GetVersion_FullMethodName
+	var calls []toolCall
+	conn := provisioningTestServer(t, map[string]interface{}{
+		MethodTools()[method]: map[string]interface{}{
+			"version": "1.2.3", "buildTime": "today", "gitCommit": "abc", "goVersion": "go1", "wireVersion": 7,
+		},
+	}, &calls).Connection()
+
+	var got platformv1.GetVersionResponse
+	require.NoError(t, conn.Invoke(context.Background(), method, &platformv1.GetVersionRequest{}, &got))
+	want := &platformv1.GetVersionResponse{
+		Version: "1.2.3", BuildTime: "today", GitCommit: "abc", GoVersion: "go1", WireVersion: 7,
+	}
+	assert.True(t, proto.Equal(want, &got), "got %v", &got)
 }
 
 // A probe answer that is not the rpc's message is refused, not half-read.

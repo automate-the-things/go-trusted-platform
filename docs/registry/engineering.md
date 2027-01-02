@@ -27,8 +27,8 @@ type TrustedRegistry interface {
 }
 ```
 
-`*Registry` (`pkg/registry/registry.go`) is the single implementation. Its session
-methods are not part of the interface:
+`*Registry` (`pkg/registry/registry.go`) is the single implementation. These
+methods of it are not part of the interface:
 
 | Method | Purpose |
 |---|---|
@@ -36,6 +36,9 @@ methods are not part of the interface:
 | `InvalidateSession(clientID string)` | Drops the cached session of that client |
 | `IssueNonce(ctx context.Context) ([]byte, error)` | Hands out the challenge a quote must sign |
 | `PullMetadata(ctx context.Context, ref string) (*Image, error)` | Manifest and image config without the layers |
+| `PutBlob`, `GetBlob`, `BlobExists` | Blob storage behind the `/v2/` routes (`ocidist_backend.go`) |
+| `PutManifest`, `GetManifest`, `DeleteManifest` | Manifest storage behind the `/v2/` routes |
+| `ListRepositories`, `ListTags` | Catalog and tag list behind the `/v2/` routes |
 
 `GetSession` returns a **`*RegistrySessionView`**, not the `*RegistrySession`
 the session manager holds. The view exists so callers cannot mutate live
@@ -59,15 +62,23 @@ The four option types — `RegistryOption`, `EncryptorOption`, `StorageOption`
 and `AuthHandlerOption` — are each a `func(*T)` applied in order by its
 constructor.
 
+Some fields of the per-call options are declared and nothing reads them:
+`Timeout` and `Annotations` of `PushOptions`, and `IncludeEncrypted`, `SortBy`
+and `SortDesc` of `RegistryListOptions`. Bound a call with its context.
+
 ### Seams for substitution
 
-Three interfaces exist purely so the registry can be driven without hardware or
-a live backend. They are the fault-injection points:
+These interfaces let the registry be driven without hardware or a live backend.
+They are the fault-injection points:
 
 - `Attestor` — verifies a quote and generates a nonce for the auth handler. Test
   doubles return canned PCR values.
 - `KMSClient` — key wrap/unwrap. `LocalKMSClient` satisfies it on disk.
 - `QuicBaaSStorageClient` — persistence. `FileStorageClient` satisfies it.
+- `SigningKMSClient` — manifest signing, given with `WithSigner`. `SDKSigner`
+  satisfies it, over the two SDK interfaces `SDKKeyReader` and `SDKSignClient`.
+- `PolicyEngine` and `QuicBaaSClient` — policy decision and session store of the
+  auth handler.
 
 ---
 
@@ -112,12 +123,16 @@ a live backend. They are the fault-injection points:
    their checks both return `ErrImageNotFound`, also for an image that exists.
    Layers are encrypted only by a push with `Encrypt` set.
 7. **Concurrency is bounded by configuration, not by the caller.**
-   `max_concurrent_pulls` and `max_concurrent_pushes` gate the corresponding
-   paths; a call over the limit waits for a free slot or the end of its context.
+   `max_concurrent_pushes` gates `Push`; `max_concurrent_pulls` gates `Pull` and
+   `PullMetadata`. A call over the limit waits for a free slot or the end of its
+   context. `List`, `Delete` and the methods behind the `/v2/` routes take no
+   slot.
 8. **Push options travel as push-metadata annotations, not proto fields.**
    `overwrite`, `encrypt` (`PushAnnotationEncrypt`) and `encrypt-key-id`
    (`PushAnnotationKeyID`) set `PushOptions` in `pushOptionsOf`; only the
-   value `"true"` turns a flag on. An encrypted push stamps the manifest with
+   value `"true"` turns a flag on. Without `encrypt-key-id` an encrypted push
+   uses the key `registry-default`; if the KMS client has no key of the ID, the
+   encryptor asks it to create one. An encrypted push stamps the manifest with
    `ManifestAnnotationEncrypted` and the KMS key ID
    (`ManifestAnnotationKeyID`), which is how Push and Inspect report it.
    `sign` (`PushAnnotationSign`) sets `SignImage` and `signing-key-id`
@@ -161,19 +176,22 @@ ones a caller must handle by type:
 | `ErrInvalidSession` | The session is empty, has no ID, or belongs to another client (auth handler) | yes |
 | `ErrImageNotFound` / `ErrManifestNotFound` / `ErrBlobNotFound` | Reference resolves to nothing | n/a |
 | `ErrImageAlreadyExists` | Push would overwrite without `--overwrite` | n/a |
-| `ErrStorageError` | The storage client failed; wraps the cause | yes |
+| `ErrStorageError` | The storage client failed, or a stored document could not be encoded or decoded; wraps the cause | yes |
 | `ErrStorageNotConfigured` | The registry was built without storage | yes |
 | `ErrRegistryClosed` | A call after `Close` | yes |
+| `ErrRegistryNotInitialized` | A call on a `Registry` that `NewRegistry` did not build | yes |
 | `ErrDigestMismatch` | Computed digest differs from the descriptor | yes |
 | `ErrInvalidDigest` / `ErrInvalidImageRef` / `ErrInvalidManifest` | Malformed input | yes |
 | `ErrImageEmpty` | Push carried no layers | yes |
 | `ErrEncryptionNotConfigured` | `--encrypt` with no encryption backend | yes |
 | `ErrSigningNotConfigured` | `--sign` with no signer; gRPC `FailedPrecondition`, never `Internal` | yes |
 | `ErrManifestSigningFailed` | The KMS refused to sign; nothing is stored. Wraps `ErrSigningKeyUnavailable` or `ErrSigningKeyUnsupported` when the key is the cause | yes |
+| `ErrSigningClientRequired` | `NewSDKSigner` was given a nil client | yes |
+| `ErrInvalidSigningRequest` | The signer was given an empty key ID, or a digest that is not 32 bytes | yes |
 | `ErrEncryptionFailed` / `ErrDecryptionFailed` | Crypto operation failed | yes |
 | `ErrUnsupportedEnvelopeVersion` | A stored layer envelope has a version other than 2 | yes |
 | `ErrKeyNotFoundLocal` / `ErrKeyCreationFailed` / `ErrKeyWrapFailed` / `ErrKeyUnwrapFailed` | KMS path failures | yes |
-| `ErrInvalidConfig` | Configuration rejected at construction | yes |
+| `ErrInvalidConfig` | Configuration rejected at construction, or `EncryptImage` called with an empty key ID | yes |
 | `ErrNilClient` / `ErrNilContext` | Programming errors caught at the boundary | yes |
 
 `ErrImageExists`, `ErrKeyNotFound`, `ErrQuicBaaSConnection` and
@@ -185,8 +203,10 @@ branch to `VerifyClient` or to the encryption envelope, the default arm must
 deny.
 
 **Crossing the transport boundary.** The gRPC adapter maps these to status
-codes; REST maps them to the structured error envelope in
-`pkg/webservice/v1/response`. A registry service that is not wired into the
+codes; `/api/v1/compute/images` maps them to the structured error envelope in
+`pkg/webservice/v1/response`, and `/v2/` answers in the error format of the OCI
+Distribution specification (`writeOCIError`,
+`pkg/webservice/v1/rest/registry/ocidist.go`). A registry service that is not wired into the
 daemon returns **HTTP 503 with a structured "not configured" envelope** on
 every `/api/v1/compute/images` route of the web service — that is deliberate (`requireService` in `computeImagesRoutes`,
 `pkg/webservice/v1/router.go`),
@@ -250,8 +270,9 @@ configuration. `FileStorageClient` holds the daemon's blobs
 
 `encryptContent`/`decryptContent` (`encryption.go`) and
 `LocalKMSClient.Encrypt`/`Decrypt` (`local_kms.go`) hold no cipher of their own.
-They call `Seal` and `Open` of `pkg/crypto/aesgcm`, which work under
-`GODEBUG=fips140=only`. Both write the same framing:
+They call `Seal` and `Open` of `pkg/crypto/aesgcm`. Built on the Go Cryptographic
+Module v1.26.0, NIST certificate 5581, run in its approved mode. Both write the
+same framing:
 
 ```
 nonce (12) || ciphertext || tag (16)
@@ -291,9 +312,9 @@ images arrive encrypted in the ocicrypt encrypted-layer format.
 |---|---|---|
 | Unit | `pkg/registry/*_test.go` | Digest handling, envelope encryption, session expiry, error mapping |
 | Integration | `test/integration/registry/` | End-to-end push/pull against a running daemon |
-| Transport parity | see [api.md](api.md) | REST, gRPC, MCP, Unix, embedded |
+| Transport parity | `TestRegistryMultiProtocol` in `test/integration/registry/` | The same scenarios through the CLI, REST, gRPC, QUIC, MCP and Unix adapters; [api.md](api.md) says what each transport carries |
 
-Fault-injection seams are the three interfaces in §1: substitute `Attestor` to
+Fault-injection seams are the interfaces in §1: substitute `Attestor` to
 force `ErrInvalidQuote`, `KMSClient` to force `ErrKeyUnwrapFailed`, and the
 storage client to force `ErrBlobNotFound` and `ErrStorageError`.
 
@@ -305,8 +326,10 @@ storage client to force `ErrBlobNotFound` and `ErrStorageError`.
   accepted client with its ID; a refusal is returned as a typed error and the
   caller must log it. **Attestation evidence and quotes are
   not logged** — they are attestation material, and a log is not a trust store.
-- REST responses go through `pkg/webservice/v1/response`, so status codes and
-  error envelopes are uniform with the rest of the platform.
+- Responses of `/api/v1/compute/images` go through `pkg/webservice/v1/response`,
+  so status codes and error envelopes are uniform with the rest of the platform.
+  The exception is a pull in the `application/x-trusted-platform-image` format,
+  which returns the image document itself. The `/v2/` routes use the OCI format.
 - `platformctl registry status` shows health, version, uptime and the number of
   images. The daemon reports the storage component only, so `--metrics`,
   `--attestation` and `--encryption` add nothing.

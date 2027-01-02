@@ -15,7 +15,6 @@ package dns
 
 import (
 	"net/http"
-	"strings"
 
 	"github.com/gorilla/mux"
 	"google.golang.org/protobuf/proto"
@@ -24,11 +23,8 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/internal/protorest"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	dnssvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/dns"
 )
-
-// recordTypePrefix is the prefix every RecordType enum name carries. A path
-// or query type may be the bare mnemonic ("A") or the enum name.
-const recordTypePrefix = "RECORD_TYPE_"
 
 // DNSHandlers serves /api/v1/dns. Each handler decodes a JSON body into the
 // matching protobuf request, merges in path variables and query parameters,
@@ -77,18 +73,11 @@ func (h *DNSHandlers) decode(w http.ResponseWriter, r *http.Request, req proto.M
 // parseRecordType maps a mnemonic ("A", "aaaa") or an enum name
 // ("RECORD_TYPE_A") to its RecordType. An empty value is unspecified.
 func parseRecordType(value string) (platformv1.RecordType, error) {
-	if value == "" {
-		return platformv1.RecordType_RECORD_TYPE_UNSPECIFIED, nil
-	}
-	name := strings.ToUpper(value)
-	if !strings.HasPrefix(name, recordTypePrefix) {
-		name = recordTypePrefix + name
-	}
-	parsed, ok := platformv1.RecordType_value[name]
-	if !ok || parsed == int32(platformv1.RecordType_RECORD_TYPE_UNSPECIFIED) {
+	parsed, ok := dnssvc.ParseRecordType(value)
+	if !ok {
 		return platformv1.RecordType_RECORD_TYPE_UNSPECIFIED, &ErrInvalidRecordType{Type: value}
 	}
-	return platformv1.RecordType(parsed), nil
+	return parsed, nil
 }
 
 // queryRecordType reads the type query parameter, keeping current when the

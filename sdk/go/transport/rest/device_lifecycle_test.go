@@ -38,9 +38,9 @@ func TestDeviceLifecycle_RoutesToTheTransitionEndpoints(t *testing.T) {
 		wantPath   string
 	}{
 		{"disable", "/platform.v1.DeviceService/DisableDevice",
-			&platformv1.DisableDeviceRequest{DeviceId: "42", Reason: "rma pending"}, "/api/v1/devices/42/disable"},
+			&platformv1.DisableDeviceRequest{DeviceId: "42", Reason: "rma pending"}, "/api/v1/platform/devices/42/disable"},
 		{"enable", "/platform.v1.DeviceService/EnableDevice",
-			&platformv1.EnableDeviceRequest{DeviceId: "42"}, "/api/v1/devices/42/enable"},
+			&platformv1.EnableDeviceRequest{DeviceId: "42"}, "/api/v1/platform/devices/42/enable"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

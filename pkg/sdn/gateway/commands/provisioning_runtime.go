@@ -164,8 +164,9 @@ func (v *edgeRuntimeVerifier) Attest(ctx context.Context, deviceID uint64, chall
 }
 
 // wireProvisioningRuntime points the dhcp section's allocator at platformd's
-// IPAM, only in the gatewayd that runs the section: a process that hosts
-// another service dials nothing for it.
+// IPAM and the edge section's verifier at its device service, only in the
+// gatewayd that runs the section: a process that hosts another service dials
+// nothing for it. The host runtime holds the connection and closes it.
 func wireProvisioningRuntime(ctx context.Context, cfg *ServeConfig, anchor *trust.Anchor, host *gateway.HostRuntime) error {
 	if host == nil || cfg == nil || cfg.Gateway == nil {
 		return nil
@@ -178,6 +179,7 @@ func wireProvisioningRuntime(ctx context.Context, cfg *ServeConfig, anchor *trus
 	if err != nil {
 		return err
 	}
+	host.ProvisioningPlatform = client
 	if dhcpHere {
 		host.DHCPAllocator = newDHCPRuntimeAllocator(sdkgateway.NewClientFromGRPC(client.Gateway()))
 	}
@@ -462,6 +464,11 @@ func (a *dhcpRuntimeAllocator) CreatePool(context.Context, *ipam.Pool) error {
 // UpdatePool is pool administration, which stays with the control plane.
 func (a *dhcpRuntimeAllocator) UpdatePool(context.Context, *ipam.Pool) error {
 	return &ErrDHCPIPAMUnsupported{Verb: "UpdatePool"}
+}
+
+// ModifyPool is pool administration, which stays with the control plane.
+func (a *dhcpRuntimeAllocator) ModifyPool(context.Context, string, func(*ipam.Pool) error) (*ipam.Pool, error) {
+	return nil, &ErrDHCPIPAMUnsupported{Verb: "ModifyPool"}
 }
 
 // DeletePool is pool administration, which stays with the control plane.

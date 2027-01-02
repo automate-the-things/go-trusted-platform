@@ -16,6 +16,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/diskimage/uboot"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/diskimage/virtkernel"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/iso"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/seedtrust"
 )
 
 // bakedPlatformConfigName is the platform config StageMedia bakes onto the
@@ -155,6 +156,14 @@ func Create(ctx context.Context, cfg *BuildConfig) (*Result, error) {
 	if err := resolved.validateManifestKey(); err != nil {
 		return nil, &StageError{Step: "configuration", Err: err}
 	}
+	// The key file is read here, once: a file that holds anything but public
+	// keys is refused before the build does anything.
+	var seedTrustKeys [][]byte
+	if resolved.SeedTrustKey != "" {
+		if seedTrustKeys, err = seedtrust.ReadKeyFile(resolved.SeedTrustKey); err != nil {
+			return nil, &StageError{Step: "configuration", Err: err}
+		}
+	}
 	// A measured (Secure Boot) build asked to register its manifest with no
 	// reference-values registrar is refused here, before preflight,
 	// staging, removeManifest or assembly touch the output, so the earlier
@@ -182,6 +191,11 @@ func Create(ctx context.Context, cfg *BuildConfig) (*Result, error) {
 	staged, err := StageMedia(ctx, cfg)
 	if err != nil {
 		return nil, err
+	}
+	if seedTrustKeys != nil {
+		if err := stageSeedTrustKey(staged.MediaDir, seedTrustKeys); err != nil {
+			return nil, &StageError{Step: "staging the seed trust key", Err: err}
+		}
 	}
 	c, target, workDir, mediaDir, art, kernel := staged.config, staged.Target, staged.WorkDir, staged.MediaDir, staged.UBoot, staged.Kernel
 
@@ -328,7 +342,7 @@ func (c *BuildConfig) assembleInContainer(ctx context.Context, mediaDir, output 
 	}
 	command := []string{
 		installer, "diskimage", "assemble",
-		"--platform-config", containerMediaMount + "/configs/" + bakedPlatformConfigName,
+		"--platform-config", containerMediaMount + "/" + mediaConfigsDir + "/" + bakedPlatformConfigName,
 		"--output", containerWorkMount + "/" + filepath.Base(output),
 		"--size", strconv.Itoa(c.SizeMB),
 	}

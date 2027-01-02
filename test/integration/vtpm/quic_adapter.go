@@ -1152,10 +1152,10 @@ func (q *QUICAdapter) ValidateBundle(ctx context.Context, opts ValidateBundleOpt
 		return nil, ErrQUICVTPMDecodeFailed{Operation: "ValidateBundle", Err: err}
 	}
 
-	// The server returns StatusOK even for validation failures, encoding the
-	// result in the Valid flag and Errors slice. When the bundle does not exist
-	// or validation fails, surface an error so callers can distinguish success
-	// from failure without inspecting the result struct.
+	// The server returns StatusOK for a bundle that it read and found invalid,
+	// encoding the result in the Valid flag and Errors slice. Surface an error
+	// so callers can distinguish success from failure without inspecting the
+	// result struct.
 	if !validateResp.Valid && len(validateResp.Errors) > 0 {
 		return nil, ErrQUICVTPMValidationFailed{
 			BundleID: opts.ID,

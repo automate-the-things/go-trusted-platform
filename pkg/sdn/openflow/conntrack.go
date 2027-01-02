@@ -245,12 +245,13 @@ func (a *ActionCT) MarshalBinary() ([]byte, error) {
 }
 
 // ActionNAT represents the Nicira NAT action (struct nx_action_nat). It is
-// only legal nested inside an ActionCT with the commit flag set.
+// only legal nested inside an ActionCT with the commit flag set. The address
+// range is IPv4 or IPv6, as RangePresent says; the two never mix.
 type ActionNAT struct {
 	Flags        uint16 // Zero or more NXNATF* flags
 	RangePresent uint16 // NXNATRange* bits describing the variable part
-	IPv4Min      netip.Addr
-	IPv4Max      netip.Addr
+	AddrMin      netip.Addr
+	AddrMax      netip.Addr
 	ProtoMin     uint16
 	ProtoMax     uint16
 }
@@ -262,8 +263,8 @@ type ActionNAT struct {
 func NewActionNATSrc(min, max netip.Addr, pmin, pmax uint16) *ActionNAT {
 	a := &ActionNAT{
 		Flags:    NXNATFSrc,
-		IPv4Min:  min,
-		IPv4Max:  max,
+		AddrMin:  min,
+		AddrMax:  max,
 		ProtoMin: pmin,
 		ProtoMax: pmax,
 	}
@@ -276,7 +277,7 @@ func NewActionNATSrc(min, max netip.Addr, pmin, pmax uint16) *ActionNAT {
 func NewActionNATDst(addr netip.Addr, port uint16) *ActionNAT {
 	a := &ActionNAT{
 		Flags:    NXNATFDst,
-		IPv4Min:  addr,
+		AddrMin:  addr,
 		ProtoMin: port,
 	}
 	a.RangePresent = natRangePresent(addr, netip.Addr{}, port, 0)
@@ -287,10 +288,10 @@ func NewActionNATDst(addr netip.Addr, port uint16) *ActionNAT {
 func natRangePresent(min, max netip.Addr, pmin, pmax uint16) uint16 {
 	var present uint16
 	if min.IsValid() {
-		present |= NXNATRangeIPv4Min
+		present |= natAddrBit(min, NXNATRangeIPv4Min, NXNATRangeIPv6Min)
 	}
 	if max.IsValid() && max != min {
-		present |= NXNATRangeIPv4Max
+		present |= natAddrBit(max, NXNATRangeIPv4Max, NXNATRangeIPv6Max)
 	}
 	if pmin > 0 {
 		present |= NXNATRangeProtoMin
@@ -301,6 +302,44 @@ func natRangePresent(min, max netip.Addr, pmin, pmax uint16) uint16 {
 	return present
 }
 
+// natAddrBit picks the range bit of the address's family
+func natAddrBit(addr netip.Addr, v4, v6 uint16) uint16 {
+	if addr.Is4() {
+		return v4
+	}
+	return v6
+}
+
+// natAddrs returns the encoded address range. It refuses a range of two
+// families, and an address that is not of the family its range bit names.
+func (a *ActionNAT) natAddrs() ([]byte, error) {
+	const (
+		v4Bits = NXNATRangeIPv4Min | NXNATRangeIPv4Max
+		v6Bits = NXNATRangeIPv6Min | NXNATRangeIPv6Max
+	)
+	if a.RangePresent&v4Bits != 0 && a.RangePresent&v6Bits != 0 {
+		return nil, ErrInvalidAction
+	}
+	var data []byte
+	for _, bound := range []struct {
+		addr   netip.Addr
+		v4, v6 uint16
+	}{
+		{a.AddrMin, NXNATRangeIPv4Min, NXNATRangeIPv6Min},
+		{a.AddrMax, NXNATRangeIPv4Max, NXNATRangeIPv6Max},
+	} {
+		is4 := a.RangePresent&bound.v4 != 0
+		is6 := a.RangePresent&bound.v6 != 0
+		if is4 && !bound.addr.Is4() || is6 && (!bound.addr.Is6() || bound.addr.Is4In6()) {
+			return nil, ErrInvalidAction
+		}
+		if is4 || is6 {
+			data = append(data, bound.addr.AsSlice()...)
+		}
+	}
+	return data, nil
+}
+
 // Length returns the action length (fixed part plus range values, padded to 8 bytes)
 func (a *ActionNAT) Length() uint16 {
 	length := natActionFixedLength
@@ -309,6 +348,12 @@ func (a *ActionNAT) Length() uint16 {
 	}
 	if a.RangePresent&NXNATRangeIPv4Max != 0 {
 		length += 4
+	}
+	if a.RangePresent&NXNATRangeIPv6Min != 0 {
+		length += 16
+	}
+	if a.RangePresent&NXNATRangeIPv6Max != 0 {
+		length += 16
 	}
 	if a.RangePresent&NXNATRangeProtoMin != 0 {
 		length += 2
@@ -321,14 +366,9 @@ func (a *ActionNAT) Length() uint16 {
 
 // MarshalBinary encodes the NAT action
 func (a *ActionNAT) MarshalBinary() ([]byte, error) {
-	if a.RangePresent&(NXNATRangeIPv6Min|NXNATRangeIPv6Max) != 0 {
-		return nil, ErrInvalidAction
-	}
-	if a.RangePresent&NXNATRangeIPv4Min != 0 && !a.IPv4Min.Is4() {
-		return nil, ErrInvalidAction
-	}
-	if a.RangePresent&NXNATRangeIPv4Max != 0 && !a.IPv4Max.Is4() {
-		return nil, ErrInvalidAction
+	addrs, err := a.natAddrs()
+	if err != nil {
+		return nil, err
 	}
 
 	length := a.Length()
@@ -346,16 +386,7 @@ func (a *ActionNAT) MarshalBinary() ([]byte, error) {
 
 	// Variable range values, in range_present bit order
 	offset := natActionFixedLength
-	if a.RangePresent&NXNATRangeIPv4Min != 0 {
-		ipBytes := a.IPv4Min.As4()
-		copy(data[offset:offset+4], ipBytes[:])
-		offset += 4
-	}
-	if a.RangePresent&NXNATRangeIPv4Max != 0 {
-		ipBytes := a.IPv4Max.As4()
-		copy(data[offset:offset+4], ipBytes[:])
-		offset += 4
-	}
+	offset += copy(data[offset:], addrs)
 	if a.RangePresent&NXNATRangeProtoMin != 0 {
 		ByteOrder.PutUint16(data[offset:offset+2], a.ProtoMin)
 		offset += 2

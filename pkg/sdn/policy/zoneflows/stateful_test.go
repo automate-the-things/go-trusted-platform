@@ -52,7 +52,8 @@ func TestCompileStatefulMatrixRules_Golden(t *testing.T) {
 	// No table-20 base miss: non-IP traffic bypasses conntrack through the
 	// gateway pipeline's own table-20 miss (#614).
 	want := []FlowRule{
-		// control-plane (VLAN 100, ct zone 11): gate + scaffolding.
+		// control-plane (VLAN 100, ct zone 11): mark, gate + scaffolding.
+		{Table: 0, Priority: 1, Match: "dl_vlan=100", Actions: "load:0x64->NXM_NX_PKT_MARK[],goto_table:10"},
 		{Table: 20, Priority: 100, Match: "dl_vlan=100,dl_type=0x0800", Actions: "ct(table=21,zone=11)"},
 		{Table: 20, Priority: 100, Match: "dl_vlan=100,dl_type=0x86dd", Actions: "ct(table=21,zone=11)"},
 		{Table: 20, Priority: 200, Match: "dl_vlan=100,dl_type=0x86dd,nw_proto=58,icmp_type=133", Actions: "goto_table:30"},
@@ -68,7 +69,8 @@ func TestCompileStatefulMatrixRules_Golden(t *testing.T) {
 		{Table: 21, Priority: 100, Match: "ct_state=+new+trk,dl_vlan=100,dl_type=0x0800,nw_dst=192.0.2.0/24", Actions: "ct(commit,zone=11),goto_table:30"},
 		{Table: 21, Priority: 100, Match: "ct_state=+new+trk,dl_vlan=100,dl_type=0x0800,nw_dst=198.51.100.0/24", Actions: "ct(commit,zone=11),goto_table:30"},
 
-		// backup (VLAN 200, ct zone 22): gate + scaffolding.
+		// backup (VLAN 200, ct zone 22): mark, gate + scaffolding.
+		{Table: 0, Priority: 1, Match: "dl_vlan=200", Actions: "load:0xc8->NXM_NX_PKT_MARK[],goto_table:10"},
 		{Table: 20, Priority: 100, Match: "dl_vlan=200,dl_type=0x0800", Actions: "ct(table=21,zone=22)"},
 		{Table: 20, Priority: 100, Match: "dl_vlan=200,dl_type=0x86dd", Actions: "ct(table=21,zone=22)"},
 		{Table: 20, Priority: 200, Match: "dl_vlan=200,dl_type=0x86dd,nw_proto=58,icmp_type=133", Actions: "goto_table:30"},
