@@ -53,6 +53,10 @@ var sharedWithLowerLayer = []string{
 	"/api/v1/ca/crl",
 	"/api/v1/ca/sign-csr",
 	"/api/v1/capabilities",
+	// The platform served this path first, and platformd registers go-xkms's
+	// routes on no router of its own. The entry goes with the pin that selects
+	// a go-xkms release without that route.
+	"/api/v1/cluster/status",
 	"/api/v1/piv/slots/{}/generate",
 	"/api/v1/piv/slots/{}/import",
 	"/api/v1/platform/status",
