@@ -220,11 +220,15 @@ other gateway processes produce. A producer hands its routes over with
 The `tunnels` service in `datapath` sends the routes and rules of the uplinks and
 tunnels to `rib` (`UplinkManager` in `pkg/sdn/tunnel`).
 
-Not implemented: the BGP speaker in `pkg/sdn/bgp` sends `rib` no route.
+The BGP speaker of the `transit` service sends `rib` the best paths it learned,
+for the main table (`ribProducer` in `pkg/sdn/bgp`). It advertises a learned
+route only while `WatchInstalled` names it installed. While `rib` is away, what
+the speaker advertised stays advertised and no newly learned route is added.
 
 `WatchInstalled` streams to a producer which of its routes the kernel holds, and
 each change, a route removed by hand or lost with its link included. `rib` does
-not put such a route back; its producer sends it again.
+not put such a route back; its producer sends it again. The BGP speaker does so
+every 10 seconds while the route is not installed.
 
 ### Retention across `rib` failure
 
@@ -265,7 +269,8 @@ stale when the deadline passes.
 The end of the connection a producer last registered on makes the producer lost.
 Where one `gatewayd` runs every service, `tunnels` tells `rib` of its planned
 stop. A `tunnels` in its own process withdraws its routes and rules before it
-closes its connection.
+closes its connection. The BGP speaker withdraws its routes at a planned stop in
+both cases.
 
 Not implemented: `RouteService` has no method that announces a planned stop.
 When the `rib` process stops before `datapath`, the routes and rules of `tunnels`
@@ -278,8 +283,13 @@ The BGP speaker advertises the graceful restart capability by default
 (`DefaultGracefulRestartTime`). It sets the capability in its global
 configuration, on each peer and for each address family of the peer.
 
-Not implemented: retaining the kernel routes of the speaker while it restarts.
-The speaker does not send its routes to the `rib` process of section (d) yet.
+`rib` keeps the kernel routes of a `bgp` process that died, as section (d)
+describes, until `bgp` has started again.
+
+Not implemented: keeping them until the peers have sent their routes again. A
+started speaker ends its synchronization at once, with no learned route, so `rib`
+removes the routes of the earlier process and installs each again when it is
+learned.
 
 ## (f) The IPC seam over the platform local transport
 
@@ -366,4 +376,5 @@ its caller, `platformd`, is not a child of the supervisor.
 
 - The move of the process classes to node-agent units, described under
   [Current state](#current-state).
-- The producers of section (d), and with them the route retention of section (e).
+- The retention of the kernel routes over a restart of `bgp`, described in
+  section (e).

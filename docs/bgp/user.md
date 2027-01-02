@@ -91,6 +91,8 @@ are in
 - `announce:` does not announce anything. It is the default export allowlist
   for any peer without an `export-allow`. An `announce:` prefix that overlaps
   the anycast prefix is refused (`ErrAnycastConfigInvalid`).
+- A route the gateway learned from a peer is passed on to a peer whose allowlist
+  admits it, and only while the kernel holds the route ([§9](#9-learned-routes)).
 - `platformctl sdn gateway bgp announce` answers "not configured", because
   `platformd` holds no speaker ([api.md §2](api.md#2-behaviour-on-main)).
 
@@ -170,3 +172,29 @@ down; a warning is logged at 80%
 - When the gateway runs its services as supervised processes, a crashed
   bgp process is restarted with backoff, at most 5 times in 5 minutes. See
   [gateway architecture](../gateway/architecture.md).
+- A speaker that starts has no learned routes yet. The routes of the earlier
+  process leave the kernel, and each comes back when a peer has sent it again.
+- When the `rib` process restarts, the speaker keeps advertising what it
+  advertised, and sends `rib` its routes again. A newly learned route is not
+  advertised until `rib` is back.
+
+## 9. Learned routes
+
+The transit speaker puts the unicast routes it accepts from its peers into the
+kernel's main table, through the gateway's `rib` service. They carry protocol
+241, and metric 20 for an external peer or 200 for a peer with the gateway's own
+ASN:
+
+```bash
+ip route show proto 241
+```
+
+- A learned route is advertised to other peers only while the kernel holds it,
+  and only to a peer whose `export-allow` admits it. It follows a change in the
+  kernel after about one second.
+- A route the kernel refuses, or that is deleted by hand, is withdrawn from the
+  peers. The speaker offers it to the kernel again every 10 seconds, so a route
+  whose next hop becomes reachable needs no action.
+- A route of another program with the same prefix and metric is left alone, and
+  the learned route is then not installed.
+- A normal stop of the transit service removes its routes from the kernel.

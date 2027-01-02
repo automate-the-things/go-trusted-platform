@@ -14,14 +14,21 @@ All paths are relative to `pkg/sdn/bgp/` unless they say otherwise.
 
 | Symbol | Behaviour |
 |---|---|
-| `NewSpeaker(cfg, logger, opts...)` | Builds a speaker. The options are `WithPeerStateCallback`, `WithRouteReceivedCallback` and `WithBGPServer` |
+| `NewSpeaker(cfg, logger, opts...)` | Builds a speaker. The options are `WithPeerStateCallback`, `WithRouteReceivedCallback`, `WithBGPServer` and `WithRouteOwner` |
 | `Start` | Starts GoBGP, then sets up the global config, graceful restart, keychains, policies and policy assignments. It adds no peers and originates no paths. A second call returns `ErrSpeakerAlreadyRunning` |
 | `Stop` | Stops BGP and the server. On a stopped speaker it returns `ErrSpeakerNotStarted`. A `StopBgp` failure is logged, not returned |
 | `AddPeer` / `DeletePeer` / `GetPeer` / `ListPeers` / `GetPeerState` | Neighbor management |
-| `ResetPeer` / `EnablePeer` / `DisablePeer` | Session control |
+| `ResetPeer` / `EnablePeer` / `DisablePeer` | Session control. A soft reset names its `ResetDirection`: `ResetBoth`, `ResetInbound` or `ResetOutbound`. A hard reset ends the session, whatever the direction |
 | `AddPath` / `DeletePath` / `GetRIB` | RIB access |
 | `WatchEvent` | Best-path and peer event stream |
 | `GetServerInfo` / `IsStarted` / `Config` | Introspection |
+
+### Route owner (`rib_producer.go`)
+
+- `RouteOwner` is the owner of the kernel's routes as the speaker calls it. The
+  `rib` service satisfies it, in the same process or behind its socket.
+- `WithRouteOwner(owner)` makes the speaker a producer of routes (§2). gatewayd
+  sets it on the transit speaker. The overlay speaker has no route owner.
 
 ### EVPN (`evpn.go`, `evpn_rt.go`)
 
@@ -59,6 +66,22 @@ them. `NewRPKIValidator` (`rpki.go`) is built by gatewayd's anycast owner
   the anycast owner calls `AddPath` and `DeletePath` for its prefix
   (`anycast.SpeakerRouter`). An `announce` prefix that overlaps it is refused
   with `ErrAnycastConfigInvalid`.
+- **A learned route is advertised only while it is installed.** With a route
+  owner, the export statements of a peer accept a learned unicast prefix only
+  while the owner's feed names it installed and the peer's export allowlist
+  admits it (`installedFor`). A path the speaker originates itself needs the
+  allowlist alone. `export-default-accept` drops the allowlist, not the
+  condition on the installed routes.
+- **The condition stands before the first session.** `Start` installs the
+  policies with an empty set of installed routes, and peers are added after it.
+- **One reset for a batch.** The export gate (`exportGate`) gathers the changes
+  of one second (`exportGateWait`), sets the policies once and then asks GoBGP
+  for one outbound soft reset of all peers. A reset that fails is tried again.
+  The peers are sent again what they already hold.
+- **The speaker hands over its best paths only.** A learned route goes to the
+  main table with one next hop, and as an internal route when its peer has the
+  speaker's own ASN. A path without a next hop the kernel can use is logged and
+  not handed over (`learnedRoute`).
 - **An outbound-only speaker opens no listener.** `OutboundOnly` sets GoBGP's
   listen port to -1. A passive peer on such a speaker is refused with
   `ErrPassivePeerWithoutListener` by `BGPConfig.Validate` and again by
@@ -96,6 +119,8 @@ All are typed values in `errors.go`.
 | `ErrPassivePeerWithoutListener` | Passive peer on an outbound-only speaker |
 | `ErrSecretResolverRequired` / `ErrSecretResolutionFailed` / `ErrSecretEmpty` | Secret resolution |
 | `ErrBFDIntervalTooShort` | A BFD interval below 50 ms |
+| `ErrResetDirectionUnknown` | `ResetPeer` with a `ResetDirection` that does not exist |
+| `ErrRouteFeedGap` | The feed of installed routes skips a message. The producer opens the feed again (§8) |
 | `ErrTCPAOSessionBindingUnsupported` | `AddPeer` of a `tcp-ao` peer (§4) |
 | `ErrLocalPrefInvalid` / `ErrPrependInvalid` / `ErrCommunityInvalid` / `ErrAttributeDirectionInvalid` | Attribute policy validation |
 
@@ -302,6 +327,15 @@ best-path watch delivers.
 | The anycast owner ends by itself | Its prefix is withdrawn and the transit service becomes unhealthy |
 | Overlay handler or VNI join fails after the speaker started | The overlay EVPN speaker is stopped (`stopOverlaySpeaker`) |
 | Service stop | Transit `Stop` with no speaker returns nil. Overlay `Stop` stops its speaker |
+| A learned route is not installed, or the kernel loses it | It is withdrawn from the peers. The producer sends it to the route owner again every 10 seconds (`routeMissingRetry`) |
+| The feed of installed routes ends or skips a message | The producer opens it again. What was installed by the earlier feed holds until the new snapshot is complete |
+| The route owner goes away | What is advertised stays, and no newly learned route is advertised. The producer tries again after 100 ms, and then at growing intervals of up to 5 seconds. On the new session it sends every learned route again |
+| The speaker stops | It stops BGP, and then withdraws its routes from the route owner within 5 seconds (`routeOwnerPatience`) |
+
+**A restarted speaker.** The speaker ends its synchronization with the route
+owner as soon as it has sent the routes it has learned. After a start it has
+learned none, so the owner removes the routes of the earlier process, and
+installs each again when a peer has sent it.
 
 **Supervised mode.** The gateway can run the transit service in a separate
 `bgp` process class whose only capability is `CAP_NET_BIND_SERVICE`, and
@@ -355,10 +389,16 @@ Run them with `make test-pkg PKG=./pkg/sdn/bgp/`.
 | `rtc_dynamic_gobgp_test.go` | Against real GoBGP: RT-constrain filtering of EVPN routes, and dynamic neighbors admitting only the fabric prefix |
 | `speaker_test.go`, `peer_test.go`, `peer_extended_test.go` | Speaker lifecycle and peer management |
 | `v4_migration_test.go` | Config validation and defaults, `ResolveSecrets`, keychains and policy installed at start, the peer's policy, BFD and prefix limit, and the TCP-AO refusal (`TestSpeaker_TCPAOPeerIsRefusedUntilGoBGPBindsIt`) |
+| `rib_producer_test.go` | The producer and the export gate against a fake route owner: a new session, a gap in the feed, a route that is not installed, a planned stop, one reset for a batch, a refused reset; the gate against live GoBGP sessions |
 | `attributes_test.go`, `announce_test.go`, `bfd_state_test.go` | Attribute actions, `announce` defaults, BFD state |
 | `evpn_test.go`, `evpn_rt_test.go`, `evpn_mobility_test.go` | EVPN manager, route-target derivation, MAC mobility |
 | `dampening_test.go`, `rpki_test.go`, `transit_test.go` | Flap dampening, RPKI validation and the transit manager |
 | `policy_test.go`, `types_test.go`, `errors_test.go`, `speaker_source_test.go` | Policy sets and route-target patterns, config types and their validation, error values, path source IDs |
+
+`test/integration/sdn/bgp_restart_netns_test.go` runs the speaker with `rib` and
+a real kernel in a network namespace: a learned route is advertised only when it
+is installed and allowed, a route the kernel loses is withdrawn alone, and a
+killed `rib` changes nothing that is advertised. It requires root.
 
 The transport side is proved in `pkg/api/daemon`.
 `gateway_bgp_withdraw_rest_sdk_test.go` drives the SDK's REST client against
