@@ -2620,7 +2620,7 @@ type TPM2UnsealResponse struct {
 ```go
 type TPM2NVReadRequest struct {
     Index    uint32 `codec:"index"`
-    Size     uint16 `codec:"size"`     // 0 reads the whole index
+    Size     uint16 `codec:"size"`     // 0 reads from offset to the end
     Offset   uint16 `codec:"offset"`
     Password string `codec:"password"`
 }
