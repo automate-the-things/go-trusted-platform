@@ -98,10 +98,17 @@ func ensureNetworkZoneSubdomain(
 	subZoneName := fmt.Sprintf("%s.%s.", networkZone, domain)
 	id := util.NewID([]byte(subZoneName))
 
-	// Idempotent: skip if already present.
-	existing, err := zDAO.Get(ctx, id)
-	if err == nil && existing != nil {
+	zoneChangeMu.Lock()
+	defer zoneChangeMu.Unlock()
+
+	// Idempotent: skip if already present. A failed read does not show that
+	// the zone is missing, and a save would replace it.
+	_, err := readStoredZone(ctx, zDAO, id)
+	if err == nil {
 		return nil
+	}
+	if !isConfirmedMiss(err) {
+		return &ZoneError{Op: "look up", Zone: subZoneName, Err: err}
 	}
 
 	// Build the minimal sub-zone required for the DNS server to answer

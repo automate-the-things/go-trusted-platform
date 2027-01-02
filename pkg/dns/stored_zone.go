@@ -15,12 +15,21 @@ package dns
 
 import (
 	"context"
+	"errors"
+	"sync"
 
 	"github.com/jeremyhahn/go-trusted-platform/internal/storagelookup"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/dao"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 )
+
+// zoneChangeMu is held from the read of a zone to its save by everything that
+// changes a stored zone: the service's calls and the plugin's. A save writes
+// the whole zone, so without it one of two parallel changes would undo the
+// other, and both would save the same SOA serial. The plugin and every service
+// of the process write to one store, so they share one lock.
+var zoneChangeMu sync.Mutex
 
 // readStoredZone reads the zone stored under id for a caller that saves it
 // again. A save replaces the whole zone, so the read must not answer with an
@@ -41,4 +50,33 @@ func readStoredZone(ctx context.Context, zones dao.ZoneDAO, id uint64) (*entitie
 		return nil, quicbaas.ErrNotFound{EntityType: "Zone", ID: id}
 	}
 	return zone, nil
+}
+
+// findStoredZone reads the named zone as readStoredZone does, under id, the ID
+// it would be stored under now, or under the ID the store finds the name by: a
+// configured zone keeps the explicit ID its configuration gives it. The zone
+// is nil when none of the name is stored. The caller holds zoneChangeMu.
+func findStoredZone(ctx context.Context, zones dao.ZoneDAO, name string, id uint64) (*entities.Zone, error) {
+	ids := []uint64{id}
+	indexed, err := zones.GetByName(ctx, name)
+	var missing quicbaas.ErrNotFoundByIndex
+	if err != nil && !errors.As(err, &missing) {
+		return nil, err
+	}
+	if err == nil && indexed != nil && indexed.ID != id {
+		ids = append(ids, indexed.ID)
+	}
+	for _, id := range ids {
+		zone, err := readStoredZone(ctx, zones, id)
+		if isConfirmedMiss(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if equalNames(zone.Name, name) {
+			return zone, nil
+		}
+	}
+	return nil, nil
 }

@@ -37,11 +37,11 @@ type meetingZoneDAO struct {
 func (d *meetingZoneDAO) Get(ctx context.Context, id uint64) (*entities.Zone, error) {
 	zone, err := d.ZoneDAO.Get(ctx, id)
 	d.mu.Lock()
-	if !d.svc.recordMu.TryLock() {
+	if !zoneChangeMu.TryLock() {
 		d.mu.Unlock()
 		return zone, err
 	}
-	d.svc.recordMu.Unlock()
+	zoneChangeMu.Unlock()
 	if d.first == nil {
 		d.first = make(chan struct{})
 		other := d.first

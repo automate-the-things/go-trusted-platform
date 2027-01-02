@@ -17,6 +17,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/mocks"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -41,6 +42,26 @@ func (s *laggingStorage) Get(
 		return data, true, nil
 	}
 	return s.MockStorage.Get(ctx, entityType, id, shardID)
+}
+
+// Query lags as Get does.
+func (s *laggingStorage) Query(
+	ctx context.Context, entityType, indexField string, value []byte, shardID uint64) ([]*service.Entity, error) {
+
+	current, err := s.MockStorage.Query(ctx, entityType, indexField, value, shardID)
+	if err != nil {
+		return nil, err
+	}
+	rows := make([]*service.Entity, 0, len(current)+len(s.held))
+	for id, data := range s.held {
+		rows = append(rows, &service.Entity{ID: id, Data: data})
+	}
+	for _, row := range current {
+		if _, ok := s.held[row.ID]; !ok {
+			rows = append(rows, row)
+		}
+	}
+	return rows, nil
 }
 
 // hold makes ordinary reads of the named zone answer its current state from
