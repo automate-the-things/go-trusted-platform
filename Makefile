@@ -3252,14 +3252,14 @@ test-race:
 	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-compute-providers)
 
 .PHONY: test-compute-providers
-## test-compute-providers: Unit tests of the AWS and GCP compute providers under the race detector, against fakes (SPEC row release-readiness)
+## test-compute-providers: Unit tests of the AWS, GCP and Azure compute providers under the race detector, against fakes (SPEC row release-readiness)
 #
-# The default BUILD_TAGS carry neither awscompute nor gcpcompute, so test-race's
-# package list compiles neither provider. test-race runs this once, on shard 0.
-# No test here reaches a cloud or reads credentials; test-cloud-compute-aws and
-# test-cloud-compute-gcp are the live suites.
+# The default BUILD_TAGS carry none of awscompute, gcpcompute and azurecompute,
+# so test-race's package list compiles no provider. test-race runs this once, on
+# shard 0. No test here reaches a cloud or reads credentials; test-cloud-compute-aws,
+# test-cloud-compute-gcp and test-cloud-compute-azure are the live suites.
 test-compute-providers:
-	go test -race -count=1 -tags "$(BUILD_TAGS) awscompute gcpcompute" -skip "$(TEST_SKIP)" ./pkg/compute/aws/ ./pkg/compute/gcp/
+	go test -race -count=1 -tags "$(BUILD_TAGS) awscompute gcpcompute azurecompute" -skip "$(TEST_SKIP)" ./pkg/compute/aws/ ./pkg/compute/gcp/ ./pkg/compute/azure/
 
 ## print-race-pkgs: Print test-race's package set on one line (batch.yml race-full and bench read it)
 #

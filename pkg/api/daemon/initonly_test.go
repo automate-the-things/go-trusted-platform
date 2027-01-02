@@ -459,3 +459,79 @@ func TestDefaultInitOnlyHTTPAddr_AvoidsProductionPorts(t *testing.T) {
 		}
 	}
 }
+
+// A start that fails after the HTTP address was bound leaves no address, and
+// the server can be started once the cause is gone.
+func TestInitOnlyServer_FailedStartReportsNoAddress(t *testing.T) {
+	tests := []struct {
+		name   string
+		socket func(dir string) (path, blocker string)
+	}{
+		{"stale path cannot be removed", func(dir string) (string, string) {
+			// A file where the path needs a directory.
+			return filepath.Join(dir, "file", "platformd.sock"), filepath.Join(dir, "file")
+		}},
+		{"socket cannot be bound", func(dir string) (string, string) {
+			return filepath.Join(dir, "missing", "platformd.sock"), ""
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// t.TempDir would put the test's name into the path, which a unix
+			// socket path has no room for.
+			dir, err := os.MkdirTemp("", "s")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := os.RemoveAll(dir); err != nil {
+					t.Errorf("remove %s: %v", dir, err)
+				}
+			})
+			socket, blocker := tt.socket(dir)
+			if blocker != "" {
+				if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			srv, err := NewInitOnlyServer(InitOnlyConfig{
+				State:          newFakeStateProvider(rest.PlatformStateUninitialized),
+				SocketPath:     socket,
+				HTTPListenAddr: "127.0.0.1:0",
+				Logger:         newTestLogger(t),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var failed *ErrInitOnlyListenerFailed
+			if err := srv.Start(context.Background()); !errors.As(err, &failed) || failed.Address != socket {
+				t.Fatalf("Start = %v, want a failure of %s", err, socket)
+			}
+			if addr := srv.HTTPListenAddr(); addr != "" {
+				t.Errorf("HTTPListenAddr = %q after a failed start, want none", addr)
+			}
+			if srv.IsRunning() {
+				t.Error("IsRunning after a failed start")
+			}
+
+			if blocker != "" {
+				if err := os.Remove(blocker); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Mkdir(filepath.Dir(socket), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := srv.Start(context.Background()); err != nil {
+				t.Fatalf("Start once the cause is gone: %v", err)
+			}
+			if srv.HTTPListenAddr() == "" {
+				t.Error("no HTTPListenAddr after a start")
+			}
+			if err := srv.Stop(context.Background()); err != nil {
+				t.Errorf("Stop: %v", err)
+			}
+		})
+	}
+}

@@ -246,11 +246,11 @@ func TestContainerLogsSDKParity_CursorReadsTheWhole(t *testing.T) {
 		sent := &sentLogs{ctx: t.Context()}
 		require.NoError(t, NewComputeGRPCService(logging.DefaultLogger(), orch).GetContainerLogs(
 			&platformv1.GetContainerLogsRequest{Id: logContainerID, Stdout: tt.stdout, Stderr: tt.stderr}, sent))
-		want := strings.Join(logMessages(sent.entries), "")
+		want := logMessages(sent.entries)
 		require.NotEmpty(t, want)
 
-		// The stream has a chunk in an entry and the page has a line, so the
-		// other fields are compared with the entries of a gRPC page.
+		// An entry of the stream has the time it was read and one of a page has
+		// none, so the other fields are compared with the entries of a gRPC page.
 		page, err := svc.ReadContainerLogs(t.Context(), &platformv1.ReadContainerLogsRequest{
 			Id: logContainerID, Lines: maxLogLines, Stdout: tt.stdout, Stderr: tt.stderr,
 		})
@@ -269,11 +269,11 @@ func TestContainerLogsSDKParity_CursorReadsTheWhole(t *testing.T) {
 						ID: logContainerID, Stdout: tt.stdout, Stderr: tt.stderr, Cursor: cursor,
 					})
 				})
-				var got strings.Builder
+				got := make([]string, 0, len(entries))
 				for _, entry := range entries {
-					got.WriteString(entry.Message + "\n")
+					got = append(got, entry.Message)
 				}
-				assert.Equal(t, want, got.String())
+				assert.Equal(t, want, got)
 				assert.Equal(t, wantEntries, entries)
 				assert.Equal(t, tt.pages, pages)
 			})

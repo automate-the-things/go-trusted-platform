@@ -170,8 +170,10 @@ platformctl objectstorage list --transport grpc --server platform.example.com:10
 - **`json`, `yaml`**: the reply message with its proto field names, unset fields
   included. 64-bit integers are strings.
 
-The table does not show `next_cursor`. Use `-o json` or `-o yaml` to page
-through `list-by-tag` and `list-tenant`.
+When more objects follow, the table is followed by a line on standard error that
+gives the `--cursor` of the next page. When the reply has no cursor, as for
+`list` on the embedded data plane, the line says to raise `--limit`. JSON and
+YAML output carries `has_more` and `next_cursor` instead.
 
 The command exits with 0 on success and 1 on an error. The errors are in
 [api.md §4](api.md#4-errors).

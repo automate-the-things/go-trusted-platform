@@ -548,7 +548,7 @@ calls the same method of the service, so a page is the same on each.
 | Argument | Meaning |
 |---|---|
 | `id` | The VM or container; on REST it is in the path |
-| `since` | Leave out entries before this time (RFC 3339 on REST and MCP) |
+| `since` | Leave out entries before this time (RFC 3339 on REST and MCP). A container's lines have no times: an output to which nothing was written from this time on is left out, and the other is given in full |
 | `until` | Leave out entries after this time. A container's log has no line times, so for a container it is InvalidArgument |
 | `lines` | The largest number of entries, 1 to 5,000; `0` or absent is 500; any other number is InvalidArgument |
 | `cursor` | Where the page starts: the `next_cursor` of the page before; empty is the oldest entry |
