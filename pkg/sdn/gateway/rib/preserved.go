@@ -65,10 +65,14 @@ type Session struct {
 type evidence struct {
 	// preserved are the families without a change so far.
 	preserved map[Family]bool
-	// watched are the places of the routes behind the advertised prefixes.
-	watched map[RouteKey]struct{}
-	// resent are the places the producer has sent again since. Its own
-	// writes there are no evidence, everything else is.
+	// learned are the places of the producer's advertised routes. The watch of
+	// one ends when the producer gives the route up.
+	learned map[RouteKey]struct{}
+	// originated are the places behind the prefixes the producer originates,
+	// watched until the evidence ends.
+	originated map[RouteKey]struct{}
+	// resent are the places the producer has sent again since, or gives up.
+	// Its own writes there are no evidence, everything else is.
 	resent map[RouteKey]bool
 	// protocol is the number the producer's routes carry in the kernel.
 	protocol int
@@ -88,15 +92,21 @@ type carrier struct {
 	source netip.Addr
 }
 
+// watches reports whether a change at key is evidence.
+func (ev *evidence) watches(key RouteKey) bool {
+	_, learned := ev.learned[key]
+	_, originated := ev.originated[key]
+	return learned || originated
+}
+
 // touchedBy reports whether the notice can mean a change of a watched route
 // of the family. A lost link that is not named can be any.
 func (ev *evidence) touchedBy(n *kernelNotice, family Family) bool {
 	if !n.linkLost {
-		_, watched := ev.watched[n.key.RouteKey]
 		if ev.resent[n.key.RouteKey] && !n.deleted && n.protocol == ev.protocol {
 			return false
 		}
-		return watched && addressFamily(n.key.Prefix) == family
+		return ev.watches(n.key.RouteKey) && addressFamily(n.key.Prefix) == family
 	}
 	if n.link == 0 {
 		return true
@@ -137,31 +147,30 @@ func (r *RIB) openEvidenceLocked(p Producer, now time.Duration) {
 		return
 	}
 	ev := &evidence{
-		preserved: map[Family]bool{IPv4: true, IPv6: true},
-		watched:   map[RouteKey]struct{}{},
-		resent:    map[RouteKey]bool{},
-		protocol:  p.protocol(),
-		carriers:  map[carrier]struct{}{},
+		preserved:  map[Family]bool{IPv4: true, IPv6: true},
+		learned:    map[RouteKey]struct{}{},
+		originated: map[RouteKey]struct{}{},
+		resent:     map[RouteKey]bool{},
+		protocol:   p.protocol(),
+		carriers:   map[carrier]struct{}{},
 	}
 	for family, at := range changedAt {
 		if now-at < lossMargin {
 			delete(ev.preserved, family)
 		}
 	}
-	var learned []RouteKey
 	for key, held := range r.routes {
 		if e, ok := held[p]; ok && e.route.Advertised {
-			learned = append(learned, key)
-			ev.watched[key] = struct{}{}
+			ev.learned[key] = struct{}{}
 		}
 	}
 	for _, prefix := range originated {
 		for _, key := range originPlaces(prefix) {
-			ev.watched[key] = struct{}{}
+			ev.originated[key] = struct{}{}
 		}
 	}
 	found := ev.watchRoutes(kernel)
-	for _, key := range learned {
+	for key := range ev.learned {
 		if !found[key] {
 			delete(ev.preserved, addressFamily(key.Prefix))
 		}
@@ -178,11 +187,11 @@ func (r *RIB) openEvidenceLocked(p Producer, now time.Duration) {
 // watchRoutes notes the carriers of the kernel's routes at the watched places
 // and returns the places that have a route.
 func (ev *evidence) watchRoutes(kernel []netlink.Route) map[RouteKey]bool {
-	found := make(map[RouteKey]bool, len(ev.watched))
+	found := make(map[RouteKey]bool, len(ev.learned)+len(ev.originated))
 	for i := range kernel {
 		route := &kernel[i]
 		key := RouteKey{Table: route.Table, Prefix: prefixOf(route)}
-		if _, watched := ev.watched[key]; !watched {
+		if !ev.watches(key) {
 			continue
 		}
 		found[key] = true
@@ -293,7 +302,7 @@ func (r *RIB) changesAdvertisedLocked(p Producer, n *kernelNotice, family Family
 // wait for its notification.
 func (r *RIB) changedLocked(key RouteKey) {
 	for p, ev := range r.evidence {
-		if _, watched := ev.watched[key]; watched {
+		if ev.watches(key) {
 			r.loseFamilyLocked(p, ev, addressFamily(key.Prefix))
 		}
 	}
@@ -303,37 +312,44 @@ func (r *RIB) changedLocked(key RouteKey) {
 // sent again, the notification says whose write it was.
 func (r *RIB) wroteLocked(key RouteKey) {
 	for p, ev := range r.evidence {
-		if _, watched := ev.watched[key]; watched && !ev.resent[key] {
+		if ev.watches(key) && !ev.resent[key] {
 			r.loseFamilyLocked(p, ev, addressFamily(key.Prefix))
 		}
 	}
 }
 
-// sentLocked says that the producer sends routes at the named places now. If
-// table is not nil they are its whole set there, which withdraws the others.
-func (r *RIB) sentLocked(p Producer, named map[RouteKey]bool, table *int) {
-	ev := r.evidence[p]
-	if ev == nil {
-		return
-	}
-	for key := range named {
-		ev.resent[key] = true
-	}
-	if table == nil {
-		return
-	}
-	for key := range ev.watched {
-		if _, held := r.routes[key][p]; held && key.Table == *table && !named[key] {
-			delete(ev.watched, key)
+// sentLocked says that the producer sends routes at the named places now.
+func (r *RIB) sentLocked(p Producer, named map[RouteKey]bool) {
+	if ev := r.evidence[p]; ev != nil {
+		for key := range named {
+			ev.resent[key] = true
 		}
 	}
 }
 
-// withdrawnLocked ends the watch of the places the producer gives up itself.
-func (r *RIB) withdrawnLocked(p Producer, named map[RouteKey]bool) {
-	if ev := r.evidence[p]; ev != nil {
-		for key := range named {
-			delete(ev.watched, key)
+// giveUpLocked is removeLocked for what the producer withdraws itself. That is
+// no evidence at the place of a learned route, whose watch ends once the
+// kernel has given the route up. Behind a prefix the producer originates it is
+// a change like any other.
+func (r *RIB) giveUpLocked(p Producer, kernel *kernelView, route func(RouteKey, *entry) bool, rule func(Rule, bool) bool) error {
+	ev := r.evidence[p]
+	if ev == nil {
+		return r.removeLocked(p, kernel, route, rule)
+	}
+	var given []RouteKey
+	err := r.removeLocked(p, kernel, func(key RouteKey, e *entry) bool {
+		if !route(key, e) {
+			return false
+		}
+		_, originated := ev.originated[key]
+		ev.resent[key] = !originated
+		given = append(given, key)
+		return true
+	}, rule)
+	for _, key := range given {
+		if _, held := r.routes[key][p]; !held {
+			delete(ev.learned, key)
 		}
 	}
+	return err
 }

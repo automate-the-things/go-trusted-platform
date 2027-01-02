@@ -15,6 +15,7 @@ package rib
 
 import (
 	"errors"
+	"maps"
 	"net"
 	"net/netip"
 	"testing"
@@ -480,6 +481,85 @@ func TestPreserved_WithdrawalOfItsOwnIsNoLoss(t *testing.T) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	assert.Equal(t, map[Family]bool{IPv4: true, IPv6: true}, l.evidence[BGP].preserved)
+}
+
+// preservedNow is what rib holds as preserved for BGP after it has handled
+// the notices.
+func (l *preservedLife) preservedNow(notices ...kernelNotice) map[Family]bool {
+	l.t.Helper()
+	l.nl.notices.send(notices...)
+	l.processed()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return maps.Clone(l.evidence[BGP].preserved)
+}
+
+// TestPreserved_WithdrawalKeepsTheOriginatedWatch: a prefix the producer
+// originates is watched until the sync ends, whatever it withdraws.
+func TestPreserved_WithdrawalKeepsTheOriginatedWatch(t *testing.T) {
+	both, onlyIPv6 := map[Family]bool{IPv4: true, IPv6: true}, map[Family]bool{IPv6: true}
+	behind := routeKey(MainTable, announced)
+
+	t.Run("a route it does not hold", func(t *testing.T) {
+		l := inSync(t)
+		l.lose()
+		require.Len(t, l.register().Preserved, 2)
+		require.NoError(t, l.WithdrawRoutes(BGP, []RouteKey{behind}, nil))
+		assert.Equal(t, both, l.preservedNow())
+		assert.Equal(t, onlyIPv6, l.preservedNow(told(true, behind)))
+	})
+	t.Run("the route behind it", func(t *testing.T) {
+		l := inSync(t)
+		l.sync(dest)
+		l.lose()
+		require.Len(t, l.register().Preserved, 2)
+		// Sent again first: that alone is no change.
+		_, err := l.AddRoutes(BGP, []Route{advertised(dest, "192.0.2.1")}, nil)
+		require.NoError(t, err)
+		assert.Equal(t, both, l.preservedNow())
+		require.NoError(t, l.WithdrawRoutes(BGP, []RouteKey{destKey()}, nil))
+		assert.Equal(t, onlyIPv6, l.preservedNow())
+	})
+}
+
+// TestPreserved_RefusedWithdrawalKeepsTheWatch: a learned route is watched
+// until the kernel has given it up.
+func TestPreserved_RefusedWithdrawalKeepsTheWatch(t *testing.T) {
+	both, onlyIPv6 := map[Family]bool{IPv4: true, IPv6: true}, map[Family]bool{IPv6: true}
+	withdraw := map[string]func(*preservedLife) error{
+		"by key": func(l *preservedLife) error { return l.WithdrawRoutes(BGP, []RouteKey{destKey()}, nil) },
+		"by a whole table": func(l *preservedLife) error {
+			_, err := l.SyncRoutes(BGP, MainTable, []Route{advertised(dest6, "2001:db8::1")}, nil)
+			return err
+		},
+	}
+	for name, withdraw := range withdraw {
+		t.Run(name, func(t *testing.T) {
+			l := inSync(t)
+			l.lose()
+			require.Len(t, l.register().Preserved, 2)
+			l.setDelErr(unix.ENOBUFS)
+			require.ErrorIs(t, withdraw(l), unix.ENOBUFS)
+			assert.Equal(t, both, l.preservedNow())
+			assert.Equal(t, onlyIPv6, l.preservedNow(bgpNotice(true, protocolBGP)))
+		})
+		t.Run(name+", given up at the second request", func(t *testing.T) {
+			l := inSync(t)
+			l.lose()
+			require.Len(t, l.register().Preserved, 2)
+			l.setDelErr(unix.ENOBUFS)
+			require.ErrorIs(t, withdraw(l), unix.ENOBUFS)
+			l.setDelErr(nil)
+			require.NoError(t, withdraw(l))
+			assert.Equal(t, both, l.preservedNow(told(false, destKey())))
+		})
+	}
+}
+
+func (l *preservedLife) setDelErr(err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.nl.delErr = err
 }
 
 // TestPreserved_ResentRouteStaysEvidence: a notification can come after the
