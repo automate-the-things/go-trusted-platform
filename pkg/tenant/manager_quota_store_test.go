@@ -237,3 +237,57 @@ func TestManager_QuotaStoreFailure(t *testing.T) {
 		t.Errorf("cached compute quota = %+v, want the defaults", cached.ComputeQuota)
 	}
 }
+
+func TestManager_CreateTenant_QuotaStoreFailureDetachesVRF(t *testing.T) {
+	ctx := context.Background()
+	iamClient, store, network := newMockIAMClient(), newMemRecordStore(), newFakeNetwork()
+	cfg := DefaultConfig()
+	cfg.EnableDEKIsolation = false
+	manager, err := NewManager(&ManagerConfig{
+		IAMTenantClient: iamClient,
+		IAMRoleClient:   iamClient,
+		Network:         network,
+		QuotaStore:      store,
+		Config:          cfg,
+		Logger:          newTestLogger(),
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	firstNumber := network.next
+	compute := customQuotas().Compute
+	req := &CreateTenantRequest{Name: "tenant-a", ComputeQuota: &compute}
+
+	store.err = errors.New("sealed")
+	if _, err := manager.CreateTenant(ctx, req); !errors.Is(err, store.err) {
+		t.Fatalf("CreateTenant error = %v, want the store's", err)
+	}
+	if network.next == firstNumber {
+		t.Fatal("the create failed before it attached a VRF")
+	}
+	if len(network.vrfs) != 0 {
+		t.Errorf("%d VRFs are left, want the failed create's detached", len(network.vrfs))
+	}
+	if len(iamClient.tenants) != 0 {
+		t.Errorf("IAM holds %d tenants, want none", len(iamClient.tenants))
+	}
+
+	// A create that fails at the VRF stores no quotas.
+	store.err, network.attachErr = nil, errVRFStore
+	if _, err := manager.CreateTenant(ctx, req); !errors.Is(err, errVRFStore) {
+		t.Fatalf("CreateTenant error = %v, want the VRF store's", err)
+	}
+	if len(store.records) != 0 {
+		t.Errorf("%d quota records are left, want none", len(store.records))
+	}
+
+	// The name is free again.
+	network.attachErr = nil
+	created, err := manager.CreateTenant(ctx, req)
+	if err != nil {
+		t.Fatalf("CreateTenant after the failures: %v", err)
+	}
+	if created.VRF == nil || len(store.records) != 1 {
+		t.Errorf("created VRF = %v with %d quota records, want a VRF and one record", created.VRF, len(store.records))
+	}
+}

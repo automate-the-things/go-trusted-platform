@@ -58,13 +58,29 @@ type HTTPServer struct {
 	// in a socket they already hold, so no test ever races another
 	// process for a port between picking it and binding it.
 	listen func(network, address string) (net.Listener, error)
+
+	// ioTimeout bounds reading a request and writing its answer. A file
+	// download has no limit in total: see download.
+	ioTimeout time.Duration
+
+	// shutdownTimeout is how long answers in progress may take to end once
+	// the server stops.
+	shutdownTimeout time.Duration
 }
+
+// The limits of every server; tests set shorter ones.
+const (
+	httpIOTimeout       = 30 * time.Second
+	httpShutdownTimeout = 5 * time.Second
+)
 
 // NewHTTPServer creates a new HTTP server instance.
 func NewHTTPServer(cfg *ServerConfig, logger *logging.Logger) *HTTPServer {
 	return &HTTPServer{
-		config: cfg,
-		logger: logger,
+		config:          cfg,
+		logger:          logger,
+		ioTimeout:       httpIOTimeout,
+		shutdownTimeout: httpShutdownTimeout,
 	}
 }
 
@@ -148,8 +164,8 @@ func (s *HTTPServer) Start(ctx context.Context, bound chan<- struct{}) error {
 	s.server = &http.Server{
 		Addr:         addr,
 		Handler:      s.loggingMiddleware(mux),
-		ReadTimeout:  30 * time.Second,
-		WriteTimeout: 30 * time.Second,
+		ReadTimeout:  s.ioTimeout,
+		WriteTimeout: s.ioTimeout,
 	}
 
 	// Bind BEFORE serving, so a bind failure is synchronous and a
@@ -181,7 +197,7 @@ func (s *HTTPServer) Start(ctx context.Context, bound chan<- struct{}) error {
 
 	select {
 	case <-ctx.Done():
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), s.shutdownTimeout)
 		defer cancel()
 		s.logger.Info("HTTP server shutting down")
 		shutdownErr := s.server.Shutdown(shutdownCtx)
@@ -191,7 +207,8 @@ func (s *HTTPServer) Start(ctx context.Context, bound chan<- struct{}) error {
 		// A restart on the same port would otherwise race that Close.
 		serveErr := <-errChan
 		if shutdownErr != nil {
-			return shutdownErr
+			// A download still running has no limit of its own: end it.
+			return errors.Join(shutdownErr, s.server.Close())
 		}
 		if serveErr != http.ErrServerClosed {
 			return &WrappedError{Msg: "HTTP server failed", Err: serveErr}
@@ -234,6 +251,30 @@ type responseWriter struct {
 func (rw *responseWriter) WriteHeader(code int) {
 	rw.status = code
 	rw.ResponseWriter.WriteHeader(code)
+}
+
+// Unwrap lets http.ResponseController reach the connection's deadlines.
+func (rw *responseWriter) Unwrap() http.ResponseWriter { return rw.ResponseWriter }
+
+// downloadWriter sends a file. Every block gets the full time limit, so a
+// kernel or an initrd on a slow line arrives whole, while a client that takes
+// nothing any more is still dropped.
+type downloadWriter struct {
+	http.ResponseWriter
+	limit time.Duration
+}
+
+func (dw *downloadWriter) Write(p []byte) (int, error) {
+	err := http.NewResponseController(dw.ResponseWriter).SetWriteDeadline(time.Now().Add(dw.limit))
+	if err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return 0, err
+	}
+	return dw.ResponseWriter.Write(p)
+}
+
+// download returns the writer a handler sends a file through.
+func (s *HTTPServer) download(w http.ResponseWriter) http.ResponseWriter {
+	return &downloadWriter{ResponseWriter: w, limit: s.ioTimeout}
 }
 
 // handleBootScript serves the initial boot script.
@@ -487,7 +528,7 @@ func (s *HTTPServer) handleStatic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	http.ServeFile(w, r, filepath.Join(".", "static", path))
+	http.ServeFile(s.download(w), r, filepath.Join(".", "static", path))
 }
 
 // handleLocalFiles serves files from the configured LocalFilesDir.
@@ -529,7 +570,7 @@ func (s *HTTPServer) handleLocalFiles(w http.ResponseWriter, r *http.Request) {
 	s.logger.Info("serving local file", "file", filename, "size", info.Size())
 
 	// Serve the file
-	http.ServeFile(w, r, fullPath)
+	http.ServeFile(s.download(w), r, fullPath)
 }
 
 // handleDataFiles serves files from the configured DataDir under the
@@ -577,7 +618,7 @@ func (s *HTTPServer) handleDataFiles(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.logger.Info("serving data file", "file", filename, "size", info.Size())
-	http.ServeFile(w, r, fullPath)
+	http.ServeFile(s.download(w), r, fullPath)
 }
 
 // handleProxy proxies HTTPS requests for iPXE (which doesn't support HTTPS).
@@ -714,7 +755,7 @@ func (s *HTTPServer) handleProxy(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(resp.StatusCode)
 
 	// Stream the response
-	if _, err := io.Copy(w, resp.Body); err != nil {
+	if _, err := io.Copy(s.download(w), resp.Body); err != nil {
 		s.logger.Errorf("error streaming proxy response: %v", err)
 	}
 }
@@ -1194,7 +1235,7 @@ func (s *HTTPServer) handleInstallIndex(w http.ResponseWriter, r *http.Request) 
 
 	// Serve the file as text/plain so curl/browsers display it inline.
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	http.ServeFile(w, r, target)
+	http.ServeFile(s.download(w), r, target)
 }
 
 // proxyArgsURLs finds HTTPS URLs in kernel args and converts them to proxy URLs.

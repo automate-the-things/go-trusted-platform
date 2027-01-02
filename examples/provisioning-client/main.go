@@ -73,6 +73,12 @@ func main() {
 		os.Exit(1)
 	}
 
+	if err := checkRetries(*retryCount); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		flag.Usage()
+		os.Exit(1)
+	}
+
 	// Initialize logger
 	logger := logging.DefaultLogger()
 	logger.Info("Starting device provisioning",
@@ -177,8 +183,20 @@ func main() {
 	logger.Info("Device provisioning completed successfully")
 }
 
+// checkRetries refuses a number of attempts that would never try the
+// operation.
+func checkRetries(maxRetries int) error {
+	if maxRetries < 1 {
+		return fmt.Errorf("-retries must be at least 1, got %d", maxRetries)
+	}
+	return nil
+}
+
 // retryOperation executes the given operation with exponential backoff
 func retryOperation(ctx context.Context, logger *logging.Logger, maxRetries int, delay time.Duration, op func(ctx context.Context) error) error {
+	if err := checkRetries(maxRetries); err != nil {
+		return err
+	}
 	var lastErr error
 
 	for attempt := 1; attempt <= maxRetries; attempt++ {

@@ -164,33 +164,16 @@ func (n *OVSNetwork) Setup(ctx context.Context) error {
 	return nil
 }
 
-// Cleanup removes the TAP device and OVS port
+// Cleanup removes the OVS port and the TAP device. It is Remove under the name
+// the callers of Setup use: a call that failed can be repeated.
 func (n *OVSNetwork) Cleanup(ctx context.Context) error {
-	if n.tapName == "" {
-		return nil
-	}
-
-	var lastErr error
-
-	// Remove port from OVS bridge
-	bridgeName := n.config.GetOVSBridgeName()
-	if err := n.ovsClient.DeletePort(ctx, bridgeName, n.tapName); err != nil {
-		lastErr = &WrappedError{Msg: "failed to delete OVS port", Err: err}
-	}
-
-	// Delete TAP device
-	if err := n.nlManager.DeleteTAP(n.tapName); err != nil {
-		lastErr = &WrappedError{Msg: "failed to delete TAP device", Err: err}
-	}
-
-	n.tapName = ""
-
-	return lastErr
+	return n.Remove(ctx)
 }
 
-// Remove takes the port off the bridge and deletes the TAP device. Unlike
-// Cleanup it forgets the device only once both are gone, so a call that failed
-// can be repeated. A port or a device that is already gone is no error.
+// Remove takes the port off the bridge and deletes the TAP device. It forgets
+// the device only once both are gone, so a call that failed can be repeated,
+// and it returns both failures when neither could be removed. A port or a device
+// that is already gone is no error.
 func (n *OVSNetwork) Remove(ctx context.Context) error {
 	if n.tapName == "" {
 		return nil

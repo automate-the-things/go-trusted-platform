@@ -413,6 +413,37 @@ func (h *handler) GetSystemInfo(w http.ResponseWriter, r *http.Request) {
 	h.responseWriter.Success200(w, r, info)
 }
 
+// DiscoverMACs returns the MAC addresses the BMC reports for its machine, the
+// primary first.
+// GET /api/v1/bmc/{profileID}/macs
+func (h *handler) DiscoverMACs(w http.ResponseWriter, r *http.Request) {
+	h.logger.Debug("bmc: discover macs request received")
+
+	profileID, err := h.parseProfileID(r)
+	if err != nil {
+		h.responseWriter.Error400(w, r, err)
+		return
+	}
+
+	// No profile has the ID 0; gRPC refuses it the same way.
+	if profileID == 0 {
+		h.responseWriter.Error400(w, r, ErrInvalidProfileID{ID: "0"})
+		return
+	}
+
+	macs, err := h.bmcService.DiscoverMACs(r.Context(), profileID)
+	if err != nil {
+		h.writeBMCError(w, r, profileID, "discover macs", err)
+		return
+	}
+
+	h.logger.Debug("bmc: macs discovered",
+		slog.Uint64("profile_id", profileID),
+		slog.Int("count", len(macs)))
+
+	h.responseWriter.Success200(w, r, DiscoverMACsResponse{MACs: macs})
+}
+
 // Provision triggers a bare metal provisioning workflow.
 // POST /api/v1/bmc/{profileID}/provision
 func (h *handler) Provision(w http.ResponseWriter, r *http.Request) {
@@ -878,6 +909,26 @@ func (h *handler) writeBMCError(w http.ResponseWriter, r *http.Request, profileI
 	var invalidConfig bmcpkg.ErrInvalidConfig
 	if errors.As(err, &invalidConfig) {
 		h.responseWriter.Error400(w, r, invalidConfig)
+		return
+	}
+	// A controller with no way to report addresses is refused as gRPC's
+	// Unimplemented; a machine that reports none is not found.
+	var macsUnsupported bmcpkg.ErrMACDiscoveryUnsupported
+	if errors.As(err, &macsUnsupported) {
+		h.responseWriter.Write(w, r, http.StatusNotImplemented, restwire.WebServiceResponse{Code: http.StatusNotImplemented, Error: macsUnsupported.Error(), Success: false})
+		return
+	}
+	var macNotFound bmcpkg.ErrMACNotFound
+	if errors.As(err, &macNotFound) {
+		h.responseWriter.Error404(w, r, macNotFound)
+		return
+	}
+	// A read the controller failed says nothing about the addresses: it is an
+	// upstream failure, as gRPC's Unavailable says.
+	var macRead bmcpkg.ErrMACRead
+	if errors.As(err, &macRead) {
+		h.logger.Error(macRead, slog.Uint64("profile_id", profileID))
+		h.responseWriter.Write(w, r, http.StatusBadGateway, restwire.WebServiceResponse{Code: http.StatusBadGateway, Error: macRead.Error(), Success: false})
 		return
 	}
 	// Web certificate replace: a leaf that does not parse is the caller's

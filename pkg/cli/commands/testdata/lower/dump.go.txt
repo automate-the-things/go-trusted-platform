@@ -1,0 +1,171 @@
+// The recorder of the command trees in this directory. It is no part of this
+// module's build: it is copied into package main of a released lower client.
+//
+// To record a newer release of quicbaas, xkmsctl or qrdb, with a copy of the
+// released module in SRC, its version in VERSION and the build tags of its own
+// Makefile in TAGS:
+//
+//	cp dump.go.txt SRC/cmd/PROGRAM/zz_dump.go
+//	(cd SRC && LOWER_DUMP=PROGRAM.commands LOWER_VERSION="MODULE VERSION" \
+//	  LOWER_TAGS="TAGS" go run -mod=mod -tags "TAGS" ./cmd/PROGRAM)
+//
+// In qrdb, whose tree a function builds, lowerDumpRoot returns newRootCmd().
+// The file sorts last in its package, so its init runs after those that add
+// commands to rootCmd. It writes the tree and ends the program before main.
+//
+// The output fields are added by the test that reads the files:
+//
+//	go test -count=1 -tags "$(make -s print-build-tags)" -run '^TestLowerCompare_' \
+//	  ./pkg/cli/commands -args -update-lower -lower-source PROGRAM=SRC
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+)
+
+func lowerDumpRoot() *cobra.Command { return rootCmd }
+
+func init() {
+	path := os.Getenv("LOWER_DUMP")
+	if path == "" {
+		return
+	}
+	if err := os.WriteFile(path, []byte(lowerDump(lowerDumpRoot())), 0o600); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
+func lowerDump(root *cobra.Command) string {
+	root.InitDefaultHelpCmd()
+	root.InitDefaultCompletionCmd()
+	var b strings.Builder
+	fmt.Fprintf(&b, "# %s\n", os.Getenv("LOWER_VERSION"))
+	b.WriteString("# Every command of the program, read from the cobra tree the released source builds (dump.go.txt).\n")
+	b.WriteString("# The output lines are read from the released source by the test of pkg/cli/commands that compares them.\n")
+	fmt.Fprintf(&b, "# build tags: %s\n", os.Getenv("LOWER_TAGS"))
+	home, _ := os.UserHomeDir()
+	host, _ := os.Hostname()
+	var walk func(c *cobra.Command)
+	walk = func(c *cobra.Command) {
+		c.InitDefaultHelpFlag()
+		c.InitDefaultVersionFlag()
+		b.WriteString("\ncommand " + c.CommandPath())
+		if len(c.Aliases) > 0 {
+			aliases := append([]string(nil), c.Aliases...)
+			sort.Strings(aliases)
+			b.WriteString(" aliases=" + strings.Join(aliases, ","))
+		}
+		if c.Hidden {
+			b.WriteString(" hidden")
+		}
+		if c.Deprecated != "" {
+			b.WriteString(" deprecated")
+		}
+		b.WriteString("\n")
+		if c.Runnable() {
+			_, args, _ := strings.Cut(c.Use, " ")
+			fmt.Fprintf(&b, "  args %s accepts=%s\n", strconv.Quote(args), lowerAccepts(c))
+			fmt.Fprintf(&b, "  run %s\n", lowerRunName(c))
+		}
+		var flags []*pflag.Flag
+		c.LocalFlags().VisitAll(func(f *pflag.Flag) { flags = append(flags, f) })
+		sort.Slice(flags, func(i, j int) bool { return flags[i].Name < flags[j].Name })
+		for _, f := range flags {
+			b.WriteString("  flag --" + f.Name)
+			if f.Shorthand != "" {
+				b.WriteString(" -" + f.Shorthand)
+			}
+			def := f.DefValue
+			if home != "" && home != "/" {
+				def = strings.ReplaceAll(def, home, "<home>")
+			}
+			if host != "" && def == host {
+				def = "<hostname>"
+			}
+			b.WriteString(" " + f.Value.Type() + " default=" + strconv.Quote(def))
+			if c.PersistentFlags().Lookup(f.Name) != nil {
+				b.WriteString(" persistent")
+			}
+			if f.Hidden {
+				b.WriteString(" hidden")
+			}
+			if f.Deprecated != "" {
+				b.WriteString(" deprecated")
+			}
+			if req := f.Annotations[cobra.BashCompOneRequiredFlag]; len(req) == 1 && req[0] == "true" {
+				b.WriteString(" required")
+			}
+			b.WriteString("\n")
+		}
+		children := append([]*cobra.Command(nil), c.Commands()...)
+		sort.Slice(children, func(i, j int) bool { return children[i].Name() < children[j].Name() })
+		for _, child := range children {
+			walk(child)
+		}
+	}
+	walk(root)
+	return b.String()
+}
+
+// lowerRunName names the function the command runs, with its file and line.
+// The test that adds the output fields finds the function by them.
+func lowerRunName(c *cobra.Command) string {
+	var run any = c.RunE
+	if c.RunE == nil {
+		run = c.Run
+	}
+	f := runtime.FuncForPC(reflect.ValueOf(run).Pointer())
+	file, line := f.FileLine(f.Entry())
+	return filepath.Base(file) + ":" + strconv.Itoa(line) + " " + f.Name()
+}
+
+// lowerAccepts asks the command's own check how many arguments it takes, up
+// to nine; "+" after the last number means more.
+func lowerAccepts(c *cobra.Command) string {
+	const most = 9
+	var taken []string
+	for n := 0; n <= most; n++ {
+		if lowerTakes(c, n) {
+			taken = append(taken, strconv.Itoa(n))
+		}
+	}
+	if len(taken) == 0 {
+		return "unknown"
+	}
+	last, open := taken[len(taken)-1], ""
+	if last == strconv.Itoa(most) {
+		open = "+"
+	}
+	if len(taken) == 1 {
+		return taken[0] + open
+	}
+	if open != "" {
+		return taken[0] + open
+	}
+	return taken[0] + "-" + last
+}
+
+func lowerTakes(c *cobra.Command, n int) (ok bool) {
+	defer func() {
+		if recover() != nil {
+			ok = false
+		}
+	}()
+	args := make([]string, n)
+	for i := range args {
+		args[i] = "a" + strconv.Itoa(i)
+	}
+	return c.ValidateArgs(args) == nil
+}

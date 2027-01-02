@@ -742,7 +742,7 @@ func TestCAServiceHealthChecker(t *testing.T) {
 				NotAfter:  now.Add(365 * 24 * time.Hour),
 			},
 			intermediateCert: nil,
-			intermediateErr:  errors.New("no intermediate"),
+			intermediateErr:  errors.New("ca: intermediate certificate not found"),
 		}
 		service := &CAGRPCService{ca: ca}
 		checker := &CAServiceHealthChecker{service: service}
@@ -772,6 +772,68 @@ func TestCAServiceHealthChecker(t *testing.T) {
 			t.Error("Details[response_time_ms] should be set")
 		}
 	})
+}
+
+// An initialised CA that holds no root certificate, or whose intermediate
+// cannot be read, is not healthy: the report names which one. A CA with no
+// intermediate at all stays healthy.
+func TestCAChecker_NoRootCertIsNotHealthy(t *testing.T) {
+	root := &x509.Certificate{
+		Subject:   pkix.Name{CommonName: "Test Root CA"},
+		NotBefore: time.Now().Add(-time.Hour),
+		NotAfter:  time.Now().Add(365 * 24 * time.Hour),
+	}
+	tests := []struct {
+		name        string
+		ca          *healthCheckerMockCA
+		wantStatus  health.HealthStatus
+		wantMessage string
+		wantDetail  string
+		wantValue   string
+	}{
+		{
+			name:        "no root certificate and no error",
+			ca:          &healthCheckerMockCA{initialized: true},
+			wantStatus:  health.StatusDegraded,
+			wantMessage: "CA has no trusted root certificate",
+			wantDetail:  "root_cert_error",
+			wantValue:   "no trusted root certificate",
+		},
+		{
+			name:        "intermediate lookup fails",
+			ca:          &healthCheckerMockCA{initialized: true, rootCert: root, intermediateErr: errors.New("store read failed")},
+			wantStatus:  health.StatusDegraded,
+			wantMessage: "Failed to get trusted intermediate certificate",
+			wantDetail:  "intermediate_cert_error",
+			wantValue:   "store read failed",
+		},
+		{
+			name:        "CA without an intermediate",
+			ca:          &healthCheckerMockCA{initialized: true, rootCert: root, intermediateErr: errors.New("ca: intermediate certificate not found")},
+			wantStatus:  health.StatusHealthy,
+			wantMessage: "CA service is healthy",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := NewCAServiceHealthChecker(&CAGRPCService{ca: tt.ca}).Check(context.Background())
+			if result.Status != tt.wantStatus {
+				t.Errorf("Status = %v, want %v", result.Status, tt.wantStatus)
+			}
+			if result.Message != tt.wantMessage {
+				t.Errorf("Message = %q, want %q", result.Message, tt.wantMessage)
+			}
+			for _, key := range []string{"root_cert_error", "intermediate_cert_error"} {
+				if key == tt.wantDetail {
+					if result.Details[key] != tt.wantValue {
+						t.Errorf("Details[%s] = %v, want %q", key, result.Details[key], tt.wantValue)
+					}
+				} else if got, ok := result.Details[key]; ok {
+					t.Errorf("Details[%s] = %v, want it unset", key, got)
+				}
+			}
+		})
+	}
 }
 
 func TestQUICServerHealthChecker(t *testing.T) {

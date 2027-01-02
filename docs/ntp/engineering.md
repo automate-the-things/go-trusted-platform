@@ -249,7 +249,8 @@ before validation when the section is absent.
 
 Consume side (`validateConsume`):
 - `consume` must be present.
-- `upstream` non-empty **or** `orphan-fallback: true`, else `ErrNoUpstream`.
+- `upstream` non-empty, **or** `orphan-fallback: true` in a mode that also serves
+  (`both`), else `ErrNoUpstream`.
 - each address non-blank (`ErrEmptyUpstreamAddress`).
 - each address free of ` `, `\t`, `\r`, `\n`, `#` (`ErrInvalidUpstreamAddress`)
   — a `chrony.conf` injection guard.
@@ -504,7 +505,9 @@ node"`), returned by every transport when the backend is nil — see §8.
 2. **`Apply` is idempotent.** It byte-compares the rendered text against the
    existing file; unchanged, **with** unchanged NTS material, **and** the service
    reports running ⇒ no restart. A
-   platformd restart never disturbs a converged clock.
+   platformd restart never disturbs a converged clock. A restart that fails
+   stays due: the next `Apply` of the same service tries it again although the
+   files are unchanged.
 3. **`rc-update add` is always run**, before the change check. It is idempotent
    in OpenRC, so this is safe on every boot and guarantees the service survives
    reboot even when the config did not change.

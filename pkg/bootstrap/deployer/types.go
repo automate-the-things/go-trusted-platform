@@ -409,8 +409,14 @@ func (c *DeployConfig) ValidateRouter() error {
 // boot node's data_dir and firmware cache must be absolute, persistent and
 // apart from each other, and a firmware cache without boot-node mode would
 // be silently ignored.
+//
+// Without boot-node mode data_dir only has to be absolute, or empty for the
+// default: the container runtime takes a relative path for a volume name.
 func (c *DeployConfig) ValidateBootNode() error {
 	if !c.BootNode {
+		if c.DataDir != "" && !filepath.IsAbs(c.DataDir) {
+			return ErrInvalidDeployConfig{Field: "data_dir", Reason: c.DataDir + " must be an absolute host path"}
+		}
 		if c.FirmwareCacheDir != "" {
 			return ErrInvalidBootNodeConfig{Field: "firmware_cache_dir", Value: c.FirmwareCacheDir, Reason: "is mounted only in boot-node mode (boot_node: true)"}
 		}

@@ -16,6 +16,7 @@ package bgp
 import (
 	"net"
 	"net/netip"
+	"slices"
 	"time"
 )
 
@@ -67,6 +68,32 @@ type localMAC struct {
 	mac net.HardwareAddr
 	ips map[netip.Addr]struct{}
 	seq uint32
+
+	// displaced is what the MAC's state was before this VTEP took it, for
+	// a takeover BGP refuses; nil once BGP has taken a route of the MAC.
+	displaced *macPlacement
+}
+
+// macPlacement is where a MAC was, and the routes it was reached by.
+type macPlacement struct {
+	activeVTEP netip.Addr
+	location   netip.Addr
+	moves      []time.Time
+	routes     map[string]*EVPNRouteData
+}
+
+// placement is where the MAC is now. It shares nothing the state changes.
+func (s *macState) placement() *macPlacement {
+	p := &macPlacement{
+		activeVTEP: s.activeVTEP,
+		location:   s.location,
+		moves:      slices.Clone(s.moves),
+		routes:     make(map[string]*EVPNRouteData),
+	}
+	for _, route := range s.routesAt(s.activeVTEP) {
+		p.routes[route.Key()] = route
+	}
+	return p
 }
 
 // macState is everything known about one MAC in one VNI.

@@ -243,6 +243,44 @@ func TestNewInMemoryAllocator(t *testing.T) {
 }
 
 // TestInMemoryAllocator_Allocate tests IP allocation.
+// TestScanAvailableIP covers the scan that the DHCP server and the in-memory
+// allocator share.
+func TestScanAvailableIP(t *testing.T) {
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	start, end := net.ParseIP("192.0.2.10"), net.ParseIP("192.0.2.12")
+	held := func(ips ...string) map[string]*Lease {
+		leases := make(map[string]*Lease, len(ips))
+		for _, ip := range ips {
+			leases[ip] = &Lease{IP: net.ParseIP(ip), ExpiresAt: now.Add(time.Hour)}
+		}
+		return leases
+	}
+	expired := map[string]*Lease{"a": {IP: start, ExpiresAt: now}}
+
+	tests := []struct {
+		name     string
+		next     string
+		leases   map[string]*Lease
+		want     string
+		wantNext string
+	}{
+		{"free range", "192.0.2.10", nil, "192.0.2.10", "192.0.2.11"},
+		{"held address is passed over", "192.0.2.10", held("192.0.2.10"), "192.0.2.11", "192.0.2.12"},
+		{"the last address wraps the cursor", "192.0.2.12", nil, "192.0.2.12", "192.0.2.10"},
+		{"the scan wraps to the start", "192.0.2.12", held("192.0.2.12"), "192.0.2.10", "192.0.2.11"},
+		{"an expired lease holds nothing", "192.0.2.10", expired, "192.0.2.10", "192.0.2.11"},
+		{"full range", "192.0.2.11", held("192.0.2.10", "192.0.2.11", "192.0.2.12"), "", "192.0.2.11"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ip, next := scanAvailableIP(net.ParseIP(tt.next), start, end, tt.leases, now)
+			assert.True(t, ip.Equal(net.ParseIP(tt.want)), "address %v", ip)
+			assert.True(t, next.Equal(net.ParseIP(tt.wantNext)), "cursor %v", next)
+			assert.Equal(t, "192.0.2.10", start.String(), "the range is not changed")
+		})
+	}
+}
+
 func TestInMemoryAllocator_Allocate(t *testing.T) {
 	t.Run("allocates new IP for new MAC", func(t *testing.T) {
 		allocator := NewInMemoryAllocator(

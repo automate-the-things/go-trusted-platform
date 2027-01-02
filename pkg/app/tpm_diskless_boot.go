@@ -275,7 +275,16 @@ func (app *App) checkDisklessIdentity(delivery *provisioning.BootDeliveryRespons
 // enrollment stores it: the issuing chain in the CA's certificate store, the
 // leaves there and in the TPM certificate store, whose IAK and IDevID
 // entries are what mark the platform identity complete.
+//
+// The issuers of the IDevID certificate are kept with it, staged before
+// anything is stored, as on enrollment.
 func (app *App) installDisklessIdentity(ctx context.Context, identity *disklessIdentity) error {
+	keptChain, err := app.stageIDevIDChainFrom(identity.idevid[0], identity.issuers)
+	if err != nil {
+		return err
+	}
+	defer keptChain.Discard()
+
 	// Issuers first, so the leaves' issuer resolves the moment they land.
 	// As on enrollment, a certificate the store refuses is logged rather
 	// than fatal: the TPM certificate store below is what completes the
@@ -298,7 +307,7 @@ func (app *App) installDisklessIdentity(ctx context.Context, identity *disklessI
 	if err := app.TPM.ProvisionIDevIDCert(identity.idevid[0]); err != nil {
 		return &WrappedError{Msg: "failed to store IDevID certificate in the TPM certificate store", Err: err}
 	}
-	return nil
+	return keptChain.Commit()
 }
 
 // samePublicKey reports whether two public keys are the same key.

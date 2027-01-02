@@ -33,24 +33,22 @@ const foreignTenantTimeout = 2 * time.Minute
 // the caller's own tenant. The caller is the harness tenant credential
 // (helpers.ForeignTenantID, PLATFORM_TENANT_CLIENT_CERT/KEY).
 //
-// The IAM tenant is created first over the Unix socket: the local operator
-// creates tenants and administers the system tenant's users, and is refused
-// another tenant's.
+// The IAM tenant is created first over the Unix socket, or taken when it is
+// there, and it stays (helpers.EnsureForeignTenant): the local operator creates
+// tenants and administers the system tenant's users, and is refused another
+// tenant's.
 func TestForeignTenant_IAM(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), foreignTenantTimeout)
 	defer cancel()
 
 	unix := NewUnixAdapter()
 	require.NoError(t, unix.Setup(ctx), "Unix setup")
-	// A cleanup, not a defer: ensureIAMTenant deletes the tenant in a cleanup
-	// over this connection, and cleanups run after defers, last in first out,
-	// so the connection closes only after that delete.
 	t.Cleanup(func() {
 		require.NoError(t, unix.Teardown(context.Background()), "Unix teardown")
 	})
 	operatorIAM := platformv1.NewPlatformIAMServiceClient(unix.conn)
 
-	ensureIAMTenant(t, ctx, operatorIAM, helpers.ForeignTenantID)
+	require.NoError(t, helpers.EnsureForeignTenant(ctx, operatorIAM), "the local operator creates IAM tenant %q", helpers.ForeignTenantID)
 
 	t.Run("Unix", func(t *testing.T) {
 		_, err := operatorIAM.ListUsers(ctx, listIAMUsersRequest(helpers.HarnessTenantID))
@@ -63,26 +61,6 @@ func TestForeignTenant_IAM(t *testing.T) {
 	t.Run("REST", func(t *testing.T) { testForeignTenantREST(t, ctx) })
 	t.Run("MCP", func(t *testing.T) { testForeignTenantMCP(t, ctx) })
 	t.Run("QUIC", func(t *testing.T) { testForeignTenantQUIC(t, ctx) })
-}
-
-// ensureIAMTenant creates the IAM tenant tenantID as the Unix operator. A
-// tenant left by an earlier run is reused; it is deleted again only when this
-// run created it.
-func ensureIAMTenant(t *testing.T, ctx context.Context, client platformv1.PlatformIAMServiceClient, tenantID string) {
-	t.Helper()
-
-	_, err := client.CreateTenant(ctx, &platformv1.CreateIAMTenantRequest{Id: tenantID, Name: tenantID})
-	if status.Code(err) == codes.AlreadyExists {
-		return
-	}
-	require.NoError(t, err, "the unbound operator creates IAM tenant %q", tenantID)
-
-	t.Cleanup(func() {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		_, err := client.DeleteTenant(cleanupCtx, &platformv1.DeleteIAMTenantRequest{TenantId: tenantID})
-		require.NoError(t, err, "delete IAM tenant %q", tenantID)
-	})
 }
 
 // listIAMUsersRequest lists the first page of users in tenantID, the request

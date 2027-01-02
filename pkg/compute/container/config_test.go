@@ -1489,8 +1489,6 @@ func TestOrchestratorContainerSpec_MeasurementGaps(t *testing.T) {
 		},
 		"Service": {
 			// Chooses who supervises the container, not what runs inside it.
-			// Note the standalone generators build their own podman command
-			// line, which is a separate derivation and a separate finding.
 			reason: "selects the supervisor (platformd or an init service), not the " +
 				"container's contents or privileges",
 			mutate: func(s *OrchestratorContainerSpec) {

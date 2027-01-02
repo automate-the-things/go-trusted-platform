@@ -19,6 +19,7 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -70,6 +71,8 @@ type fakeBMCService struct {
 	sensorsErr     error
 	systemInfo     *bmc.SystemInfo
 	systemInfoErr  error
+	macs           []string
+	macsErr        error
 	getCertInfo    *bmc.CertificateInfo
 	getCertInfoErr error
 	replaceCertErr error
@@ -101,6 +104,7 @@ type bmcCalls struct {
 	lastEnabledSlot  uint8
 	lastEnabled      bool
 	enabledCalls     int
+	macsCalls        int
 	lastPrivilege    bmc.Privilege
 	lastPrivSlot     uint8
 	lastPrivChannel  uint8
@@ -197,6 +201,11 @@ func (f *fakeBMCService) GetSensors(ctx context.Context, profileID uint64) ([]bm
 func (f *fakeBMCService) GetSystemInfo(ctx context.Context, profileID uint64) (*bmc.SystemInfo, error) {
 	f.record(profileID, nil)
 	return f.systemInfo, f.systemInfoErr
+}
+
+func (f *fakeBMCService) DiscoverMACs(ctx context.Context, profileID uint64) ([]string, error) {
+	f.record(profileID, func(c *bmcCalls) { c.macsCalls++ })
+	return f.macs, f.macsErr
 }
 
 func (f *fakeBMCService) GetWebCertificate(ctx context.Context, profileID uint64) (*bmc.CertificateInfo, error) {
@@ -918,6 +927,42 @@ func TestBMCGetSystemInfo_InvalidProfileID(t *testing.T) {
 	_, err := svc.GetSystemInfo(context.Background(), &platformv1.BMCGetSystemInfoRequest{})
 	if got := statusCode(err); got != codes.InvalidArgument {
 		t.Fatalf("code = %v, want InvalidArgument", got)
+	}
+}
+
+func TestBMCDiscoverMACs_HappyPath(t *testing.T) {
+	want := []string{"00:25:90:aa:bb:01", "00:25:90:aa:bb:02"}
+	svc := newTestService(&fakeBMCService{macs: want}, nil)
+	resp, err := svc.DiscoverMACs(context.Background(), &platformv1.BMCDiscoverMACsRequest{ProfileId: 1})
+	if err != nil {
+		t.Fatalf("DiscoverMACs: %v", err)
+	}
+	if !slices.Equal(resp.GetMacs(), want) {
+		t.Errorf("macs = %v, want %v", resp.GetMacs(), want)
+	}
+}
+
+func TestBMCDiscoverMACs_Refusals(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		service BMCServicer
+		profile uint64
+		want    codes.Code
+	}{
+		{"unsupported controller", &fakeBMCService{macsErr: bmc.ErrMACDiscoveryUnsupported{Protocol: bmc.ProtocolIPMI}}, 1, codes.Unimplemented},
+		{"no MAC found", &fakeBMCService{macsErr: bmc.ErrMACNotFound{}}, 1, codes.NotFound},
+		{"failed read", &fakeBMCService{macsErr: bmc.ErrMACRead{Address: "192.0.2.1", Cause: errors.New("x")}}, 1, codes.Unavailable},
+		{"service failure", &fakeBMCService{macsErr: errors.New("x")}, 1, codes.Internal},
+		{"no service", nil, 1, codes.Unavailable},
+		{"profile zero", &fakeBMCService{}, 0, codes.InvalidArgument},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := NewBMCGRPCService(tc.service, nil, slog.Default())
+			_, err := svc.DiscoverMACs(context.Background(), &platformv1.BMCDiscoverMACsRequest{ProfileId: tc.profile})
+			if got := statusCode(err); got != tc.want {
+				t.Fatalf("code = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 

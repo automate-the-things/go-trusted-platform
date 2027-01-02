@@ -193,12 +193,12 @@ type ContainerConfig struct {
 
 // ServiceConfig defines the service mode for a container.
 type ServiceConfig struct {
-	// Mode is the service mode (embedded or standalone).
-	// Default is embedded.
+	// Mode is the service mode: embedded, which is also the default when
+	// empty. Validate refuses standalone with ErrStandaloneModeUnsupported.
 	Mode ContainerServiceMode `json:"mode,omitempty" yaml:"mode,omitempty"`
 
-	// Standalone contains standalone-specific configuration.
-	// Only used when Mode is standalone.
+	// Standalone contains standalone-specific configuration. Validate
+	// refuses any non-nil value, whatever Mode is.
 	Standalone *StandaloneConfig `json:"standalone,omitempty" yaml:"standalone,omitempty"`
 }
 

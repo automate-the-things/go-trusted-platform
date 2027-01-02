@@ -49,6 +49,7 @@ type BMCCommands interface {
 	// Sensors and system info
 	GetSensors(ctx context.Context, profileID uint64) ([]bmcsvc.SensorReading, error)
 	GetSystemInfo(ctx context.Context, profileID uint64) (*bmcsvc.SystemInfo, error)
+	DiscoverMACs(ctx context.Context, profileID uint64) ([]string, error)
 
 	// Certificate management
 	GetWebCertificate(ctx context.Context, profileID uint64) (*bmcsvc.CertificateInfo, error)

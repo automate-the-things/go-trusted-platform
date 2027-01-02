@@ -863,6 +863,7 @@ var categoryPermissions = map[byte]map[byte]OpcodePermission{
 		quicwire.BMCSubUnmountISO:            bmcMedia,
 		quicwire.BMCSubVirtualMediaStatus:    bmcRead,
 		quicwire.BMCSubGetSensors:            bmcRead,
+		quicwire.BMCSubDiscoverMACs:          bmcRead,
 		quicwire.BMCSubGetSystemInfo:         bmcRead,
 		quicwire.BMCSubProvision:             bmcAdmin,
 		quicwire.BMCSubProvisionStatus:       bmcRead,

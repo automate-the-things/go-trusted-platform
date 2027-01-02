@@ -32,6 +32,11 @@ type LogPageRequest struct {
 	// Stdout and Stderr choose the outputs to read, at least one.
 	Stdout bool
 	Stderr bool
+
+	// All gives every line there is when the read starts in one page, however
+	// many they are. No bound over several pages can do that: a cursor has a
+	// place in each output, and an output that grows is read before the next.
+	All bool
 }
 
 // openLog reads what a container has written, since the given time when it is
@@ -96,7 +101,7 @@ func (o *Orchestrator) ReadLogs(ctx context.Context, id string, req LogPageReque
 		}
 	}
 
-	out := &logOutput{source: c.ID, final: logEnded(state), lines: lines, page: &compute.VMLogPage{Entries: []compute.LogEntry{}}}
+	out := &logOutput{source: c.ID, final: logEnded(state), all: req.All, lines: lines, page: &compute.VMLogPage{Entries: []compute.LogEntry{}}}
 	stdout, stderr := logs.Stdout, logs.Stderr
 	if !req.Stdout {
 		stdout = nil
@@ -130,6 +135,7 @@ func logEnded(c *PodmanContainer) bool {
 type logOutput struct {
 	source string
 	final  bool
+	all    bool
 	lines  int
 	used   int
 	page   *compute.VMLogPage
@@ -152,7 +158,7 @@ func (o *logOutput) cut(data []byte, pos *uint64) bool {
 			}
 			size = len(rest)
 		}
-		if len(o.page.Entries) == o.lines || (o.used > 0 && o.used+size > compute.MaxLogPageBytes) {
+		if !o.all && (len(o.page.Entries) == o.lines || (o.used > 0 && o.used+size > compute.MaxLogPageBytes)) {
 			return false
 		}
 		o.used += size

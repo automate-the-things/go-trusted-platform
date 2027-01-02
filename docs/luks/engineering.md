@@ -81,10 +81,11 @@
    `fipsRecoveryKeyPolicy` (`luks_fips.go`) resolve the KDF and PRF through
    `pkg/fips.ResolveKeyslotPolicy`: on a FIPS host an empty KDF becomes PBKDF2
    with an approved PRF; otherwise go-luks2's defaults apply (argon2id).
-   "FIPS" here means the kernel indicator is set **or** the Go cryptographic
-   module runs in FIPS 140-3 mode (`crypto/fips140.Enabled()`, e.g.
-   `GODEBUG=fips140=only`): the module refuses Argon2 whatever the kernel says,
-   so in that mode an unset KDF also becomes PBKDF2 (go-luks2's SHA-256 PRF).
+   "FIPS" here means `pkg/fips.KeyslotPolicyActive`: the kernel indicator is set
+   **or** the Go cryptographic module runs in FIPS 140-3 mode
+   (`crypto/fips140.Enabled()`, e.g. `GODEBUG=fips140=only`), which refuses
+   Argon2 whatever the kernel says. An explicit KDF or hash that is not approved
+   is refused in both cases.
    A recovery keyslot is covered the same way; no hash or iteration time is set
    for it, so its PBKDF2 cost is go-luks2's calibrated default.
    `pkg/arch/luks_keyslot_policy_test.go` fails if a keyslot call bypasses it.
@@ -342,7 +343,7 @@ the first column belong to its package `pkg/luks2`.
 | `Lock`, `ErrMappingBusy`, `ErrVolumeNotUnlocked` | `Lock` retries a busy mapping for about 3 s, then returns `ErrMappingBusy`; a mapping that is not open is `ErrVolumeNotUnlocked` | `closeInstaller` (`pkg/boot/commands/boot.go`), `closeInstallerMapping` (`pkg/firstboot/strategy.go`) and `closeInstalledLUKS` (`pkg/installer/release.go`) treat `ErrVolumeNotUnlocked` as closed and retry `ErrMappingBusy` |
 | `ErrKDFCalibration` | The PBKDF2 iteration count of a new keyslot is calibrated to about 2000 ms, never below the OWASP recommendation; a failed calibration is an error | The platform sets no iteration time of its own, so each PBKDF2 keyslot costs about 2 s to create. `pkg/storage/luks/handler.go` passes on a caller's `PBKDFIterTime` |
 | `KillSlot`, `KillKeyslot` | They refuse to remove the last usable keyslot | The refusal is returned |
-| FIPS check | Applied when a keyslot is created, not when one is opened | An existing Argon2 keyslot still opens in FIPS mode; the platform's own policy (§2.4) governs new keyslots |
+| FIPS check | Applied when a keyslot is created, not when one is opened | An existing Argon2 keyslot still opens on a kernel in FIPS mode, but not in a process whose Go cryptographic module is in FIPS 140-3 mode, where go-luks2 refuses Argon2; the platform's own policy (§2.4) governs new keyslots |
 
 ---
 

@@ -17,6 +17,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/overlay"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
 	"google.golang.org/grpc/status"
 )
@@ -83,10 +84,10 @@ var ErrOverlayVNINotFound = &OverlayError{
 	Message: "VNI not found",
 }
 
-// ErrOverlayInvalidVNI indicates an invalid VNI value.
+// ErrOverlayInvalidVNI indicates a VNI outside 1-16777215.
 var ErrOverlayInvalidVNI = &OverlayError{
 	Code:    "OVERLAY_INVALID_VNI",
-	Message: "invalid VNI value",
+	Message: "vni must be between 1 and 16777215",
 }
 
 // ErrOverlayInvalidMAC indicates an invalid MAC address.
@@ -101,7 +102,7 @@ const maxOverlayVLAN = 4094
 // ErrOverlayInvalidVLAN indicates a VLAN ID outside 0-4094.
 var ErrOverlayInvalidVLAN = &OverlayError{
 	Code:    "OVERLAY_INVALID_VLAN",
-	Message: "invalid VLAN ID",
+	Message: "vlan must be between 0 and 4094",
 }
 
 // ErrOverlayVNIAlreadyExists indicates the VNI is already configured.
@@ -333,19 +334,45 @@ func (r *ToolRegistry) executeOverlayVNIList(ctx context.Context, args map[strin
 	return map[string]interface{}{"vnis": vnis}, nil
 }
 
+// overlayVNIArg reads vni. A missing vni is 0, which each tool gives its own
+// meaning.
+func overlayVNIArg(args map[string]interface{}) (uint32, error) {
+	vni, err := overlayNumberArg(args, "vni", uint64(overlay.MaxVNI), ErrOverlayInvalidVNI)
+	return uint32(vni), err
+}
+
+// overlayNumberArg reads the whole number key. A negative number and one above
+// limit are outOfRange; a fraction or text is ErrInvalidArgument naming key.
+func overlayNumberArg(args map[string]interface{}, key string, limit uint64, outOfRange *OverlayError) (uint64, error) {
+	if isNegativeWholeNumber(args[key]) {
+		return 0, outOfRange
+	}
+	value, err := optionalUint64Arg(args, key)
+	if err != nil {
+		return 0, err
+	}
+	if value > limit {
+		return 0, outOfRange
+	}
+	return value, nil
+}
+
 func (r *ToolRegistry) executeOverlayVNICreate(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	vni := getInt(args, "vni")
+	vni, err := overlayVNIArg(args)
+	if err != nil {
+		return nil, err
+	}
 	if vni == 0 {
 		return nil, ErrOverlayVNIRequired
 	}
 
-	vlan := getInt(args, "vlan")
-	if vlan < 0 || vlan > maxOverlayVLAN {
-		return nil, ErrOverlayInvalidVLAN
+	vlan, err := overlayNumberArg(args, "vlan", maxOverlayVLAN, ErrOverlayInvalidVLAN)
+	if err != nil {
+		return nil, err
 	}
 	name := getString(args, "name")
 
-	result, err := r.service.OverlayVNICreate(ctx, uint32(vni), uint16(vlan), name)
+	result, err := r.service.OverlayVNICreate(ctx, vni, uint16(vlan), name)
 	if err != nil {
 		return nil, err
 	}
@@ -353,21 +380,27 @@ func (r *ToolRegistry) executeOverlayVNICreate(ctx context.Context, args map[str
 }
 
 func (r *ToolRegistry) executeOverlayVNIDelete(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	vni := getInt(args, "vni")
+	vni, err := overlayVNIArg(args)
+	if err != nil {
+		return nil, err
+	}
 	if vni == 0 {
 		return nil, ErrOverlayVNIRequired
 	}
 
-	if err := r.service.OverlayVNIDelete(ctx, uint32(vni)); err != nil {
+	if err := r.service.OverlayVNIDelete(ctx, vni); err != nil {
 		return nil, err
 	}
 	return map[string]interface{}{"success": true}, nil
 }
 
 func (r *ToolRegistry) executeOverlayTunnelList(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	vni := getInt(args, "vni")
+	vni, err := overlayVNIArg(args)
+	if err != nil {
+		return nil, err
+	}
 
-	tunnels, err := r.service.OverlayTunnelList(ctx, uint32(vni))
+	tunnels, err := r.service.OverlayTunnelList(ctx, vni)
 	if err != nil {
 		return nil, err
 	}
@@ -380,12 +413,12 @@ func (r *ToolRegistry) executeOverlayTunnelStats(ctx context.Context, args map[s
 		return nil, ErrOverlayRemoteVTEPRequired
 	}
 
-	vni := getInt(args, "vni")
-	if vni < 0 {
-		return nil, ErrOverlayInvalidVNI
+	vni, err := overlayVNIArg(args)
+	if err != nil {
+		return nil, err
 	}
 
-	tunnel, err := r.service.OverlayTunnelStats(ctx, remoteVTEP, uint32(vni))
+	tunnel, err := r.service.OverlayTunnelStats(ctx, remoteVTEP, vni)
 	if err != nil {
 		return nil, err
 	}
@@ -393,9 +426,12 @@ func (r *ToolRegistry) executeOverlayTunnelStats(ctx context.Context, args map[s
 }
 
 func (r *ToolRegistry) executeOverlayMACList(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	vni := getInt(args, "vni")
+	vni, err := overlayVNIArg(args)
+	if err != nil {
+		return nil, err
+	}
 
-	macs, err := r.service.OverlayMACList(ctx, uint32(vni))
+	macs, err := r.service.OverlayMACList(ctx, vni)
 	if err != nil {
 		return nil, err
 	}
@@ -408,12 +444,15 @@ func (r *ToolRegistry) executeOverlayMACForget(ctx context.Context, args map[str
 		return nil, ErrOverlayMACRequired
 	}
 
-	vni := getInt(args, "vni")
+	vni, err := overlayVNIArg(args)
+	if err != nil {
+		return nil, err
+	}
 	if vni == 0 {
 		return nil, ErrOverlayVNIRequired
 	}
 
-	if err := r.service.OverlayMACForget(ctx, mac, uint32(vni)); err != nil {
+	if err := r.service.OverlayMACForget(ctx, mac, vni); err != nil {
 		return nil, err
 	}
 	return map[string]interface{}{"success": true}, nil

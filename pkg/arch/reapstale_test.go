@@ -542,7 +542,7 @@ func TestReaperRemovesADeadHoldersImageLock(t *testing.T) {
 	}, reaperArgs)
 
 	require.Equal(t, []string{"image-rm-" + reaperImage + ":stale"}, run.removed, run.out)
-	require.Contains(t, run.out, "lock  removing the stale "+reaperLock)
+	require.Contains(t, run.out, "lock  removed the stale "+reaperLock)
 	require.Equal(t, []string{"import_" + reaperLock + ":base", "rm_" + reaperLock, "create_" + reaperLock, "rm_" + reaperLock}, run.lockLog)
 	require.NotContains(t, run.left, reaperLock)
 }

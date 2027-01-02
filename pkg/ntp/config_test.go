@@ -228,6 +228,26 @@ func TestConfigValidateRejectsInvalidInput(t *testing.T) {
 	}
 }
 
+// TestConfigValidateOrphanFallbackNeedsServing checks that the orphan fallback
+// replaces the upstreams only on a node that also serves time: chrony.conf of a
+// consume-only node names no local clock, so such a node has no time source.
+func TestConfigValidateOrphanFallbackNeedsServing(t *testing.T) {
+	config := func(mode Mode) *Config {
+		return &Config{
+			Enabled: true,
+			Mode:    mode,
+			Consume: &ConsumeConfig{OrphanFallback: true},
+			Serve:   &ServeConfig{ListenNetworks: []string{"198.51.100.0/24"}},
+		}
+	}
+	if err := config(ModeConsume).Validate(); !errors.Is(err, ErrNoUpstream{}) {
+		t.Errorf("consume-only: Validate() = %v, want ErrNoUpstream", err)
+	}
+	if err := config(ModeBoth).Validate(); err != nil {
+		t.Errorf("both: Validate() = %v, want nil", err)
+	}
+}
+
 func TestConfigAccessorsUseApprovedDefaults(t *testing.T) {
 	cfg := controlPlaneConfig()
 

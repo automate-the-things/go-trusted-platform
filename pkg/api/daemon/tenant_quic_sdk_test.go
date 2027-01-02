@@ -15,12 +15,14 @@ package daemon
 
 import (
 	"context"
+	"log/slog"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil"
@@ -80,6 +82,21 @@ func TestSDKQUIC_TenantGetUnknownTenant(t *testing.T) {
 	err := conn.Invoke(context.Background(), platformv1.TenantService_GetTenant_FullMethodName,
 		&platformv1.GetTenantRequest{TenantId: parityGhostTenant}, &platformv1.GetTenantResponse{})
 	require.Equal(t, codes.NotFound, status.Code(err), "err = %v", err)
+}
+
+// TestSDKQUIC_Tenant_CarriesVRF: the SDK QUIC client reads a tenant's VRF from
+// the daemon's QUIC handler, and no VRF for a tenant without one.
+func TestSDKQUIC_Tenant_CarriesVRF(t *testing.T) {
+	server, vrf, with, without := serverWithVRFs(t)
+	conn := connectTenantQUIC(t, &tenantParityHarness{server: server, logger: slog.New(slog.DiscardHandler)}, true)
+
+	for id, want := range map[string]*platformv1.TenantVRF{with: vrf, without: nil} {
+		resp := &platformv1.GetTenantResponse{}
+		require.NoError(t, conn.Invoke(context.Background(), platformv1.TenantService_GetTenant_FullMethodName,
+			&platformv1.GetTenantRequest{TenantId: id}, resp))
+		require.Equal(t, id, resp.GetTenant().GetId())
+		require.True(t, proto.Equal(resp.GetTenant().GetVrf(), want), "VRF = %v, want %v", resp.GetTenant().GetVrf(), want)
+	}
 }
 
 func TestSDKQUIC_TenantSync(t *testing.T) {

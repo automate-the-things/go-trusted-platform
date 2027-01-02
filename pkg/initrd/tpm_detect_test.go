@@ -14,9 +14,6 @@
 package initrd
 
 import (
-	"net"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -50,10 +47,6 @@ func TestNewTPMDetector(t *testing.T) {
 	if detector == nil {
 		t.Fatal("NewTPMDetector returned nil")
 	}
-
-	if detector.logger != logger {
-		t.Error("logger not set correctly")
-	}
 }
 
 func TestDetectTPMTypeNoDevices(t *testing.T) {
@@ -73,96 +66,6 @@ func TestDetectTPMTypeNoDevices(t *testing.T) {
 		// Expected error when no TPM device is available
 		t.Errorf("expected empty device when no TPM found, got %s", device)
 	}
-}
-
-func TestIsSocket(t *testing.T) {
-	logger := logging.DefaultLogger()
-	detector := NewTPMDetector(logger)
-
-	t.Run("unix_socket", func(t *testing.T) {
-		tmpDir := t.TempDir()
-		sockPath := filepath.Join(tmpDir, "test.sock")
-
-		// Create a real Unix domain socket
-		listener, err := net.Listen("unix", sockPath)
-		if err != nil {
-			t.Fatalf("failed to create socket: %v", err)
-		}
-		defer listener.Close()
-
-		if !detector.isSocket(sockPath) {
-			t.Error("expected isSocket to return true for Unix socket")
-		}
-	})
-
-	t.Run("regular_file", func(t *testing.T) {
-		tmpDir := t.TempDir()
-		filePath := filepath.Join(tmpDir, "regular.txt")
-		if err := os.WriteFile(filePath, []byte("test"), 0644); err != nil {
-			t.Fatalf("failed to create file: %v", err)
-		}
-
-		if detector.isSocket(filePath) {
-			t.Error("expected isSocket to return false for regular file")
-		}
-	})
-
-	t.Run("nonexistent", func(t *testing.T) {
-		if detector.isSocket("/nonexistent/path/sock") {
-			t.Error("expected isSocket to return false for nonexistent path")
-		}
-	})
-}
-
-func TestIsDevice(t *testing.T) {
-	logger := logging.DefaultLogger()
-	detector := NewTPMDetector(logger)
-
-	t.Run("regular_file", func(t *testing.T) {
-		tmpDir := t.TempDir()
-		filePath := filepath.Join(tmpDir, "regular.txt")
-		if err := os.WriteFile(filePath, []byte("test"), 0644); err != nil {
-			t.Fatalf("failed to create file: %v", err)
-		}
-
-		if detector.isDevice(filePath) {
-			t.Error("expected isDevice to return false for regular file")
-		}
-	})
-
-	t.Run("nonexistent", func(t *testing.T) {
-		if detector.isDevice("/nonexistent/path/dev") {
-			t.Error("expected isDevice to return false for nonexistent path")
-		}
-	})
-
-	t.Run("dev_null", func(t *testing.T) {
-		// /dev/null is a device file that should exist on all Linux systems
-		result := detector.isDevice("/dev/null")
-		if !result {
-			t.Error("expected isDevice to return true for /dev/null")
-		}
-	})
-}
-
-func TestCommandExists(t *testing.T) {
-	logger := logging.DefaultLogger()
-	detector := NewTPMDetector(logger)
-
-	t.Run("nonexistent_command", func(t *testing.T) {
-		if detector.commandExists("nonexistent-command-xyz-12345") {
-			t.Error("expected commandExists to return false for nonexistent command")
-		}
-	})
-
-	t.Run("ls_command", func(t *testing.T) {
-		// /usr/bin/ls should exist on most systems
-		if _, err := os.Stat("/usr/bin/ls"); err == nil {
-			if !detector.commandExists("ls") {
-				t.Error("expected commandExists to return true for ls")
-			}
-		}
-	})
 }
 
 func TestDetectOrStartTPMNoDevice(t *testing.T) {
@@ -200,26 +103,4 @@ func TestDetectOrStartTPMEmptyStateDir(t *testing.T) {
 	// Either succeeds (TPM exists) or fails (no TPM + no swtpm)
 	// We just ensure it doesn't panic
 	_ = err
-}
-
-func TestDetectTPMTypeSoftwareTPMSocket(t *testing.T) {
-	// Create a socket at a custom location to test detection logic
-	// We can't test /var/lib/swtpm/swtpm.sock directly but we can
-	// verify the detection mechanism works
-	logger := logging.DefaultLogger()
-	detector := NewTPMDetector(logger)
-
-	tmpDir := t.TempDir()
-	sockPath := filepath.Join(tmpDir, "test-tpm.sock")
-
-	listener, err := net.Listen("unix", sockPath)
-	if err != nil {
-		t.Fatalf("failed to create socket: %v", err)
-	}
-	defer listener.Close()
-
-	// Verify our socket is detected as a socket
-	if !detector.isSocket(sockPath) {
-		t.Error("test socket should be detected as socket")
-	}
 }

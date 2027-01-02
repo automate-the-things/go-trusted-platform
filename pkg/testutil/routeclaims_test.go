@@ -15,6 +15,7 @@ package testutil
 
 import (
 	"net/http"
+	"reflect"
 	"testing"
 
 	"github.com/gorilla/mux"
@@ -187,4 +188,25 @@ func TestNormalisePlaceholders(t *testing.T) {
 	require.Equal(t, NormalisePlaceholders("/a/{x}/b/{y}"), NormalisePlaceholders("/a/{id}/b/{port:[0-9]+}"))
 	require.NotEqual(t, NormalisePlaceholders("/a/{x}/b"), NormalisePlaceholders("/a/{x}/c"),
 		"literal segments must still differ")
+}
+
+func TestCov964_WalkRoutes(t *testing.T) {
+	noop := func(http.ResponseWriter, *http.Request) {}
+	router := mux.NewRouter()
+	router.HandleFunc("/v1/items", noop).Methods(http.MethodGet, http.MethodPost)
+	router.HandleFunc("/v1/items/{id}", noop).Methods(http.MethodDelete)
+	router.HandleFunc("/v1/any", noop)
+	// A route with no path template must be skipped, not listed.
+	router.MatcherFunc(func(*http.Request, *mux.RouteMatch) bool { return true }).HandlerFunc(noop)
+
+	got := WalkRoutes(t, router)
+	want := []string{
+		"DELETE /v1/items/{id}",
+		"GET /v1/any",
+		"GET /v1/items",
+		"POST /v1/items",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("WalkRoutes() = %v, want %v", got, want)
+	}
 }

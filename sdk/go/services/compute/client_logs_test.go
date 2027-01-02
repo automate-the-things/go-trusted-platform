@@ -16,6 +16,7 @@ package compute
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -69,6 +70,32 @@ func TestReadLogs_RequestAndPage(t *testing.T) {
 		}
 		if !page.Entries[1].Timestamp.IsZero() {
 			t.Errorf("an entry without a time has %v", page.Entries[1].Timestamp)
+		}
+	}
+}
+
+func TestReadLogs_EntryKeepsLevelAndMetadata(t *testing.T) {
+	metadata := map[string]string{"unit": "sshd"}
+	client := NewClientFromGRPC(&fakeComputeClient{readLogsResp: &platformv1.ReadLogsResponse{
+		Entries: []*platformv1.LogEntry{{Level: "WARN", Message: "one", Metadata: metadata}, {Message: "two", Metadata: map[string]string{}}},
+		End:     true,
+	}})
+	vmPage, err := client.ReadVMLogs(context.Background(), &ReadVMLogsParams{ID: "vm-1"})
+	if err != nil {
+		t.Fatalf("ReadVMLogs: %v", err)
+	}
+	containerPage, err := client.ReadContainerLogs(context.Background(), &ReadContainerLogsParams{ID: "c-1"})
+	if err != nil {
+		t.Fatalf("ReadContainerLogs: %v", err)
+	}
+	for _, page := range []*LogPage{vmPage, containerPage} {
+		want := []LogEntry{{Level: "WARN", Message: "one", Metadata: map[string]string{"unit": "sshd"}}, {Message: "two"}}
+		if !reflect.DeepEqual(page.Entries, want) {
+			t.Fatalf("entries = %+v, want %+v", page.Entries, want)
+		}
+		page.Entries[0].Metadata["unit"] = "changed"
+		if metadata["unit"] != "sshd" {
+			t.Fatal("the entry shares its metadata with the reply")
 		}
 	}
 }

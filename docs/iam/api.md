@@ -127,7 +127,9 @@ tool's result is the JSON of its gRPC reply message — `iam_create_user`,
 `iam_list_users` answers `ListIAMUsersResponse` (`{"users": [...], "total": n}`);
 the group tools likewise answer `IAMGroupResponse` and `ListIAMGroupsResponse`.
 The list tools page with `pagination.page_size`, and `iam_list_users` filters
-with `email_filter`, `role_filter` and `group_filter`.
+with `email_filter`, `role_filter` and `group_filter`. A negative `page` or
+`page_size` reads as unset; a fraction, text or a number above 4294967295 is
+refused by an error that names the argument.
 
 Create user takes an email and no required username. The IAM SDK refuses an
 empty username, so every transport (REST, gRPC, Unix, QUIC, MCP) derives it

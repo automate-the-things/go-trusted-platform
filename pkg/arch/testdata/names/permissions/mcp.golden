@@ -229,6 +229,7 @@ platform_bmc_cert_restore bmc:admin
 platform_bmc_create_user bmc:admin
 platform_bmc_delete_user bmc:admin
 platform_bmc_disable_user bmc:admin
+platform_bmc_discover_macs bmc:read
 platform_bmc_enable_user bmc:admin
 platform_bmc_enroll bmc:admin
 platform_bmc_get_boot_device bmc:read

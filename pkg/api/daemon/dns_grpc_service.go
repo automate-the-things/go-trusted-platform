@@ -141,6 +141,38 @@ func (s *DNSServiceServer) GetZone(ctx context.Context, req *platformv1.GetZoneR
 	}, nil
 }
 
+// zoneChangeLog holds what changeZone logs when the zone cannot be read and
+// when it cannot be saved.
+type zoneChangeLog struct{ read, save string }
+
+// changeZone runs change on the named zone through the DNS service, which
+// keeps every other change of the zone out until it is saved, and returns the
+// saved zone. A zone that cannot be read is NotFound, one that cannot be saved
+// is Internal, and an error of change is returned as it is.
+func (s *DNSServiceServer) changeZone(
+	ctx context.Context, name string, msg zoneChangeLog, change func(*entities.Zone) error,
+) (*entities.Zone, error) {
+	var zone *entities.Zone
+	var refused error
+	err := s.service.ChangeZone(ctx, name, func(read *entities.Zone) error {
+		zone = read
+		refused = change(read)
+		return refused
+	})
+	switch {
+	case err == nil:
+		return zone, nil
+	case refused != nil:
+		return nil, refused
+	case zone == nil:
+		s.logger.Error(msg.read, slog.String("zone", name), slog.String("error", err.Error()))
+		return nil, status.Error(codes.NotFound, err.Error())
+	default:
+		s.logger.Error(msg.save, slog.String("zone", name), slog.String("error", err.Error()))
+		return nil, status.Error(codes.Internal, err.Error())
+	}
+}
+
 // UpdateZone updates an existing DNS zone.
 func (s *DNSServiceServer) UpdateZone(ctx context.Context, req *platformv1.UpdateZoneRequest) (*platformv1.UpdateZoneResponse, error) {
 	if err := s.requireService(); err != nil {
@@ -151,22 +183,18 @@ func (s *DNSServiceServer) UpdateZone(ctx context.Context, req *platformv1.Updat
 		return nil, status.Error(codes.InvalidArgument, "zone name is required")
 	}
 
-	zone, err := s.service.Zone(ctx, req.GetName())
+	msg := zoneChangeLog{read: "failed to get zone for update", save: "failed to update zone"}
+	zone, err := s.changeZone(ctx, req.GetName(), msg, func(zone *entities.Zone) error {
+		if req.GetTtl() > 0 {
+			zone.TTL = req.GetTtl()
+		}
+		if req.GetDescription() != "" {
+			zone.Description = req.GetDescription()
+		}
+		return nil
+	})
 	if err != nil {
-		s.logger.Error("failed to get zone for update", slog.String("zone", req.GetName()), slog.String("error", err.Error()))
-		return nil, status.Error(codes.NotFound, err.Error())
-	}
-
-	if req.GetTtl() > 0 {
-		zone.TTL = req.GetTtl()
-	}
-	if req.GetDescription() != "" {
-		zone.Description = req.GetDescription()
-	}
-
-	if err := s.service.Save(ctx, zone); err != nil {
-		s.logger.Error("failed to update zone", slog.String("zone", req.GetName()), slog.String("error", err.Error()))
-		return nil, status.Error(codes.Internal, err.Error())
+		return nil, err
 	}
 
 	return &platformv1.UpdateZoneResponse{
@@ -254,23 +282,19 @@ func (s *DNSServiceServer) AddRecord(ctx context.Context, req *platformv1.AddRec
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 
-	zone, err := s.service.Zone(ctx, req.GetZoneName())
+	msg := zoneChangeLog{read: "failed to get zone for add record", save: "failed to save zone after add record"}
+	zone, err := s.changeZone(ctx, req.GetZoneName(), msg, func(zone *entities.Zone) error {
+		// Add the record based on type
+		if err := s.addRecordToZone(zone, req.GetRecord()); err != nil {
+			return status.Error(codes.InvalidArgument, err.Error())
+		}
+		// The operator now owns this name: a restart must not restore the
+		// template record a first boot held back for it.
+		dns.ClearPendingAddressRecords(zone, pendingTypeName(req.GetRecord().GetType()), s.getRecordName(req.GetRecord()))
+		return nil
+	})
 	if err != nil {
-		s.logger.Error("failed to get zone for add record", slog.String("zone", req.GetZoneName()), slog.String("error", err.Error()))
-		return nil, status.Error(codes.NotFound, err.Error())
-	}
-
-	// Add the record based on type
-	if err := s.addRecordToZone(zone, req.GetRecord()); err != nil {
-		return nil, status.Error(codes.InvalidArgument, err.Error())
-	}
-	// The operator now owns this name: a restart must not restore the
-	// template record a first boot held back for it.
-	dns.ClearPendingAddressRecords(zone, pendingTypeName(req.GetRecord().GetType()), s.getRecordName(req.GetRecord()))
-
-	if err := s.service.Save(ctx, zone); err != nil {
-		s.logger.Error("failed to save zone after add record", slog.String("zone", req.GetZoneName()), slog.String("error", err.Error()))
-		return nil, status.Error(codes.Internal, err.Error())
+		return nil, err
 	}
 
 	return &platformv1.AddRecordResponse{
@@ -295,22 +319,18 @@ func (s *DNSServiceServer) DeleteRecord(ctx context.Context, req *platformv1.Del
 		return nil, status.Error(codes.InvalidArgument, "record name is required")
 	}
 
-	zone, err := s.service.Zone(ctx, req.GetZoneName())
+	msg := zoneChangeLog{read: "failed to get zone for delete record", save: "failed to save zone after delete record"}
+	zone, err := s.changeZone(ctx, req.GetZoneName(), msg, func(zone *entities.Zone) error {
+		if err := requireRecord(zone, req.GetType(), req.GetName()); err != nil {
+			return err
+		}
+		s.deleteRecordFromZone(zone, req.GetType(), req.GetName())
+		// A deleted address record must not come back from the template.
+		dns.ClearPendingAddressRecords(zone, pendingTypeName(req.GetType()), req.GetName())
+		return nil
+	})
 	if err != nil {
-		s.logger.Error("failed to get zone for delete record", slog.String("zone", req.GetZoneName()), slog.String("error", err.Error()))
-		return nil, status.Error(codes.NotFound, err.Error())
-	}
-
-	if err := requireRecord(zone, req.GetType(), req.GetName()); err != nil {
 		return nil, err
-	}
-	s.deleteRecordFromZone(zone, req.GetType(), req.GetName())
-	// A deleted address record must not come back from the template.
-	dns.ClearPendingAddressRecords(zone, pendingTypeName(req.GetType()), req.GetName())
-
-	if err := s.service.Save(ctx, zone); err != nil {
-		s.logger.Error("failed to save zone after delete record", slog.String("zone", req.GetZoneName()), slog.String("error", err.Error()))
-		return nil, status.Error(codes.Internal, err.Error())
 	}
 
 	return &platformv1.DeleteRecordResponse{
@@ -338,29 +358,25 @@ func (s *DNSServiceServer) UpdateRecord(ctx context.Context, req *platformv1.Upd
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 
-	zone, err := s.service.Zone(ctx, req.GetZoneName())
-	if err != nil {
-		s.logger.Error("failed to get zone for update record", slog.String("zone", req.GetZoneName()), slog.String("error", err.Error()))
-		return nil, status.Error(codes.NotFound, err.Error())
-	}
-
 	oldType, oldName := req.GetOldRecord().GetType(), s.getRecordName(req.GetOldRecord())
-	if err := requireRecord(zone, oldType, oldName); err != nil {
+	msg := zoneChangeLog{read: "failed to get zone for update record", save: "failed to save zone after update record"}
+	zone, err := s.changeZone(ctx, req.GetZoneName(), msg, func(zone *entities.Zone) error {
+		if err := requireRecord(zone, oldType, oldName); err != nil {
+			return err
+		}
+		s.deleteRecordFromZone(zone, oldType, oldName)
+
+		// Add new record
+		if err := s.addRecordToZone(zone, req.GetNewRecord()); err != nil {
+			return status.Error(codes.InvalidArgument, err.Error())
+		}
+		// Both the replaced and the new owner are operator-owned now.
+		dns.ClearPendingAddressRecords(zone, pendingTypeName(oldType), oldName)
+		dns.ClearPendingAddressRecords(zone, pendingTypeName(req.GetNewRecord().GetType()), s.getRecordName(req.GetNewRecord()))
+		return nil
+	})
+	if err != nil {
 		return nil, err
-	}
-	s.deleteRecordFromZone(zone, oldType, oldName)
-
-	// Add new record
-	if err := s.addRecordToZone(zone, req.GetNewRecord()); err != nil {
-		return nil, status.Error(codes.InvalidArgument, err.Error())
-	}
-	// Both the replaced and the new owner are operator-owned now.
-	dns.ClearPendingAddressRecords(zone, pendingTypeName(oldType), oldName)
-	dns.ClearPendingAddressRecords(zone, pendingTypeName(req.GetNewRecord().GetType()), s.getRecordName(req.GetNewRecord()))
-
-	if err := s.service.Save(ctx, zone); err != nil {
-		s.logger.Error("failed to save zone after update record", slog.String("zone", req.GetZoneName()), slog.String("error", err.Error()))
-		return nil, status.Error(codes.Internal, err.Error())
 	}
 
 	return &platformv1.UpdateRecordResponse{
@@ -407,20 +423,16 @@ func (s *DNSServiceServer) SignZone(ctx context.Context, req *platformv1.SignZon
 		return nil, status.Error(codes.InvalidArgument, "zone name is required")
 	}
 
-	zone, err := s.service.Zone(ctx, req.GetZoneName())
+	msg := zoneChangeLog{read: "failed to get zone for signing", save: "failed to save signed zone"}
+	zone, err := s.changeZone(ctx, req.GetZoneName(), msg, func(zone *entities.Zone) error {
+		if err := s.service.SignZone(zone); err != nil {
+			s.logger.Error("failed to sign zone", slog.String("zone", req.GetZoneName()), slog.String("error", err.Error()))
+			return status.Error(codes.Internal, err.Error())
+		}
+		return nil
+	})
 	if err != nil {
-		s.logger.Error("failed to get zone for signing", slog.String("zone", req.GetZoneName()), slog.String("error", err.Error()))
-		return nil, status.Error(codes.NotFound, err.Error())
-	}
-
-	if err := s.service.SignZone(zone); err != nil {
-		s.logger.Error("failed to sign zone", slog.String("zone", req.GetZoneName()), slog.String("error", err.Error()))
-		return nil, status.Error(codes.Internal, err.Error())
-	}
-
-	if err := s.service.Save(ctx, zone); err != nil {
-		s.logger.Error("failed to save signed zone", slog.String("zone", req.GetZoneName()), slog.String("error", err.Error()))
-		return nil, status.Error(codes.Internal, err.Error())
+		return nil, err
 	}
 
 	return &platformv1.SignZoneResponse{

@@ -240,6 +240,30 @@ func TestClient_ConnectionLostDuringRequest(t *testing.T) {
 	assert.ErrorIs(t, err, ErrConnectionClosed)
 }
 
+// TestClient_ListPortsReportsAPortItCannotRead pins that a list with a port
+// missing is an error, not a shorter list.
+func TestClient_ListPortsReportsAPortItCannotRead(t *testing.T) {
+	client, server := setupPortTest(t)
+	defer server.Close()
+	defer client.Close()
+
+	ctx := context.Background()
+	_, err := client.AddPort(ctx, "br-port-test", "eth-unread")
+	require.NoError(t, err)
+	ports, err := client.ListPorts(ctx, "br-port-test")
+	require.NoError(t, err)
+	require.NotEmpty(t, ports)
+
+	db := server.databases[DefaultDatabase]
+	db.mu.Lock()
+	delete(db.tables, portTable)
+	db.mu.Unlock()
+
+	ports, err = client.ListPorts(ctx, "br-port-test")
+	require.ErrorContains(t, err, "table not found")
+	assert.Nil(t, ports)
+}
+
 func TestClient_GetPort(t *testing.T) {
 	client, server := setupPortTest(t)
 	defer server.Close()
@@ -715,6 +739,16 @@ func TestParsePort(t *testing.T) {
 		port, err := parsePort(row)
 		require.NoError(t, err)
 		assert.Equal(t, int64(0), port.Tag)
+	})
+
+	t.Run("parse port with one trunk VLAN", func(t *testing.T) {
+		// OVSDB sends a set of one element as the bare element.
+		port, err := parsePort(map[string]interface{}{
+			"name":   "eth0",
+			"trunks": float64(100),
+		})
+		require.NoError(t, err)
+		assert.Equal(t, []int64{100}, port.Trunks)
 	})
 
 	t.Run("parse minimal port row", func(t *testing.T) {

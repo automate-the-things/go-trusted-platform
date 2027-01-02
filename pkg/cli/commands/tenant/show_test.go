@@ -14,6 +14,7 @@
 package tenant
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -27,6 +28,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"gopkg.in/yaml.v3"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil/socktest"
@@ -125,6 +127,49 @@ func TestShowCommand_PrintsIsolationClass(t *testing.T) {
 			cmd := NewShowCommand(func() *cli.CommonFlags { return flags(cli.OutputFormatTable) })
 			cmd.SetArgs([]string{"acme"})
 			assert.Regexp(t, `(?m)^Isolation Class:\s+`+tt.want+`\s*$`, stdoutOf(t, cmd.Execute))
+		})
+	}
+}
+
+// TestTenantShow_PrintsVRF asserts tenant show prints the VRF's name and L3VNI
+// in each output format, and none for a tenant without a VRF.
+func TestTenantShow_PrintsVRF(t *testing.T) {
+	show := func(t *testing.T, format cli.OutputFormat, vrf *platformv1.TenantVRF) string {
+		t.Helper()
+		srv, flags := startTenantServer(t)
+		srv.tenants["t-acme"] = &platformv1.Tenant{Id: "t-acme", Name: "acme", Vrf: vrf}
+		cmd := NewShowCommand(func() *cli.CommonFlags { return flags(format) })
+		cmd.SetArgs([]string{"acme"})
+		return stdoutOf(t, cmd.Execute)
+	}
+	vrf := &platformv1.TenantVRF{Name: "vrf-acme", L3Vni: 50001}
+
+	t.Run("table", func(t *testing.T) {
+		out := show(t, cli.OutputFormatTable, vrf)
+		assert.Regexp(t, `(?m)^VRF:\s+vrf-acme\s*$`, out)
+		assert.Regexp(t, `(?m)^L3VNI:\s+50001\s*$`, out)
+
+		out = show(t, cli.OutputFormatTable, nil)
+		assert.Regexp(t, `(?m)^VRF:\s+none\s*$`, out)
+		assert.NotContains(t, out, "L3VNI")
+	})
+
+	for _, tt := range []struct {
+		format    cli.OutputFormat
+		unmarshal func([]byte, any) error
+	}{
+		{cli.OutputFormatJSON, json.Unmarshal},
+		{cli.OutputFormatYAML, yaml.Unmarshal},
+	} {
+		t.Run(string(tt.format), func(t *testing.T) {
+			var got TenantDetail
+			require.NoError(t, tt.unmarshal([]byte(show(t, tt.format, vrf)), &got))
+			assert.Equal(t, &VRFDetail{Name: "vrf-acme", L3VNI: 50001}, got.VRF)
+
+			var fields map[string]any
+			require.NoError(t, tt.unmarshal([]byte(show(t, tt.format, nil)), &fields))
+			assert.Equal(t, "acme", fields["name"])
+			assert.NotContains(t, fields, "vrf")
 		})
 	}
 }

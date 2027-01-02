@@ -1,6 +1,6 @@
 # Platform Tenancy — Using It
 
-> **Status: REFERENCE** · Last verified: 2026-12-27
+> **Status: REFERENCE** · Last verified: 2027-01-01
 > What an operator does with tenants, in the order they do it. Internals are in
 > [engineering.md](engineering.md).
 
@@ -19,8 +19,11 @@ The platform also defines a per-tenant data encryption key (DEK) and a
 per-tenant barrier. The daemon does not turn either of them on, so the
 operations on them are refused (see below).
 
-**A tenant has no VLAN range and no OVS bridge.** Creating a tenant allocates no
-network resource and does not separate its traffic.
+**A tenant can have a VRF, and it is only a record today.** When the daemon has a
+network plan, it gives each new tenant a VRF (virtual routing domain): a name and
+a number, the L3VNI. Nothing on the network is configured from it yet, so
+creating a tenant does not separate its traffic. A tenant has no VLAN range and
+no OVS bridge.
 
 **Users, groups and roles are a different thing.** IAM has its own tenant
 scoping under `/api/v1/iam/tenants/...`. Creating something there does not
@@ -52,7 +55,12 @@ platformctl tenant list
 platformctl tenant show tenant-a
 ```
 
-The `show` output gives the tenant's ID, state and quotas.
+The `show` output gives the tenant's ID, state, VRF and quotas. The `VRF` line has
+the VRF's name and the `L3VNI` line its number. `VRF: none` means the tenant has
+no VRF, because it was created without a network plan or before the daemon gave
+VRFs, or that the daemon has no network plan now. You cannot choose the VRF, and a
+tenant created without one is not given one when a plan is configured later.
+`list` does not show it.
 
 `list` and `show` print the tenant's isolation class: `shared-network` (the
 provider's cluster, confined to the tenant's own serving set) or
@@ -106,7 +114,8 @@ A new tenant is `active` when `create` returns.
   might undo.
 - **`deleting` cannot be cancelled**, and **`deleted` is terminal**. No
   transition leaves it. A deleted tenant is not restored; create a new one. When
-  `delete` succeeds the tenant's record is gone, so `show` no longer finds it.
+  `delete` succeeds the tenant's record is gone, so `show` no longer finds it. Its
+  VRF is released, and a later tenant can get the same name and number.
 - **Repeating an operation is safe.** Suspending an already-suspended tenant
   succeeds rather than erroring, so retries and reconciliation loops behave.
 
@@ -117,7 +126,7 @@ platformctl tenant delete tenant-a   # no prompt, no undo
 ```
 
 **A daemon restart forgets part of a tenant.** The daemon stores a tenant's ID,
-names, timestamps and quota limits. It keeps the state, the labels and the
+names, timestamps, quota limits and VRF. It keeps the state, the labels and the
 annotations in memory only. After a restart every tenant is in the state
 `created`, a suspended one included. In that state `suspend` and `resume` are
 refused, and `delete` works. Set the labels and annotations again with `update`.
@@ -180,13 +189,23 @@ in [`docs/barrier/`](../barrier/user.md#tenant-barriers).
 platformctl tenant barrier init tenant-a
 platformctl tenant barrier status tenant-a
 platformctl tenant barrier seal tenant-a
-platformctl tenant barrier unseal tenant-a --key-hex <key>
+platformctl tenant barrier unseal tenant-a
+```
+
+`init` and `unseal` ask for the passphrase at the terminal. To unseal with key
+bytes instead, name a key file with `--key-file`, or `-` for standard input. A
+key held as hex or base64 text becomes a key file with one line:
+
+```bash
+(umask 077; xxd -r -p tenant-a.hex > tenant-a.key)      # from hex
+(umask 077; base64 -d tenant-a.b64 > tenant-a.key)      # from base64
+platformctl tenant barrier unseal tenant-a --key-file tenant-a.key
 ```
 
 Two things to know:
 
-**Do not type unseal keys into an interactive shell.** They land in shell
-history and in the process table.
+**Do not type an unseal key as part of a command.** It lands in shell history and
+in the process table. No flag of `unseal` takes the key itself.
 
 **The daemon does not configure per-tenant barriers.** All four commands return
 an error until it does: `init` and `unseal` say that the tenant barrier client is

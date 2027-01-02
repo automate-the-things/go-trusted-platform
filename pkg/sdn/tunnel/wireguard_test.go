@@ -168,7 +168,7 @@ func TestManager_EnsureTunnel_WireGuard(t *testing.T) {
 	require.NoError(t, m.Rekey(context.Background(), cfg.Name))
 	assert.Equal(t, 2, keys.calls)
 
-	require.NoError(t, m.Close())
+	require.NoError(t, m.Close(t.Context()))
 	assert.True(t, wg.closed)
 	_, ok = mock.links[cfg.Name]
 	assert.False(t, ok)
@@ -195,6 +195,15 @@ func TestManager_EnsureTunnel_WireGuardFailures(t *testing.T) {
 		require.True(t, errors.As(m.EnsureTunnel(context.Background(), cfg), &cf))
 		_, ok := mock.links[cfg.Name]
 		assert.False(t, ok)
+	})
+	t.Run("read back fails removes the link", func(t *testing.T) {
+		mock := newMockNetlinkOps()
+		cause := errors.New("EIO")
+		mock.linkByNameFn = unreadableOnceAdded(mock, cause)
+		m := newManagerWithOps(testLogger(), mock, WithKeyProvider(wgKeys(cfg)))
+		m.wg = &mockWG{}
+		require.ErrorIs(t, m.EnsureTunnel(context.Background(), cfg), cause)
+		assert.NotContains(t, mock.links, cfg.Name)
 	})
 	t.Run("link add fails", func(t *testing.T) {
 		mock := newMockNetlinkOps()

@@ -188,7 +188,7 @@ func (s *service) beginOp() bool {
 
 // ipxeRun is one run of an iPXE server, from Start until it exits.
 type ipxeRun struct {
-	server *ipxe.Server
+	server interface{ Stop() error }
 	cancel context.CancelFunc
 	// exited closes when server.Start returns; err is what it returned
 	// and is read only after exited has closed.
@@ -464,18 +464,28 @@ func (s *service) stopLocked(ctx context.Context) error {
 	s.logger.Info("Stopping PXE provisioning service")
 
 	run := s.ipxeRun
-	if err := run.server.Stop(); err != nil {
-		return ErrProvisioningFailed{
-			Reason: "failed to stop iPXE server",
-			Cause:  err,
-		}
-	}
 	run.cancel()
+	// The server's Stop takes no context, so it runs beside the wait. A
+	// server still stopping when ctx ends is marked stopped by watchIPXERun
+	// once it exits.
+	stopped := make(chan error, 1)
+	go func() { stopped <- run.server.Stop() }()
 
-	select {
-	case <-run.exited:
-	case <-ctx.Done():
-		return ErrProvisioningFailed{Reason: "stop cancelled before the iPXE server exited", Cause: ctx.Err()}
+	for exited := false; !exited; {
+		select {
+		case <-run.exited:
+			exited = true
+		case err := <-stopped:
+			if err != nil {
+				return ErrProvisioningFailed{
+					Reason: "failed to stop iPXE server",
+					Cause:  err,
+				}
+			}
+			stopped = nil
+		case <-ctx.Done():
+			return ErrProvisioningFailed{Reason: "stop cancelled before the iPXE server exited", Cause: ctx.Err()}
+		}
 	}
 
 	s.running.Store(false)
@@ -639,6 +649,11 @@ func (s *service) RegisterDevice(ctx context.Context, macAddress, portID string)
 			Reason:   "failed to register device",
 			Cause:    err,
 		}
+		// A device whose record is stored keeps its quarantine flows.
+		var stored errDeviceStored
+		if errors.As(err, &stored) {
+			return nil, regErr
+		}
 		// The registration's error is returned as is (transports map it
 		// by type); a failed cleanup is logged with its cause.
 		if cleanupErr := s.removeUnpublishedFlows(ctx, portID, flowsApplied); cleanupErr != nil {
@@ -686,6 +701,22 @@ func (s *service) removeUnpublishedFlows(ctx context.Context, portID string, app
 	return nil
 }
 
+// deviceReadError is the error of a failed read of deviceID's record: only
+// a missing record is ErrDeviceNotFound. A store that cannot be read is a
+// failure that carries the store's error, so an outage never looks like a
+// device nobody registered.
+func deviceReadError(deviceID string, err error) error {
+	var notFound ErrDeviceNotFound
+	if errors.As(err, &notFound) {
+		return ErrDeviceNotFound{DeviceID: deviceID}
+	}
+	return ErrProvisioningFailed{
+		DeviceID: deviceID,
+		Reason:   "failed to read the device record",
+		Cause:    err,
+	}
+}
+
 // GetDevice retrieves a device by its ID.
 func (s *service) GetDevice(ctx context.Context, deviceID string) (*DeviceInfo, error) {
 	if !s.beginOp() {
@@ -695,7 +726,7 @@ func (s *service) GetDevice(ctx context.Context, deviceID string) (*DeviceInfo, 
 
 	device, err := s.stateManager.Get(deviceID)
 	if err != nil {
-		return nil, ErrDeviceNotFound{DeviceID: deviceID}
+		return nil, deviceReadError(deviceID, err)
 	}
 
 	return device, nil
@@ -718,7 +749,11 @@ func (s *service) GetDeviceByMAC(ctx context.Context, mac string) (*DeviceInfo, 
 
 	device, err := s.stateManager.GetByMAC(parsedMAC)
 	if err != nil {
-		return nil, ErrDeviceNotFound{MACAddress: mac}
+		var notFound ErrDeviceNotFound
+		if errors.As(err, &notFound) {
+			return nil, ErrDeviceNotFound{MACAddress: mac}
+		}
+		return nil, ErrProvisioningFailed{Reason: "failed to read the device record of MAC " + mac, Cause: err}
 	}
 
 	return device, nil
@@ -745,7 +780,7 @@ func (s *service) RemoveDevice(ctx context.Context, deviceID string) error {
 
 	device, err := s.stateManager.Get(deviceID)
 	if err != nil {
-		return ErrDeviceNotFound{DeviceID: deviceID}
+		return deviceReadError(deviceID, err)
 	}
 
 	// Releasing the port is atomic with a registration on it: both hold
@@ -811,7 +846,7 @@ func (s *service) UpdateDeviceStateForIDevID(ctx context.Context, deviceID, fing
 
 	device, err := s.stateManager.Get(deviceID)
 	if err != nil {
-		return ErrDeviceNotFound{DeviceID: deviceID}
+		return deviceReadError(deviceID, err)
 	}
 	if device.IDevIDFingerprint == "" || fingerprint == "" ||
 		subtle.ConstantTimeCompare([]byte(device.IDevIDFingerprint), []byte(fingerprint)) != 1 {
@@ -844,7 +879,7 @@ func (s *service) updateDeviceStateLocked(ctx context.Context, deviceID string, 
 
 	device, err := s.stateManager.Get(deviceID)
 	if err != nil {
-		return ErrDeviceNotFound{DeviceID: deviceID}
+		return deviceReadError(deviceID, err)
 	}
 
 	if !device.State.CanTransitionTo(state) {
@@ -961,7 +996,7 @@ func (s *service) SetDeviceEnrolled(ctx context.Context, deviceID, certSerial st
 
 	device, err := s.stateManager.Get(deviceID)
 	if err != nil {
-		return ErrDeviceNotFound{DeviceID: deviceID}
+		return deviceReadError(deviceID, err)
 	}
 
 	if !device.State.CanTransitionTo(StateEnrolled) {
@@ -973,19 +1008,11 @@ func (s *service) SetDeviceEnrolled(ctx context.Context, deviceID, certSerial st
 		}
 	}
 
-	updateErr := s.stateManager.UpdateDevice(deviceID, func(d *DeviceInfo) error {
+	// The serial and the state are one write: a device that is not enrolled
+	// keeps no serial.
+	if err := s.stateManager.transitionWith(deviceID, StateEnrolled, "enrollment completed", func(d *DeviceInfo) {
 		d.CertificateSerial = certSerial
-		return nil
-	})
-	if updateErr != nil {
-		return ErrProvisioningFailed{
-			DeviceID: deviceID,
-			Reason:   "failed to update certificate serial",
-			Cause:    updateErr,
-		}
-	}
-
-	if err := s.stateManager.Transition(deviceID, StateEnrolled, "enrollment completed"); err != nil {
+	}); err != nil {
 		return ErrProvisioningFailed{
 			DeviceID: deviceID,
 			Reason:   "failed to transition to enrolled state",
@@ -1028,7 +1055,7 @@ func (s *service) RecordIDevIDFingerprint(ctx context.Context, deviceID, fingerp
 
 	device, err := s.stateManager.Get(deviceID)
 	if err != nil {
-		return ErrDeviceNotFound{DeviceID: deviceID}
+		return deviceReadError(deviceID, err)
 	}
 
 	updateErr := s.stateManager.UpdateDevice(deviceID, func(d *DeviceInfo) error {
@@ -1097,7 +1124,7 @@ func (s *service) AuthorizeDevice(ctx context.Context, deviceID string, targetVL
 
 	device, err := s.stateManager.Get(deviceID)
 	if err != nil {
-		return ErrDeviceNotFound{DeviceID: deviceID}
+		return deviceReadError(deviceID, err)
 	}
 
 	// Enforcement is checked before the state: a daemon that cannot
@@ -1172,7 +1199,7 @@ func (s *service) QuarantineDevice(ctx context.Context, deviceID string, reason 
 
 	device, err := s.stateManager.Get(deviceID)
 	if err != nil {
-		return ErrDeviceNotFound{DeviceID: deviceID}
+		return deviceReadError(deviceID, err)
 	}
 
 	if !device.State.CanTransitionTo(StateQuarantined) {
@@ -1233,7 +1260,7 @@ func (s *service) RetryDevice(ctx context.Context, deviceID string) error {
 
 	device, err := s.stateManager.Get(deviceID)
 	if err != nil {
-		return ErrDeviceNotFound{DeviceID: deviceID}
+		return deviceReadError(deviceID, err)
 	}
 
 	if !device.State.CanTransitionTo(StateDiscovered) {
@@ -1253,20 +1280,13 @@ func (s *service) RetryDevice(ctx context.Context, deviceID string) error {
 		}
 	}
 
-	updateErr := s.stateManager.UpdateDevice(deviceID, func(d *DeviceInfo) error {
+	// The count and the state are one write: a retry that did not start
+	// uses up no attempt.
+	reason := fmt.Sprintf("retry initiated (attempt %d)", device.RetryCount+1)
+	if err := s.stateManager.transitionWith(deviceID, StateDiscovered, reason, func(d *DeviceInfo) {
 		d.RetryCount++
 		d.IDevIDFingerprint = ""
-		return nil
-	})
-	if updateErr != nil {
-		return ErrProvisioningFailed{
-			DeviceID: deviceID,
-			Reason:   "failed to increment retry count",
-			Cause:    updateErr,
-		}
-	}
-
-	if err := s.stateManager.Transition(deviceID, StateDiscovered, fmt.Sprintf("retry initiated (attempt %d)", device.RetryCount+1)); err != nil {
+	}); err != nil {
 		return ErrProvisioningFailed{
 			DeviceID: deviceID,
 			Reason:   "failed to transition to discovered state",
@@ -1291,7 +1311,7 @@ func (s *service) GetEvents(ctx context.Context, deviceID string) ([]*Provisioni
 
 	device, err := s.stateManager.Get(deviceID)
 	if err != nil {
-		return nil, ErrDeviceNotFound{DeviceID: deviceID}
+		return nil, deviceReadError(deviceID, err)
 	}
 
 	return device.Events, nil
