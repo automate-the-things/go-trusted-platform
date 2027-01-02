@@ -246,7 +246,7 @@ func (s *Service) ChangeZone(
 	s.recordMu.Lock()
 	defer s.recordMu.Unlock()
 
-	zone, err := s.Zone(ctx, zoneName)
+	zone, err := s.storedZone(ctx, zoneName)
 	if err != nil {
 		return err
 	}
@@ -351,14 +351,26 @@ func (s *Service) deleteLocked(ctx context.Context, zone *entities.Zone) error {
 // Zone retrieves a zone from the datastore.
 // Authorization is checked to ensure the caller owns the zone.
 func (s *Service) Zone(ctx context.Context, zoneName string) (*entities.Zone, error) {
+	return s.zoneFrom(ctx, zoneName, s.zoneDAO.Get)
+}
 
-	if !strings.HasSuffix(zoneName, ".") {
-		zoneName += "."
-	}
+// storedZone is Zone for a caller that changes the zone and saves it: it reads
+// the zone as readStoredZone does. The caller holds recordMu.
+func (s *Service) storedZone(ctx context.Context, zoneName string) (*entities.Zone, error) {
+	return s.zoneFrom(ctx, zoneName, s.readStored)
+}
 
-	id := util.NewID([]byte(zoneName))
+// readStored is readStoredZone on the service's store.
+func (s *Service) readStored(ctx context.Context, id uint64) (*entities.Zone, error) {
+	return readStoredZone(ctx, s.zoneDAO, id)
+}
 
-	zone, err := s.zoneDAO.Get(ctx, id)
+// zoneFrom reads the named zone with read and checks that the caller owns it.
+func (s *Service) zoneFrom(
+	ctx context.Context, zoneName string,
+	read func(context.Context, uint64) (*entities.Zone, error)) (*entities.Zone, error) {
+
+	zone, err := read(ctx, util.NewID([]byte(absoluteZoneName(zoneName))))
 	if err != nil {
 		return nil, &WrappedError{Msg: "failed to get zone", Err: err}
 	}
@@ -549,9 +561,12 @@ func (s *Service) register(
 
 		// Zone matches the internal or public server zone -
 		// add a new record to the existing zone
-		zone, err = s.zoneDAO.Get(ctx, id)
-		if err != nil {
+		zone, err = s.readStored(ctx, id)
+		if isConfirmedMiss(err) {
 			return nil, ErrZoneNotFound
+		}
+		if err != nil {
+			return nil, &ZoneError{Op: "get", Zone: zoneName, Err: err}
 		}
 
 		if isIPv6 {
@@ -569,9 +584,12 @@ func (s *Service) register(
 	} else {
 
 		// DEFERRED: Domain ownership verification not yet implemented. Blocked by: IAM domain ownership model.
-		existingZone, err := s.zoneDAO.Get(ctx, id)
-		if err == nil && existingZone != nil {
+		_, err := s.readStored(ctx, id)
+		if err == nil {
 			return nil, ErrZoneAlreadyExists
+		}
+		if !isConfirmedMiss(err) {
+			return nil, &ZoneError{Op: "look up", Zone: zoneName, Err: err}
 		}
 
 		// Create new zone file with a minimal set of records
@@ -661,7 +679,7 @@ func (s *Service) RegisterWithNetworkZone(
 	s.recordMu.Lock()
 	defer s.recordMu.Unlock()
 
-	subZone, err := s.zoneDAO.Get(ctx, id)
+	subZone, err := s.readStored(ctx, id)
 	if isNotFoundError(err) {
 		// Sub-zone not pre-created: skip best-effort.
 		return nil
@@ -1039,7 +1057,7 @@ func (s *Service) AddTLSARecord(ctx context.Context, zoneName string, record *en
 	s.recordMu.Lock()
 	defer s.recordMu.Unlock()
 
-	zone, err := s.zoneDAO.Get(ctx, id)
+	zone, err := s.readStored(ctx, id)
 	if err != nil {
 		return &ZoneError{Op: "get", Zone: zoneName, Err: err}
 	}
@@ -1162,14 +1180,14 @@ func (s *Service) RegisterWebservice(ctx context.Context, cn string) error {
 	switch {
 	// Check if CN matches internal zone
 	case internalZoneName != "" && strings.HasSuffix(cn, internalZoneName):
-		zone, err = s.InternalZone(ctx)
+		zone, err = s.storedZone(ctx, internalZoneName)
 		if err != nil {
 			return &WrappedError{Msg: "failed to get internal zone", Err: err}
 		}
 		ip = configuredOrDetected(s.params.Config.PrivateIPv4, s.params.PrivateIPv4)
 	// Check if CN matches public zone
 	case publicZoneName != "" && strings.HasSuffix(cn, publicZoneName):
-		zone, err = s.PublicZone(ctx)
+		zone, err = s.storedZone(ctx, publicZoneName)
 		if err != nil {
 			return &WrappedError{Msg: "failed to get public zone", Err: err}
 		}
@@ -1371,7 +1389,7 @@ const zoneScanPageSize = 1000
 // not Service.Zone: Zone checks the tenant, and another tenant's zone must be
 // refused, not missed.
 func (s *Service) zoneNameStored(ctx context.Context, name string, id uint64) (bool, error) {
-	if _, err := s.zoneDAO.Get(ctx, id); err == nil {
+	if _, err := s.readStored(ctx, id); err == nil {
 		return true, nil
 	} else if !isConfirmedMiss(err) {
 		return false, err
@@ -1400,7 +1418,7 @@ func (s *Service) DeleteZone(ctx context.Context, zoneName string) error {
 	s.recordMu.Lock()
 	defer s.recordMu.Unlock()
 
-	zone, err := s.Zone(ctx, zoneName)
+	zone, err := s.storedZone(ctx, zoneName)
 	if err != nil {
 		return err
 	}
@@ -1426,7 +1444,7 @@ func (s *Service) AddRecord(ctx context.Context, name string, recordType string,
 	s.recordMu.Lock()
 	defer s.recordMu.Unlock()
 
-	zone, err := s.zoneForName(ctx, name)
+	zone, err := s.zoneWith(ctx, name, s.storedZone)
 	if err != nil {
 		return &RecordError{Op: "find the zone of", Type: recordType, Name: name, Err: err}
 	}
@@ -1464,7 +1482,7 @@ func (s *Service) DeleteRecord(ctx context.Context, name string, recordType stri
 	s.recordMu.Lock()
 	defer s.recordMu.Unlock()
 
-	zone, err := s.zoneForName(ctx, name)
+	zone, err := s.zoneWith(ctx, name, s.storedZone)
 	if err != nil {
 		return &RecordError{Op: "find the zone of", Type: recordType, Name: name, Err: err}
 	}
@@ -1535,13 +1553,21 @@ func (s *Service) Resolve(ctx context.Context, name string, recordType string) (
 // otherwise. A lookup that fails for any reason other than "not found" is
 // returned rather than skipped.
 func (s *Service) zoneForName(ctx context.Context, name string) (*entities.Zone, error) {
+	return s.zoneWith(ctx, name, s.Zone)
+}
+
+// zoneWith is zoneForName with the zones read by read.
+func (s *Service) zoneWith(
+	ctx context.Context, name string,
+	read func(context.Context, string) (*entities.Zone, error)) (*entities.Zone, error) {
+
 	labels := dns.SplitDomainName(name)
 	for i := range labels {
-		zone, err := s.Zone(ctx, strings.Join(labels[i:], "."))
+		zone, err := read(ctx, strings.Join(labels[i:], "."))
 		if err == nil {
 			return zone, nil
 		}
-		if !isNotFoundError(err) {
+		if !isConfirmedMiss(err) {
 			return nil, err
 		}
 	}
