@@ -1198,6 +1198,15 @@ func (s *Service) DeleteTemplate(ctx context.Context, id string) error {
 		return err
 	}
 
+	// What is behind a symbolic link is not the template's.
+	info, err := os.Lstat(templatePath)
+	if err != nil {
+		return &WrappedError{Msg: "failed to delete template", Err: err}
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return ErrInvalidTemplateID{ID: id, Reason: "must not name a symbolic link"}
+	}
+
 	// The manifest goes last, so that a delete that failed can be repeated.
 	entries, err := os.ReadDir(templatePath)
 	if err != nil {
