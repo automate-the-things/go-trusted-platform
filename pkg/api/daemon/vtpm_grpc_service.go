@@ -935,6 +935,13 @@ func mapVTPMError(err error) error {
 		return status.Error(code, errMsg)
 	}
 
+	// The text of this error holds the bundle's name and its cause can be any
+	// error below, so it is classed before them.
+	var unreadable vtpm.ErrBundleUnreadable
+	if errors.As(err, &unreadable) {
+		return status.Error(codes.Internal, errMsg)
+	}
+
 	var invalidEKAlgorithm vtpm.ErrInvalidEKAlgorithm
 	var unsupportedVersion vtpm.ErrUnsupportedManifestVersion
 	if errors.As(err, &invalidEKAlgorithm) || errors.As(err, &unsupportedVersion) {
@@ -946,13 +953,6 @@ func mapVTPMError(err error) error {
 	var alreadyRunning vtpm.ErrVTPMAlreadyRunning
 	if errors.As(err, &notRunning) || errors.As(err, &alreadyRunning) {
 		return status.Error(codes.FailedPrecondition, errMsg)
-	}
-
-	// The text of this error holds the bundle's name, so it is classed before
-	// any text match.
-	var unreadable vtpm.ErrBundleUnreadable
-	if errors.As(err, &unreadable) {
-		return status.Error(codes.Internal, errMsg)
 	}
 
 	// Check for not found errors
