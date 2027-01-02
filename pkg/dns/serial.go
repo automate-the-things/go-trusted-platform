@@ -42,27 +42,28 @@ func serialNewer(given, held uint32) bool {
 // carryStoredSerial sets the serial zone is to be saved with, from the zone
 // stored under its ID. A newer serial the caller set is kept. Otherwise zone
 // takes the stored serial, raised by one when zone changes the data a
-// secondary transfers. A zone that is not stored yet keeps its serial. An
-// error means the stored zone could not be read, and zone must not be saved.
-func carryStoredSerial(ctx context.Context, zones dao.ZoneDAO, zone *entities.Zone) error {
+// secondary transfers. A zone that is not stored keeps its serial, and found
+// is false. An error means the stored zone could not be read, and zone must not
+// be saved.
+func carryStoredSerial(ctx context.Context, zones dao.ZoneDAO, zone *entities.Zone) (found bool, err error) {
 	stored, err := readStoredZone(ctx, zones, zone.ID)
 	if isConfirmedMiss(err) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return &ZoneError{Op: "read the stored serial of", Zone: zone.Name, Err: err}
+		return false, &ZoneError{Op: "read the stored serial of", Zone: zone.Name, Err: err}
 	}
 
 	held := stored.RecordSet.SOARecord.Serial
 	soa := &zone.RecordSet.SOARecord
 	if serialNewer(soa.Serial, held) {
-		return nil
+		return true, nil
 	}
 	soa.Serial = held
 	if !maps.Equal(transferredData(stored), transferredData(zone)) {
 		soa.Serial = nextSerial(held)
 	}
-	return nil
+	return true, nil
 }
 
 // transferredData returns the set of records a transfer of zone holds, without

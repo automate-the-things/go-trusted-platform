@@ -73,6 +73,7 @@ func TestService_AddTLSARecord(t *testing.T) {
 	}
 
 	ctx := context.Background()
+	storeBareZone(t, svc, zone)
 	err = svc.Save(ctx, zone)
 	require.NoError(t, err)
 
@@ -135,6 +136,7 @@ func TestService_AddTLSARecord_MultipleRecords(t *testing.T) {
 	}
 
 	ctx := context.Background()
+	storeBareZone(t, svc, zone)
 	err = svc.Save(ctx, zone)
 	require.NoError(t, err)
 
@@ -344,6 +346,7 @@ func TestService_AddTLSARecord_PreservesExistingRecords(t *testing.T) {
 	}
 
 	ctx := context.Background()
+	storeBareZone(t, svc, zone)
 	err = svc.Save(ctx, zone)
 	require.NoError(t, err)
 
@@ -1039,6 +1042,7 @@ func TestService_Delete(t *testing.T) {
 	}
 
 	// Save the zone
+	storeBareZone(t, svc, zone)
 	err = svc.Save(ctx, zone)
 	require.NoError(t, err)
 
@@ -2060,12 +2064,6 @@ func TestService_EnsureZoneTenantID_MissingServiceTenantID(t *testing.T) {
 func TestService_Save_SetsTenantID(t *testing.T) {
 	mockDAO := mocks.NewMockZoneDAO()
 
-	var savedZone *entities.Zone
-	mockDAO.SaveFunc = func(ctx context.Context, zone *entities.Zone) error {
-		savedZone = zone
-		return nil
-	}
-
 	svc := &Service{
 		params: &Params{
 			TenantID: "platform",
@@ -2081,6 +2079,12 @@ func TestService_Save_SetsTenantID(t *testing.T) {
 		TenantID: "", // No tenant
 	}
 
+	storeBareZone(t, svc, zone)
+	var savedZone *entities.Zone
+	mockDAO.SaveFunc = func(ctx context.Context, zone *entities.Zone) error {
+		savedZone = zone
+		return nil
+	}
 	err := svc.Save(ctx, zone)
 	require.NoError(t, err)
 	assert.Equal(t, "platform", savedZone.TenantID)
@@ -2130,6 +2134,7 @@ func TestService_SaveAndSign_AuthorizesAccess(t *testing.T) {
 			TenantID: "tenant-A",
 		}
 
+		storeBareZone(t, svc, zone)
 		err := svc.SaveAndSign(ctx, zone)
 		require.NoError(t, err)
 	})

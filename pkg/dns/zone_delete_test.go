@@ -30,7 +30,6 @@ import (
 // not a name it found no zone under, and change saves it once the zone is gone.
 type deleteRaceZoneDAO struct {
 	dao.ZoneDAO
-	svc     *Service
 	change  func()
 	read    chan struct{}
 	deleted chan struct{}
@@ -83,7 +82,7 @@ func TestDelete_ParallelRecordChangeDoesNotStoreTheZoneAgain(t *testing.T) {
 			stored := svc.zoneDAO
 			changed := make(chan error, 1)
 			svc.zoneDAO = &deleteRaceZoneDAO{
-				ZoneDAO: stored, svc: svc, read: make(chan struct{}), deleted: make(chan struct{}),
+				ZoneDAO: stored, read: make(chan struct{}), deleted: make(chan struct{}),
 				change: func() { changed <- svc.AddRecord(ctx, "www.example.internal.", "A", "192.0.2.1", 300) },
 			}
 

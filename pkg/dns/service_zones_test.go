@@ -225,6 +225,7 @@ func TestCoverage_Service_SaveAndSign_Success(t *testing.T) {
 		TTL:      3600,
 	}
 
+	storeBareZone(t, svc, zone)
 	err := svc.SaveAndSign(ctx, zone)
 	require.NoError(t, err)
 	assert.Equal(t, 1, mockDAO.ZoneCount())
@@ -266,6 +267,7 @@ func TestCoverage_Service_Save_WithDNSSEC(t *testing.T) {
 	zone := createTestZone()
 	zone.TenantID = "tenant-1"
 
+	storeBareZone(t, svc, zone)
 	err = svc.Save(ctx, zone)
 	require.NoError(t, err)
 
@@ -309,6 +311,7 @@ func TestCoverage_Service_SaveAndSign_WithDNSSEC(t *testing.T) {
 	zone := createTestZone()
 	zone.TenantID = "tenant-1"
 
+	storeBareZone(t, svc, zone)
 	err = svc.SaveAndSign(ctx, zone)
 	require.NoError(t, err)
 
