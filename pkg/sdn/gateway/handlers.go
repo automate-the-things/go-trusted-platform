@@ -405,7 +405,7 @@ func (b loadBalancerBackend) Healthy() bool { return b.Service.Health().Active }
 
 func buildLoadBalancer(g *Gateway) (backedService, error) {
 	runtime := g.config.Runtime
-	if runtime == nil || runtime.Groups == nil {
+	if runtime == nil || runtime.Groups == nil || runtime.Conntrack == nil {
 		return nil, &ErrRuntimeMissing{Service: ServiceLoadBalancer}
 	}
 	cfg := g.config.LoadBalancer
@@ -429,6 +429,7 @@ func buildLoadBalancer(g *Gateway) (backedService, error) {
 		Controller: runtime.Controller,
 		OVS:        runtime.OVS,
 		Groups:     runtime.Groups,
+		Conntrack:  runtime.Conntrack,
 		Config: loadbalancer.Config{
 			Bridge:              bridge,
 			Algorithm:           cfg.Algorithm,

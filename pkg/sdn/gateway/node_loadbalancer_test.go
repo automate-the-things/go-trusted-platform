@@ -60,11 +60,36 @@ func (f *fakeGroupClient) GetGroupDesc(ctx context.Context, bridgeName string) (
 	return nil, nil
 }
 
+// fakeConntrack records the matches it was asked to remove and fails while err
+// is set.
+type fakeConntrack struct {
+	mu      sync.Mutex
+	matches []loadbalancer.EntryMatch
+	err     error
+}
+
+func (f *fakeConntrack) DeleteEntries(_ context.Context, matches []loadbalancer.EntryMatch) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return f.err
+	}
+	f.matches = append(f.matches, matches...)
+	return nil
+}
+
+func (f *fakeConntrack) setErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.err = err
+}
+
 // lbGatewayConfig returns a gateway config with the load balancer service
 // enabled, one configured VIP, and the test runtime injected.
 func lbGatewayConfig() *GatewayConfig {
 	runtime := newTestRuntime()
 	runtime.Groups = newFakeGroupClient()
+	runtime.Conntrack = &fakeConntrack{}
 	return &GatewayConfig{
 		Enabled: true,
 		ID:      "lb-handler-gw",
@@ -144,6 +169,22 @@ func TestLoadBalancerServiceHandler_MissingRuntime(t *testing.T) {
 func TestLoadBalancerServiceHandler_MissingGroups(t *testing.T) {
 	cfg := lbGatewayConfig()
 	cfg.Runtime.Groups = nil
+
+	gw, err := NewGateway(cfg)
+	if err != nil {
+		t.Fatalf("NewGateway: %v", err)
+	}
+
+	err = gw.Start(context.Background())
+	var missing *ErrRuntimeMissing
+	if !errors.As(err, &missing) || missing.Service != ServiceLoadBalancer {
+		t.Fatalf("Start error = %v, want ErrRuntimeMissing for %s", err, ServiceLoadBalancer)
+	}
+}
+
+func TestLoadBalancerServiceHandler_MissingConntrack(t *testing.T) {
+	cfg := lbGatewayConfig()
+	cfg.Runtime.Conntrack = nil
 
 	gw, err := NewGateway(cfg)
 	if err != nil {

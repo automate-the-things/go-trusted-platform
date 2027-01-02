@@ -114,7 +114,7 @@ var (
 type OpError struct {
 	// Op is the operation that failed ("install", "delete", "allocate",
 	// "release", "group-add", "group-modify", "group-delete",
-	// "group-desc", "reconcile").
+	// "group-desc", "conntrack", "reconcile").
 	Op string
 
 	// Err is the underlying error.
