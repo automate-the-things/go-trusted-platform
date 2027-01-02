@@ -505,11 +505,16 @@ type CreateIPAMPoolOptions struct {
 // UpdateIPAMPoolOptions contains options for updating an IPAM pool.
 // CIDR is immutable and must not be specified.
 type UpdateIPAMPoolOptions struct {
-	Name          string `codec:"name,omitempty"`
-	Gateway       string `codec:"gateway,omitempty"`
-	Zone          string `codec:"zone,omitempty"`
-	Description   string `codec:"description,omitempty"`
-	LeaseDuration int64  `codec:"lease_duration_nanos,omitempty"`
+	Name        string `codec:"name,omitempty"`
+	Gateway     string `codec:"gateway,omitempty"`
+	Zone        string `codec:"zone,omitempty"`
+	Description string `codec:"description,omitempty"`
+	// LeaseDuration is nanoseconds; zero leaves it unchanged unless
+	// UpdateLeaseDuration is true. A negative value leaves it unchanged.
+	LeaseDuration int64 `codec:"lease_duration_nanos,omitempty"`
+	// UpdateLeaseDuration, when true, makes a zero LeaseDuration replace the
+	// pool's lease time, so its leases never expire.
+	UpdateLeaseDuration bool `codec:"update_lease_duration,omitempty"`
 	// InactivityTimeout is nanoseconds; zero leaves it unchanged.
 	InactivityTimeout int64 `codec:"inactivity_timeout_nanos,omitempty"`
 	// UpdateWindow, when true, makes Reserved, RangeStart and RangeEnd
@@ -1507,16 +1512,17 @@ func (h *GatewayHandler) handleUpdateIPAMPool(ctx context.Context, req *quicwire
 	}
 
 	opts := &UpdateIPAMPoolOptions{
-		Name:              updateReq.Name,
-		Gateway:           updateReq.Gateway,
-		Zone:              updateReq.Zone,
-		Description:       updateReq.Description,
-		LeaseDuration:     updateReq.LeaseDuration,
-		InactivityTimeout: updateReq.InactivityTimeout,
-		UpdateWindow:      updateReq.UpdateWindow,
-		Reserved:          updateReq.Reserved,
-		RangeStart:        updateReq.RangeStart,
-		RangeEnd:          updateReq.RangeEnd,
+		Name:                updateReq.Name,
+		Gateway:             updateReq.Gateway,
+		Zone:                updateReq.Zone,
+		Description:         updateReq.Description,
+		LeaseDuration:       updateReq.LeaseDuration,
+		UpdateLeaseDuration: updateReq.UpdateLeaseDuration,
+		InactivityTimeout:   updateReq.InactivityTimeout,
+		UpdateWindow:        updateReq.UpdateWindow,
+		Reserved:            updateReq.Reserved,
+		RangeStart:          updateReq.RangeStart,
+		RangeEnd:            updateReq.RangeEnd,
 	}
 
 	pool, err := h.gatewayService.UpdateIPAMPool(ctx, updateReq.PoolID, opts)

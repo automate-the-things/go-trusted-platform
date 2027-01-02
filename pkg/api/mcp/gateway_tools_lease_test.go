@@ -34,8 +34,6 @@ import (
 type leaseRecorder struct {
 	mockServiceProvider
 	leases []int64
-	// kept counts the updates that carry no lease time.
-	kept int
 }
 
 func (r *leaseRecorder) GatewayIPAMPoolCreate(_ context.Context, req *IPAMPoolCreateRequest) (interface{}, error) {
@@ -45,9 +43,7 @@ func (r *leaseRecorder) GatewayIPAMPoolCreate(_ context.Context, req *IPAMPoolCr
 
 func (r *leaseRecorder) GatewayIPAMPoolUpdate(_ context.Context, _ string, req *IPAMPoolUpdateRequest) (interface{}, error) {
 	var lease int64
-	if req.LeaseDurationSeconds == nil {
-		r.kept++
-	} else {
+	if req.LeaseDurationSeconds != nil {
 		lease = *req.LeaseDurationSeconds
 	}
 	r.leases = append(r.leases, lease)
@@ -79,6 +75,15 @@ func TestIPAMPoolTools_LeaseTimeRefused(t *testing.T) {
 		{[]interface{}{float64(60)}, "60"},
 		{float64(-1), "-1"},
 		{json.Number("-1"), "-1"},
+		{json.Number("-1e-400"), "-1e-400"},
+		{json.Number("1e-400"), "1e-400"},
+		{json.Number("59.99999999999999999999"), "59.99999999999999999999"},
+		{json.Number("12.5e0"), "12.5e0"},
+		{json.Number("1e10"), "1e10"},
+		{json.Number("1e99999999999"), "1e99999999999"},
+		{json.Number("-1e99999999999"), "-1e99999999999"},
+		{json.Number("36e"), "36e"},
+		{json.Number(""), "whole number"},
 		{"-60", "-60"},
 		{math.Inf(1), "Inf"},
 		{math.NaN(), "NaN"},
@@ -117,6 +122,12 @@ func TestIPAMPoolTools_LeaseTimePassedOn(t *testing.T) {
 		{float64(0), 0},
 		{float64(3600), 3600},
 		{json.Number("3600"), 3600},
+		{json.Number("3600.0"), 3600},
+		{json.Number("3.6e3"), 3600},
+		{json.Number("36E+2"), 3600},
+		{json.Number("36000e-1"), 3600},
+		{json.Number("0.0"), 0},
+		{json.Number("0e99999999999"), 0},
 		{"3600", 3600},
 		{int(3600), 3600},
 		{int64(9223372036), 9223372036},
@@ -132,15 +143,33 @@ func TestIPAMPoolTools_LeaseTimePassedOn(t *testing.T) {
 
 			require.NoError(t, err, "%s %v", tool, tc.value)
 			assert.Equal(t, []int64{tc.want}, svc.leases, "%s %v", tool, tc.value)
-			assert.Equal(t, tc.value == nil && tool == "gateway_ipam_pool_update", svc.kept == 1, "%s %v", tool, tc.value)
 		}
 		svc := &leaseRecorder{}
 		r := NewToolRegistry(svc, logging.NewLogger(slog.LevelError, io.Discard))
 		_, err := r.ExecuteTool(context.Background(), tool, poolArgs()[tool])
 		require.NoError(t, err, tool)
 		assert.Equal(t, []int64{0}, svc.leases, tool)
-		assert.Equal(t, tool == "gateway_ipam_pool_update", svc.kept == 1, tool)
 	}
+}
+
+// TestIPAMPoolUpdate_LeaseTimeSchema advertises the null that keeps the pool's
+// lease time, so that a client that checks its call against the schema sends it.
+func TestIPAMPoolUpdate_LeaseTimeSchema(t *testing.T) {
+	r := NewToolRegistry(&mockServiceProvider{}, logging.NewLogger(slog.LevelError, io.Discard))
+	for _, tool := range r.ListTools() {
+		if tool.Name != "gateway_ipam_pool_update" {
+			continue
+		}
+		properties, ok := tool.InputSchema["properties"].(map[string]interface{})
+		require.True(t, ok)
+		lease, ok := properties["lease_duration_seconds"].(map[string]interface{})
+		require.True(t, ok)
+		assert.ElementsMatch(t, []string{"integer", "null"}, lease["type"])
+		assert.Contains(t, lease["description"], "0 = never expire")
+		assert.Contains(t, lease["description"], "null")
+		return
+	}
+	t.Fatal("gateway_ipam_pool_update is not registered")
 }
 
 // TestZoneTools_ArgumentOfAnotherKindRefused refuses a zone offset that is no

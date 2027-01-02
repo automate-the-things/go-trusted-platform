@@ -35,6 +35,11 @@ values given. A reserved requested address or a window that does not fit
 the CIDR answers `StatusInvalidArgument` (`ErrGatewayIPAMWindow`). QUIC is
 the only transport whose allocate takes a requested address.
 
+An update keeps the pool's lease time when `lease_duration_nanos` is 0, unless
+`update_lease_duration` is true: then a 0 is stored and the leases of the pool
+never expire. A negative lease time keeps the value. An
+`inactivity_timeout_nanos` of 0 always keeps the value.
+
 Pools carry no DNS servers on any transport.
 
 ### Allocate and release
