@@ -536,7 +536,7 @@ func (r *RIB) change(p Producer, routes []Route, rules []Rule, table *int) ([]Ro
 		r.routes[key][p] = &entry{route: route}
 		touched, named[key] = append(touched, key), true
 	}
-	r.sentLocked(p, named, table)
+	r.sentLocked(p, named)
 	kernel := &kernelView{rib: r}
 	for _, key := range touched {
 		errs = append(errs, r.reconcileLocked(key, kernel))
@@ -547,7 +547,7 @@ func (r *RIB) change(p Producer, routes []Route, rules []Rule, table *int) ([]Ro
 		errs = append(errs, r.addRuleLocked(p, rule))
 	}
 	if table != nil {
-		errs = append(errs, r.removeLocked(p, kernel,
+		errs = append(errs, r.giveUpLocked(p, kernel,
 			func(key RouteKey, _ *entry) bool { return key.Table == *table && !named[key] },
 			func(rule Rule, _ bool) bool { return rule.Table == *table && !namedRules[rule] }))
 	}
@@ -573,8 +573,7 @@ func (r *RIB) WithdrawRoutes(p Producer, keys []RouteKey, rules []Rule) error {
 	for _, key := range keys {
 		named[key] = true
 	}
-	r.withdrawnLocked(p, named)
-	return r.removeLocked(p, &kernelView{rib: r},
+	return r.giveUpLocked(p, &kernelView{rib: r},
 		func(key RouteKey, _ *entry) bool { return named[key] },
 		func(rule Rule, _ bool) bool { return slices.Contains(rules, rule) })
 }
