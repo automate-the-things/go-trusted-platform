@@ -63,8 +63,10 @@ const (
 // Flow priorities.
 const (
 	// prioAdmitted ends an admitted packet that no other owner's flow
-	// matches in the terminal: above a table miss only.
-	prioAdmitted = 1
+	// matches in the terminal: above a table miss and the zone mark of a
+	// tagged frame (1), which goes to the gateway pipeline whatever the
+	// terminal is, and below every drop.
+	prioAdmitted = 2
 
 	// The steers outrank the zone flows (up to 2000), so that no zone allow
 	// bypasses the port's policy; a zone deny decides after it. They stay

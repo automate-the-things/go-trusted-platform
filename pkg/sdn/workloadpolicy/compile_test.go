@@ -25,6 +25,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy/zoneflows"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
 )
 
 const testZone uint16 = 7
@@ -181,7 +182,7 @@ func TestCompile_AllowRule(t *testing.T) {
 				assert.Equal(t, tt.want, verdicts(t, flows))
 
 				// An admitted packet that no other owner decides ends in the
-				// terminal, above a table miss only.
+				// terminal, above a table miss.
 				assert.Contains(t, flows, zoneflows.FlowRule{
 					Table: 0, Priority: prioAdmitted, Match: "reg15=1,dl_dst=02:00:00:00:00:05", Actions: terminal.String(), Cookie: testCookie,
 				})
@@ -335,6 +336,28 @@ func TestCompile_AdmittedPacketMeetsOtherOwners(t *testing.T) {
 			assert.NotContains(t, f.Actions, "normal", "%+v", f)
 		}
 	}
+}
+
+// A tagged frame that is admitted also matches the zone mark flow of the
+// gateway's firewall. Equal priorities would leave the choice to the switch.
+func TestCompile_AdmittedTaggedFrameEndsInTerminal(t *testing.T) {
+	zones := []zone.ZoneConfig{{Name: zone.ZoneControlPlane}}
+	marks := inTable(zoneflows.CompileStatefulMatrixRules(zoneflows.MatrixRuleConfig{
+		Matrix:         zone.CompileMatrix(zones),
+		Zones:          zones,
+		NetworksByZone: map[zone.Zone]zoneflows.NetworkSummary{zone.ZoneControlPlane: {VLAN: 100, Subnet: "192.0.2.0/24"}},
+		DefaultPolicy:  "deny",
+	}, map[zone.Zone]uint16{zone.ZoneControlPlane: 11}), 0)
+	require.Len(t, marks, 1)
+
+	admitted := 0
+	for _, f := range inTable(mustCompile(t, zoneflows.TerminalNormal, Rule{Direction: Ingress, Peers: peers("192.0.2.0/24")}), 0) {
+		if strings.HasPrefix(f.Match, "reg15=1,") {
+			admitted++
+			assert.Greater(t, f.Priority, marks[0].Priority)
+		}
+	}
+	assert.Equal(t, 1, admitted)
 }
 
 // withoutNeighbours leaves out what TestCompile_NeighbourResolution asserts.
