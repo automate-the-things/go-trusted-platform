@@ -129,3 +129,71 @@ func TestSOLSession_CloseFollowsTheRunningWrite(t *testing.T) {
 		t.Errorf("the packets left with the numbers %v, want %v", conn.numbers, want)
 	}
 }
+
+// outputConn is a controller that sends packets of output as fast as they are
+// read, one character in those with an odd number and two in the others, and
+// checks the count beside each number the console acknowledges.
+type outputConn struct {
+	net.Conn
+	sent, packets int
+	// wrong is the first acknowledgement with the count of another packet.
+	// The send lock of the session guards it.
+	wrong []byte
+}
+
+// outputLength is how many characters packet seq of an outputConn has.
+func outputLength(seq byte) byte { return 2 - seq%2 }
+
+func (*outputConn) SetReadDeadline(time.Time) error  { return nil }
+func (*outputConn) SetWriteDeadline(time.Time) error { return nil }
+
+func (c *outputConn) Read(buf []byte) (int, error) {
+	seq := byte(c.sent%solMaxSequence + 1)
+	c.sent++
+	payload := append([]byte{seq, 0, 0, 0}, "ab"[:outputLength(seq)]...)
+	if c.sent == c.packets {
+		payload[3] = solStatusDeactivating
+	}
+	return copy(buf, buildRMCPPlusUnauthPacket(payloadTypeSOL, testSOLSessionID, uint32(c.sent), payload)), nil
+}
+
+func (c *outputConn) Write(packet []byte) (int, error) {
+	// Number 0 is no acknowledgement: no output has come yet.
+	if ack := packet[17:19]; ack[0] != 0 && ack[1] != outputLength(ack[0]) && c.wrong == nil {
+		c.wrong = slices.Clone(ack)
+	}
+	return len(packet), nil
+}
+
+// The BMC sends the rest of a packet again that was acknowledged in part, so an
+// acknowledgement never has the count of the packet before.
+func TestSOLSession_WriteAcknowledgesTheCountOfItsPacket(t *testing.T) {
+	s := newTestSOLSession(t)
+	s.logger = slog.New(slog.DiscardHandler)
+	conn := &outputConn{packets: 100_000}
+	s.conn = conn
+	sol := &SOLSession{
+		session:  s,
+		logger:   s.logger,
+		output:   make(chan []byte, conn.packets),
+		done:     make(chan struct{}),
+		loopDone: make(chan struct{}),
+		answers:  make(chan solAnswer, solMaxSequence),
+	}
+	sol.active.Store(true)
+	go sol.receiveLoop()
+	for running := true; running; {
+		if err := sol.writePacket(1, 0, []byte("x")); err != nil {
+			t.Fatalf("writePacket: %v", err)
+		}
+		select {
+		case <-sol.loopDone:
+			running = false
+		default:
+		}
+	}
+	if conn.wrong != nil {
+		t.Errorf("packet %d was acknowledged with %d characters, want %d",
+			conn.wrong[0], conn.wrong[1], outputLength(conn.wrong[0]))
+	}
+}

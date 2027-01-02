@@ -119,11 +119,14 @@ type SOLSession struct {
 	answers chan solAnswer
 	// maxChunk is the most characters one packet to this BMC carries; 0 is
 	// maxSOLWriteSize.
-	maxChunk         int
-	lastBMCSeqNum    atomic.Uint32
-	lastBMCCharCount atomic.Uint32
-	output           chan []byte
-	done             chan struct{}
+	maxChunk int
+	// taken is the last packet of output taken from the BMC: its sequence
+	// number times 256 plus how many characters it had, and 0 before the first
+	// one. It is one value, so an acknowledgement has the number and the count
+	// of the same packet.
+	taken  atomic.Uint32
+	output chan []byte
+	done   chan struct{}
 	// loopDone is closed when receiveLoop has returned. While the loop
 	// runs it owns the socket's reads, so Deactivate waits on it before
 	// sending Deactivate Payload — otherwise the loop could consume that
@@ -345,7 +348,8 @@ func (sol *SOLSession) receiveLoop() {
 		ended := data[3]&solStatusDeactivating != 0
 		// The BMC sends a packet again when the acknowledgement was lost. The
 		// reader has its characters already.
-		repeated := bmcSeqNum != 0 && uint32(bmcSeqNum) == sol.lastBMCSeqNum.Load()
+		lastSeqNum, _ := sol.acknowledgement()
+		repeated := bmcSeqNum != 0 && bmcSeqNum == lastSeqNum
 		if len(charData) > 0 && !repeated {
 			// Only this loop fills the channel, so room seen here is still
 			// there for the send below.
@@ -364,10 +368,9 @@ func (sol *SOLSession) receiveLoop() {
 		}
 
 		// Track the BMC's sequence number and character count for ACK responses.
-		// These are read atomically by Write() and sendACK() to populate ACK fields.
+		// Write() and sendACK() read them to populate the ACK fields.
 		if bmcSeqNum != 0 {
-			sol.lastBMCSeqNum.Store(uint32(bmcSeqNum))
-			sol.lastBMCCharCount.Store(uint32(len(charData)))
+			sol.taken.Store(uint32(bmcSeqNum)<<8 | uint32(byte(len(charData))))
 
 			// Send an ACK back to the BMC so it knows we received the data and
 			// will accept further input from the console.
@@ -394,18 +397,21 @@ func (sol *SOLSession) answer(a solAnswer) {
 	}
 }
 
+// acknowledgement returns the sequence number and the character count that
+// acknowledge the last packet of output, both 0 before the first one.
+func (sol *SOLSession) acknowledgement() (seq, count byte) {
+	taken := sol.taken.Load()
+	return byte(taken >> 8), byte(taken)
+}
+
 // sendACK sends an ACK-only SOL packet to the BMC acknowledging receipt of
 // the last data packet. ACK-only packets have a sequence number of 0 and
 // carry no character data.
 func (sol *SOLSession) sendACK() error {
-	ackSeq := sol.lastBMCSeqNum.Load()
-	ackCharCount := sol.lastBMCCharCount.Load()
-
 	solPacket := make([]byte, solHeaderSize)
-	solPacket[0] = 0x00                // Sequence number 0 = ACK-only, no data
-	solPacket[1] = byte(ackSeq & 0xFF) // ACK the BMC's sequence number
-	solPacket[2] = byte(ackCharCount)  // Accepted character count
-	solPacket[3] = 0x00                // Normal operation
+	solPacket[0] = 0x00 // Sequence number 0 = ACK-only, no data
+	solPacket[1], solPacket[2] = sol.acknowledgement()
+	solPacket[3] = 0x00 // Normal operation
 
 	return sol.session.sendSOLMessage(solPacket)
 }
@@ -572,8 +578,7 @@ func (sol *SOLSession) writePacket(seq, operation byte, p []byte) error {
 	}
 	solPacket := make([]byte, solHeaderSize+len(p))
 	solPacket[0] = seq
-	solPacket[1] = byte(sol.lastBMCSeqNum.Load())
-	solPacket[2] = byte(sol.lastBMCCharCount.Load())
+	solPacket[1], solPacket[2] = sol.acknowledgement()
 	solPacket[3] = operation
 	copy(solPacket[solHeaderSize:], p)
 	return sol.session.sendSOLMessage(solPacket)
