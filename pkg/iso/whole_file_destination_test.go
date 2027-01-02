@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync/atomic"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -39,7 +40,7 @@ func TestStagedFiles_ReplaceALinkAndNotTheFileItNames(t *testing.T) {
 		"platform package": {"p.apk", func(t *testing.T, dir string) error {
 			src := filepath.Join(t.TempDir(), "new.apk")
 			require.NoError(t, os.WriteFile(src, []byte("new"), 0o600))
-			return copyLocalPackage(src, filepath.Join(dir, "p.apk"))
+			return copyLocalPackage(context.Background(), src, filepath.Join(dir, "p.apk"))
 		}},
 		"minirootfs": {minirootfs, func(t *testing.T, dir string) error {
 			return NewPreFetchBuilder(&PreFetchConfig{Mirror: cuttingMirror(t, 0, "new").URL, Version: "3.22", FullVersion: "3.22.2",
@@ -47,7 +48,7 @@ func TestStagedFiles_ReplaceALinkAndNotTheFileItNames(t *testing.T) {
 		}},
 		"initramfs": {"initramfs-lts", func(t *testing.T, dir string) error {
 			fakeArchiveTools(t, "echo new")
-			return repackInitramfs(t.TempDir(), filepath.Join(dir, "initramfs-lts"))
+			return repackInitramfs(context.Background(), t.TempDir(), filepath.Join(dir, "initramfs-lts"))
 		}},
 	}
 	for name, w := range writers {
@@ -151,4 +152,72 @@ func TestDownloadPackage_TakesOnlyARegularFileFromTheCache(t *testing.T) {
 			assert.Contains(t, err.Error(), file)
 		})
 	}
+}
+
+// A build that is cancelled while the last bytes go out does not replace the
+// earlier file, whichever writer it is in.
+func TestStagedFiles_CancelledAfterTheWriteKeepTheEarlierFile(t *testing.T) {
+	writers := map[string]func(t *testing.T, ctx context.Context, dir string) error{
+		"copied ISO": func(t *testing.T, ctx context.Context, dir string) error {
+			src := filepath.Join(t.TempDir(), "src.iso")
+			require.NoError(t, os.WriteFile(src, []byte("new"), 0o600))
+			return CopyISO(ctx, src, filepath.Join(dir, "file"))
+		},
+		"initramfs": func(t *testing.T, ctx context.Context, dir string) error {
+			fakeArchiveTools(t, "echo new")
+			return repackInitramfs(ctx, t.TempDir(), filepath.Join(dir, "file"))
+		},
+		"platform package": func(t *testing.T, ctx context.Context, dir string) error {
+			src := filepath.Join(t.TempDir(), "new.apk")
+			require.NoError(t, os.WriteFile(src, []byte("new"), 0o600))
+			return copyLocalPackage(ctx, src, filepath.Join(dir, "file"))
+		},
+	}
+	for name, write := range writers {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "file")
+			require.NoError(t, os.WriteFile(path, []byte("earlier"), 0o644))
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			orig := closeOutput
+			t.Cleanup(func() { closeOutput = orig })
+			closeOutput = func(f *os.File) error {
+				cancel()
+				return orig(f)
+			}
+
+			require.ErrorIs(t, write(t, ctx, dir), context.Canceled)
+
+			requireFile(t, path, "earlier")
+			assert.Equal(t, []string{"file"}, dirEntries(t, dir))
+		})
+	}
+}
+
+// Cancelling the build ends the archive tools. The find here announces itself
+// through one pipe and then waits on another that nobody writes to, so the
+// repack returns only when the tool is stopped.
+func TestRepackInitramfs_CancelStopsTheTools(t *testing.T) {
+	dir, pipes := t.TempDir(), t.TempDir()
+	output := filepath.Join(dir, "initramfs-lts")
+	require.NoError(t, os.WriteFile(output, []byte("earlier initramfs"), 0o644))
+	running, never := filepath.Join(pipes, "running"), filepath.Join(pipes, "never")
+	require.NoError(t, syscall.Mkfifo(running, 0o600))
+	require.NoError(t, syscall.Mkfifo(never, 0o600))
+	fakeArchiveTools(t, "echo new; echo up > '"+running+"'; read -r line < '"+never+"'")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		// Returns when the tool has started.
+		_, err := os.ReadFile(running)
+		assert.NoError(t, err)
+		cancel()
+	}()
+
+	require.ErrorIs(t, repackInitramfs(ctx, t.TempDir(), output), context.Canceled)
+
+	requireFile(t, output, "earlier initramfs")
+	assert.Equal(t, []string{"initramfs-lts"}, dirEntries(t, dir))
 }

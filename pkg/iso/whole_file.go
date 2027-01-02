@@ -14,6 +14,7 @@
 package iso
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"os"
@@ -22,9 +23,9 @@ import (
 
 // writeWholeFile puts what write produces at path with the given mode. The
 // data goes to a temporary file of its own in the same directory, which is
-// renamed to path only when it is complete and closed: an error leaves an
-// earlier file at path as it was and no temporary file, and two writers of one
-// path do not touch each other's data.
+// renamed to path only when it is complete and closed and ctx is not done: an
+// error leaves an earlier file at path as it was and no temporary file, and two
+// writers of one path do not touch each other's data.
 //
 // A link at path is replaced by the file, and what it names stays as it is:
 // most files go into a staging tree that a build may use again, and a link
@@ -33,7 +34,7 @@ import (
 // A killed build can leave its temporary file behind. Its name starts with a
 // dot and ends in a number, so no pattern for a finished file (*.apk,
 // APKINDEX*) matches it.
-func writeWholeFile(path string, mode fs.FileMode, write func(*os.File) error) (err error) {
+func writeWholeFile(ctx context.Context, path string, mode fs.FileMode, write func(*os.File) error) (err error) {
 	// A rename would put a regular file in the place of a device or a pipe.
 	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() && info.Mode().Type() != fs.ModeSymlink {
 		return &MessageError{Msg: path + " exists and is not a regular file"}
@@ -62,6 +63,11 @@ func writeWholeFile(path string, mode fs.FileMode, write func(*os.File) error) (
 	}
 	closed = true
 	if err := closeOutput(out); err != nil {
+		return err
+	}
+	// A build that was cancelled while the last bytes went out publishes
+	// nothing.
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	return os.Rename(out.Name(), path)

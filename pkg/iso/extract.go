@@ -315,7 +315,7 @@ func CopyISO(ctx context.Context, src, dst string) error {
 	// The copy replaces the earlier file only when it is complete and has the
 	// source's permissions.
 	var written int64
-	if err := writeWholeFile(target, srcInfo.Mode(), func(dstFile *os.File) (err error) {
+	if err := writeWholeFile(ctx, target, srcInfo.Mode(), func(dstFile *os.File) (err error) {
 		written, err = copyWithContext(ctx, dstFile, srcFile)
 		if err != nil {
 			return err

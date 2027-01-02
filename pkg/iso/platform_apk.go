@@ -17,6 +17,7 @@ import (
 	"archive/tar"
 	"bufio"
 	"compress/gzip"
+	"context"
 	"encoding/base64"
 	"fmt"
 	"io"
@@ -281,14 +282,14 @@ func (b *PreFetchBuilder) isPlatformAPK(file string) bool {
 
 // copyLocalPackage copies a platform-built apk to the prefetch directory,
 // replacing any file already there once the copy is complete.
-func copyLocalPackage(src, dest string) error {
+func copyLocalPackage(ctx context.Context, src, dest string) error {
 	in, err := os.Open(src)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
 
-	return writeWholeFile(dest, 0o644, func(out *os.File) error {
+	return writeWholeFile(ctx, dest, 0o644, func(out *os.File) error {
 		_, err := io.Copy(out, in)
 		return err
 	})

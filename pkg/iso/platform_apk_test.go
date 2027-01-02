@@ -328,11 +328,11 @@ func TestDownloadPackage_RefusesAnApkThatChangedAfterItsIndexWasRead(t *testing.
 
 func TestCopyLocalPackage_Errors(t *testing.T) {
 	dir := t.TempDir()
-	assert.Error(t, copyLocalPackage(filepath.Join(dir, "absent.apk"), filepath.Join(dir, "out.apk")), "source that does not exist")
+	assert.Error(t, copyLocalPackage(context.Background(), filepath.Join(dir, "absent.apk"), filepath.Join(dir, "out.apk")), "source that does not exist")
 
 	src := filepath.Join(dir, "in.apk")
 	require.NoError(t, os.WriteFile(src, []byte("apk"), 0o644))
-	assert.Error(t, copyLocalPackage(src, filepath.Join(dir, "no-such-dir", "out.apk")), "destination that cannot be created")
+	assert.Error(t, copyLocalPackage(context.Background(), src, filepath.Join(dir, "no-such-dir", "out.apk")), "destination that cannot be created")
 }
 
 // An apk that is not the one its index entry describes fails the build as

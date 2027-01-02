@@ -506,7 +506,7 @@ func (b *PreFetchBuilder) BuildLocalRepository(ctx context.Context) error {
 	// configuration uses the embedded apks-prefetch repo instead of the
 	// upstream mirror.
 	markerPath := filepath.Join(b.config.ISODir, ".pre-fetch")
-	if err := writeWholeFile(markerPath, 0o644, func(out *os.File) error {
+	if err := writeWholeFile(ctx, markerPath, 0o644, func(out *os.File) error {
 		_, err := out.WriteString("v1\n")
 		return err
 	}); err != nil {
@@ -708,7 +708,7 @@ func (b *PreFetchBuilder) GenerateAPKINDEX(ctx context.Context, packagesDir stri
 
 	// Create APKINDEX.tar.gz
 	apkIndexPath := filepath.Join(packagesDir, "APKINDEX.tar.gz")
-	if err := writeWholeFile(apkIndexPath, 0o644, func(out *os.File) error {
+	if err := writeWholeFile(ctx, apkIndexPath, 0o644, func(out *os.File) error {
 		return writePackageIndex(out, []byte(indexContent.String()))
 	}); err != nil {
 		return &ErrAPKINDEXFailed{
@@ -1107,7 +1107,7 @@ func (b *PreFetchBuilder) downloadPackage(ctx context.Context, pkg *apkPackageEn
 	// its version and pkgrel, so a file of that name may be an earlier build.
 	// The copy is then checked against the builder's index entry.
 	if pkg.LocalPath != "" {
-		if err := copyLocalPackage(pkg.LocalPath, destPath); err != nil {
+		if err := copyLocalPackage(ctx, pkg.LocalPath, destPath); err != nil {
 			return err
 		}
 		return verifyPlatformAPK(destPath, pkg)
@@ -1171,7 +1171,7 @@ func (b *PreFetchBuilder) downloadFile(ctx context.Context, url, destPath string
 	}
 
 	var n int64
-	if err := writeWholeFile(destPath, 0o644, func(out *os.File) (err error) {
+	if err := writeWholeFile(ctx, destPath, 0o644, func(out *os.File) (err error) {
 		n, err = io.Copy(out, resp.Body)
 		return err
 	}); err != nil {
