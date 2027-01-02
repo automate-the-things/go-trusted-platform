@@ -25,9 +25,8 @@ the `cert` and `user` groups.
 | `power-on`, `power-off`, `power-reset`, `power-cycle`, `power-status` | — | daemon REST **or** standalone |
 | `set-boot-device`, `get-boot-device` | — | daemon REST **or** standalone |
 | `mount-iso`, `unmount-iso`, `media-status` | — | daemon REST **or** standalone |
-| `sensors`, `system-info` | — | daemon REST **or** standalone |
+| `sensors`, `system-info`, `mac` | — | daemon REST **or** standalone |
 | `provision`, `provision-status` | — | daemon REST only |
-| `mac` | — | **standalone only** |
 | `console` | — | **standalone only** |
 | `cert get`, `cert status`, `cert replace` | `cert` | daemon **gRPC SDK** or standalone |
 | `cert restore` | `cert` | daemon gRPC SDK only |
@@ -41,7 +40,7 @@ takes is what makes its flags make sense.
 
 | Path | Verbs | Flags it needs |
 |---|---|---|
-| **Raw HTTP to platformd** — builds its own `*http.Client` and calls `/api/v1/bmc/...` | power, boot device, virtual media, sensors, system-info, provision, provision-status | `--server-url`, `--profile-id`, `--ca-cert`, `--client-cert`, `--client-key` |
+| **Raw HTTP to platformd** — builds its own `*http.Client` and calls `/api/v1/bmc/...` | power, boot device, virtual media, sensors, system-info, mac, provision, provision-status | `--server-url`, `--profile-id`, `--ca-cert`, `--client-cert`, `--client-key` |
 | **gRPC SDK to platformd** — `cli.NewBaseCommand` → `base.Client().BMC()` → `sdk/go/services/bmc` | `cert get`/`status`/`replace`/`restore`, `enroll`, `user *` | `--profile-id` plus the `platformctl` persistent transport flags |
 | **Standalone** — direct IPMI/Redfish, no daemon | everything except `provision`, `provision-status`, `enroll`, `cert restore` | `--bmc-host` and the `--bmc-*` set |
 
@@ -74,7 +73,7 @@ there is no daemon to host.
 
 ### Daemon-mode flags (raw-HTTP path)
 
-Registered individually on power, boot, media, sensor, system-info,
+Registered individually on power, boot, media, sensor, system-info, mac,
 provision and provision-status verbs.
 
 | Flag | Type | Default | Environment | Meaning |
@@ -222,7 +221,10 @@ platformctl bmc unmount-iso  --server-url https://platform.example.com:8443 --pr
 Virtual media is a Redfish operation. On a `protocol: ipmi` profile the IPMI
 client opens an embedded Redfish connection on port 443 with the same
 credentials — so the BMC's HTTPS port must be reachable even when the profile
-says IPMI.
+says IPMI. It does so only when the profile's port is the standard one (623 or
+443, or none): on any other port the controller behind 443 can be a different
+one, so the operation is refused and the password is not sent. Use a
+`protocol: redfish` profile with the controller's HTTPS port instead.
 
 `mount-iso` only takes a URL. The richer `bmc.MediaSpec` form — explicit
 `Protocol` (`http`, `https`, `cifs`, `nfs`), share `Username`/`Password`,
@@ -242,6 +244,21 @@ platformctl bmc system-info --bmc-host bmc.example.com --bmc-user admin \
 
 On IPMI, sensors come from SDR repository parsing and system info from FRU
 data; on Redfish, from the Thermal/Power and System resources.
+
+The `Health` line of `system-info`, and `health` in its JSON output, is the
+health of the machine:
+
+| Value | Meaning |
+|---|---|
+| `ok` | The controller reports no problem |
+| `warning` | A part needs attention |
+| `critical` | A part has failed or is outside its critical limits |
+| `unknown` | The controller reports no health, or the sensors could not be read |
+
+On Redfish it is `Status.Health` of the System resource. On IPMI it is the
+worst status among the sensors, so the verb reads every sensor and takes longer
+on a slow controller. A sensor that returns no valid reading, such as that of an
+empty slot, does not count. A failed sensor read does not fail the verb.
 
 ---
 
@@ -295,10 +312,15 @@ the BMC. A profile with no run gives `ErrUnexpectedStatus` with status 404.
 
 ## 8. `platformctl bmc mac`
 
-Standalone only — it takes the standalone flag set and nothing else, and errors
-if `--bmc-host` is absent.
+Daemon or standalone. With `--server-url` and `--profile-id` it reads
+`GET /api/v1/bmc/{profileID}/macs` from `platformd`; with `--bmc-host` it
+connects to the BMC itself. Both flag sets together, or neither, is an error.
 
 ```bash
+platformctl bmc mac \
+    --server-url https://platform.example.com:8443 \
+    --profile-id 42
+
 platformctl bmc mac \
     --bmc-host bmc.example.com \
     --bmc-user ADMIN \
@@ -306,7 +328,10 @@ platformctl bmc mac \
     --bmc-protocol ipmi
 ```
 
-`--output json` prints `{"host": "...", "macs": ["..."]}`, primary MAC first.
+`--output json` prints `{"profile_id": "42", "macs": ["..."]}` through the
+daemon and `{"host": "...", "macs": ["..."]}` standalone, primary MAC first.
+Through the daemon, a controller whose addresses cannot be read out of band
+gives status 501, and one that reports no address gives 404.
 
 Two discovery paths, chosen automatically:
 
@@ -421,7 +446,9 @@ its own self-signed certificate.
 
 `cert restore` has **no standalone mode**: the ceremony deletes the platform's
 SPKI pin, removes DANE TLSA records and clears `Device.BMCEnrollment`, none of
-which exist without a daemon.
+which exist without a daemon. For a controller on another port than 443 that an
+older release enrolled, the step `dane-unpublish-legacy` reports the records
+under port 443; see [user.md](user.md#one-address-several-controllers).
 
 ---
 
@@ -467,7 +494,7 @@ that requires an explicit slot; `0` auto-assigns.
 | Flag | Type | Default | Environment | Meaning |
 |---|---|---|---|---|
 | `--profile-id` | string | `""` | | **Required** |
-| `--device-id` | string | `""` | | Device ID to stamp the enrollment on. Default: the device already enrolled at the profile's BMC host |
+| `--device-id` | string | `""` | | Device ID to stamp the enrollment on. Default: the device already enrolled at the profile's BMC host and port |
 | `--backups-dir` | string | `""` | `PLATFORMCTL_BACKUPS_DIR` | Persist the factory certificate and full result client-side |
 | `--replace-certificate` | bool | tri-state | | Override the profile's `replace-certificate` |
 | `--rotate-password` | bool | tri-state | | Override `rotate-password` |
@@ -516,10 +543,9 @@ the error is printed.
 
 ## 13. Exit codes and output
 
-`0` on success, non-zero on failure. `--output json` is the parseable form;
-the `table` renderer is for humans and its columns are not a stable interface.
-Of the `bmc` verbs only `provision-status` has a YAML renderer: with the others
-`--output yaml` prints the table form.
+`0` on success, non-zero on failure. `--output json` and `--output yaml` are
+the parseable forms, with the same field names; the `table` renderer is for
+humans and its columns are not a stable interface.
 Interactive prompts (password entry, SPKI confirmation) go to **stderr**, so
 `--output json` piped to a parser stays clean.
 

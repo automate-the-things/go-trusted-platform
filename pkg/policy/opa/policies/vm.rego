@@ -10,11 +10,12 @@ import rego.v1
 # Default deny
 default allow := false
 
-# Allow if VM attestation requirements are met
+# Allow if the VM is named and the Verifier accepted its evidence. The Verifier
+# holds the reference values and compares the launch and runtime measurements
+# with them; this policy takes its result and compares no measurement itself.
 allow if {
 	valid_vm_identity
-	valid_launch_measurement
-	valid_runtime_measurement
+	verifier_accepted
 }
 
 # Validate VM identity
@@ -23,26 +24,14 @@ valid_vm_identity if {
 	input.vm_name
 }
 
-# Validate launch measurement
-valid_launch_measurement if {
-	not data.expected_launch_measurement
+# A rule of its own, so that an absent result is refused with a message too
+verifier_result_given if {
+	is_object(input.verifier_result)
 }
 
-valid_launch_measurement if {
-	input.launch_measurement
-	data.expected_launch_measurement
-	input.launch_measurement == data.expected_launch_measurement
-}
-
-# Validate runtime measurement
-valid_runtime_measurement if {
-	not data.expected_runtime_measurement
-}
-
-valid_runtime_measurement if {
-	input.runtime_measurement
-	data.expected_runtime_measurement
-	input.runtime_measurement == data.expected_runtime_measurement
+# Only the boolean true is an acceptance
+verifier_accepted if {
+	input.verifier_result.verified == true
 }
 
 # The VM is confidential only when the platform class the verifier appraised is
@@ -69,29 +58,22 @@ violations contains msg if {
 }
 
 violations contains msg if {
-	data.expected_launch_measurement
-	not input.launch_measurement
-	msg := "Launch measurement not provided"
+	not verifier_result_given
+	msg := "No result of the Verifier provided"
 }
 
 violations contains msg if {
-	data.expected_launch_measurement
-	input.launch_measurement
-	input.launch_measurement != data.expected_launch_measurement
-	msg := sprintf("Launch measurement mismatch: expected %v, got %v", [data.expected_launch_measurement, input.launch_measurement])
+	verifier_result_given
+	not verifier_accepted
+	msg := "The Verifier did not accept the evidence"
 }
 
+# Name the checks the Verifier gave a reason for
 violations contains msg if {
-	data.expected_runtime_measurement
-	not input.runtime_measurement
-	msg := "Runtime measurement not provided"
-}
-
-violations contains msg if {
-	data.expected_runtime_measurement
-	input.runtime_measurement
-	input.runtime_measurement != data.expected_runtime_measurement
-	msg := sprintf("Runtime measurement mismatch: expected %v, got %v", [data.expected_runtime_measurement, input.runtime_measurement])
+	not verifier_accepted
+	some check in input.verifier_result.checks
+	check.reason != ""
+	msg := sprintf("Verifier check %v: %v", [check.name, check.reason])
 }
 
 violations contains msg if {

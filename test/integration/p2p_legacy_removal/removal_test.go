@@ -32,6 +32,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/config"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/dhcp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/commands"
@@ -169,6 +170,27 @@ func TestGatewayStartsWithoutSelfReportedMetrics(t *testing.T) {
 	require.NoError(t, gw.Start(ctx), "a fresh gateway starts: no age or uptime gate holds it back")
 	t.Cleanup(func() { _ = gw.Stop(context.Background()) })
 	assert.True(t, gw.IsRunning())
+}
+
+// TestEdgeP2PSettingRefused: the edge section has no p2p setting, and a
+// gatewayd config that still names it fails the load instead of running
+// without it.
+func TestEdgeP2PSettingRefused(t *testing.T) {
+	_, has := reflect.TypeOf(gateway.EdgeConfig{}).FieldByName("P2PEnabled")
+	assert.False(t, has, "gateway.EdgeConfig still has P2PEnabled")
+
+	for _, value := range []string{" true", " null", ""} {
+		t.Run("value="+value, func(t *testing.T) {
+			v := viper.New()
+			v.SetConfigType("yaml")
+			require.NoError(t, v.ReadConfig(strings.NewReader("gateway:\n  enabled: true\n  edge:\n    p2p:"+value+"\n")))
+			_, err := commands.LoadServeConfig(v)
+			var unknown *config.ErrUnknownConfigKeys
+			require.ErrorAs(t, err, &unknown)
+			require.Len(t, unknown.Keys, 1)
+			assert.Equal(t, "gateway.edge.p2p", unknown.Keys[0].Path)
+		})
+	}
 }
 
 // TestDHTIPAMBackendRefused: the dht IPAM backend name is gone; a DHCP server

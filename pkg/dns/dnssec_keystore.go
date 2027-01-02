@@ -428,27 +428,7 @@ func parsePublicKeyFromPEM(pemData string, algorithm string) (crypto.PublicKey, 
 		return nil, &MessageError{Msg: "failed to decode PEM block"}
 	}
 
-	// Try to parse as PKIX/X.509 SubjectPublicKeyInfo
-	pubKey, err := x509.ParsePKIXPublicKey(block.Bytes)
-	if err == nil {
-		return pubKey, nil
-	}
-
-	// Try algorithm-specific parsing
-	switch strings.ToUpper(algorithm) {
-	case "ED25519":
-		if len(block.Bytes) == ed25519.PublicKeySize {
-			return ed25519.PublicKey(block.Bytes), nil
-		}
-	case "RSA", "RSA2048", "RSA3072", "RSA4096":
-		// Try PKCS1 format
-		rsaPubKey, parseErr := x509.ParsePKCS1PublicKey(block.Bytes)
-		if parseErr == nil {
-			return rsaPubKey, nil
-		}
-	}
-
-	return nil, &WrappedError{Msg: fmt.Sprintf("failed to parse public key for algorithm %s", algorithm), Err: err}
+	return parsePublicKeyDER(block.Bytes, algorithm)
 }
 
 // parsePublicKeyFromXKMS parses a public key from XKMS SDK response bytes.
@@ -457,27 +437,31 @@ func parsePublicKeyFromXKMS(pubKeyBytes []byte, algorithm string) (crypto.Public
 		return nil, &MessageError{Msg: "empty public key bytes"}
 	}
 
-	// Try to parse as PKIX/X.509 SubjectPublicKeyInfo
-	pubKey, err := x509.ParsePKIXPublicKey(pubKeyBytes)
+	return parsePublicKeyDER(pubKeyBytes, algorithm)
+}
+
+// parsePublicKeyDER parses a PKIX SubjectPublicKeyInfo, or the form the
+// algorithm also allows: raw key bytes for Ed25519, PKCS#1 for RSA. The error
+// wraps the PKIX parse error.
+func parsePublicKeyDER(der []byte, algorithm string) (crypto.PublicKey, error) {
+	pubKey, err := x509.ParsePKIXPublicKey(der)
 	if err == nil {
 		return pubKey, nil
 	}
 
-	// Try algorithm-specific parsing
 	switch strings.ToUpper(algorithm) {
 	case "ED25519":
-		if len(pubKeyBytes) == ed25519.PublicKeySize {
-			return ed25519.PublicKey(pubKeyBytes), nil
+		if len(der) == ed25519.PublicKeySize {
+			return ed25519.PublicKey(der), nil
 		}
 	case "RSA", "RSA2048", "RSA3072", "RSA4096":
-		// Try PKCS1 format
-		rsaPubKey, parseErr := x509.ParsePKCS1PublicKey(pubKeyBytes)
+		rsaPubKey, parseErr := x509.ParsePKCS1PublicKey(der)
 		if parseErr == nil {
 			return rsaPubKey, nil
 		}
 	}
 
-	return nil, &MessageError{Msg: fmt.Sprintf("failed to parse public key for algorithm %s", algorithm)}
+	return nil, &WrappedError{Msg: fmt.Sprintf("failed to parse public key for algorithm %s", algorithm), Err: err}
 }
 
 // =============================================================================

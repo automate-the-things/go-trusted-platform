@@ -23,6 +23,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -170,7 +171,7 @@ func cleanupBridge(t *testing.T, logger *logging.Logger, ctx context.Context, ov
 	cmd := exec.Command("ovs-vsctl", "del-br", bridgeName)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		// Ignore "no such bridge" errors
-		if !contains(string(output), "no bridge named") {
+		if !strings.Contains(string(output), "no bridge named") {
 			logger.Debug("ovs-vsctl del-br output",
 				"bridge", bridgeName,
 				"output", string(output))

@@ -212,32 +212,40 @@ func (h *IAMHandlers) getMemberID(r *http.Request) string {
 	return mux.Vars(r)["user"]
 }
 
-func (h *IAMHandlers) getPaginationParams(r *http.Request) (int32, int32) {
-	limit := defaultLimit
-	offset := defaultOffset
+// getPaginationParams reads the limit and offset of a list request. A limit
+// above the maximum counts as the maximum and one below 1 as the default; a
+// negative offset counts as zero. A value that is not a signed 32-bit
+// integer is an error, never the first page.
+func (h *IAMHandlers) getPaginationParams(r *http.Request) (limit, offset int32, err error) {
+	limit = defaultLimit
+	offset = defaultOffset
 
 	if l := r.URL.Query().Get("limit"); l != "" {
-		if parsed, err := strconv.ParseInt(l, 10, 32); err == nil {
-			limit = int32(parsed)
-			if limit > maxLimit {
-				limit = maxLimit
-			}
-			if limit < 1 {
-				limit = defaultLimit
-			}
+		parsed, err := strconv.ParseInt(l, 10, 32)
+		if err != nil {
+			return 0, 0, ErrInvalidPaginationParams{Reason: "limit is not a 32-bit integer"}
+		}
+		limit = int32(parsed)
+		if limit > maxLimit {
+			limit = maxLimit
+		}
+		if limit < 1 {
+			limit = defaultLimit
 		}
 	}
 
 	if o := r.URL.Query().Get("offset"); o != "" {
-		if parsed, err := strconv.ParseInt(o, 10, 32); err == nil {
-			offset = int32(parsed)
-			if offset < 0 {
-				offset = defaultOffset
-			}
+		parsed, err := strconv.ParseInt(o, 10, 32)
+		if err != nil {
+			return 0, 0, ErrInvalidPaginationParams{Reason: "offset is not a 32-bit integer"}
+		}
+		offset = int32(parsed)
+		if offset < 0 {
+			offset = defaultOffset
 		}
 	}
 
-	return limit, offset
+	return limit, offset, nil
 }
 
 func (h *IAMHandlers) createContext() (context.Context, context.CancelFunc) {
@@ -837,7 +845,11 @@ func (h *IAMHandlers) ListUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	limit, offset := h.getPaginationParams(r)
+	limit, offset, err := h.getPaginationParams(r)
+	if err != nil {
+		h.respWriter.Error400(w, r, err)
+		return
+	}
 
 	ctx, cancel := h.createContext()
 	defer cancel()
@@ -1121,7 +1133,11 @@ func (h *IAMHandlers) ListGroups(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	limit, offset := h.getPaginationParams(r)
+	limit, offset, err := h.getPaginationParams(r)
+	if err != nil {
+		h.respWriter.Error400(w, r, err)
+		return
+	}
 
 	ctx, cancel := h.createContext()
 	defer cancel()
@@ -1506,7 +1522,11 @@ func (h *IAMHandlers) ListRoles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	limit, offset := h.getPaginationParams(r)
+	limit, offset, err := h.getPaginationParams(r)
+	if err != nil {
+		h.respWriter.Error400(w, r, err)
+		return
+	}
 
 	ctx, cancel := h.createContext()
 	defer cancel()
@@ -1675,7 +1695,11 @@ func (h *IAMHandlers) CreateTenant(w http.ResponseWriter, r *http.Request) {
 
 // ListTenants handles GET /api/v1/iam/tenants
 func (h *IAMHandlers) ListTenants(w http.ResponseWriter, r *http.Request) {
-	limit, offset := h.getPaginationParams(r)
+	limit, offset, err := h.getPaginationParams(r)
+	if err != nil {
+		h.respWriter.Error400(w, r, err)
+		return
+	}
 
 	ctx, cancel := h.createContext()
 	defer cancel()
@@ -1815,7 +1839,11 @@ func (h *IAMHandlers) ListPolicies(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	limit, offset := h.getPaginationParams(r)
+	limit, offset, err := h.getPaginationParams(r)
+	if err != nil {
+		h.respWriter.Error400(w, r, err)
+		return
+	}
 
 	ctx, cancel := h.createContext()
 	defer cancel()
@@ -2192,7 +2220,11 @@ func (h *IAMHandlers) ListApps(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	limit, offset := h.getPaginationParams(r)
+	limit, offset, err := h.getPaginationParams(r)
+	if err != nil {
+		h.respWriter.Error400(w, r, err)
+		return
+	}
 
 	ctx, cancel := h.createContext()
 	defer cancel()

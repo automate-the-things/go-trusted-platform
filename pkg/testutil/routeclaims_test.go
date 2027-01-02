@@ -15,6 +15,7 @@ package testutil
 
 import (
 	"net/http"
+	"reflect"
 	"testing"
 
 	"github.com/gorilla/mux"
@@ -103,8 +104,10 @@ func TestDaemonOnlyPrefixOf(t *testing.T) {
 	}{
 		{"bare prefix", "/api/v1/version", "version", true},
 		{"under a prefix", "/api/v1/ceremony/sessions", "ceremony", true},
-		{"multi-segment prefix", "/api/v1/sdn/gateway/overlay/status", "sdn/gateway/overlay", true},
-		{"sibling of a multi-segment prefix", "/api/v1/sdn/gateway/ipam/pools", "", false},
+		{"multi-segment prefix", "/api/v1/kms/batch-decrypt/status", "kms/batch-decrypt", true},
+		{"sibling of a multi-segment prefix", "/api/v1/kms/keys", "", false},
+		{"served by both servers", "/api/v1/sdn/gateway/overlay/vteps", "", false},
+		{"no entry in its tree", "/api/v1/sdn/gateway/ipam/pools", "", false},
 		{"prefix is only a word prefix", "/api/v1/versions", "", false},
 		{"shared prefix", "/api/v1/tpm/info", "", false},
 		{"outside /api/v1", "/bmc/1/power", "", false},
@@ -185,4 +188,25 @@ func TestNormalisePlaceholders(t *testing.T) {
 	require.Equal(t, NormalisePlaceholders("/a/{x}/b/{y}"), NormalisePlaceholders("/a/{id}/b/{port:[0-9]+}"))
 	require.NotEqual(t, NormalisePlaceholders("/a/{x}/b"), NormalisePlaceholders("/a/{x}/c"),
 		"literal segments must still differ")
+}
+
+func TestCov964_WalkRoutes(t *testing.T) {
+	noop := func(http.ResponseWriter, *http.Request) {}
+	router := mux.NewRouter()
+	router.HandleFunc("/v1/items", noop).Methods(http.MethodGet, http.MethodPost)
+	router.HandleFunc("/v1/items/{id}", noop).Methods(http.MethodDelete)
+	router.HandleFunc("/v1/any", noop)
+	// A route with no path template must be skipped, not listed.
+	router.MatcherFunc(func(*http.Request, *mux.RouteMatch) bool { return true }).HandlerFunc(noop)
+
+	got := WalkRoutes(t, router)
+	want := []string{
+		"DELETE /v1/items/{id}",
+		"GET /v1/any",
+		"GET /v1/items",
+		"POST /v1/items",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("WalkRoutes() = %v, want %v", got, want)
+	}
 }

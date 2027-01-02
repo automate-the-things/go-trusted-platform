@@ -20,6 +20,8 @@ import (
 	"testing"
 
 	baasservice "github.com/jeremyhahn/go-quicbaas/sdk/go/service"
+	"github.com/stretchr/testify/assert"
+
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
 )
 
@@ -546,4 +548,17 @@ func TestMCPServiceProvider_KMSOperations_NilService(t *testing.T) {
 			t.Errorf("expected ErrServiceNotAvailable, got %T: %v", err, err)
 		}
 	})
+}
+
+func TestMCPServiceProvider_SetTPM2Service(t *testing.T) {
+	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{
+		Logger: slog.Default(),
+	})
+
+	// Initially nil
+	assert.Nil(t, provider.tpm2Service)
+
+	// Set to nil (should not panic)
+	provider.SetTPM2Service(nil)
+	assert.Nil(t, provider.tpm2Service)
 }

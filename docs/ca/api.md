@@ -58,6 +58,35 @@ Two shapes:
   clients that have none yet — a client that cannot establish trust cannot use
   a mutually authenticated transport.
 
+### List certificates
+
+Every transport answers the same `ListCertificatesResponse` for the same
+request (`pkg/ca/certlist`): the root, the intermediate, then the other
+certificates by start of validity and serial, each once. The order is fixed:
+`pagination.sort_by` and `pagination.ascending` have no effect.
+
+| `ListCertificatesRequest` | REST query | MCP argument | Meaning |
+|---|---|---|---|
+| `pagination.page` | `page` | `page` | Page number from 1; 0 or none is 1 |
+| `pagination.page_size` | `page_size` (or `limit`) | `limit` | 0 or none is 50; a larger value than 1000 is lowered to 1000 |
+| `status_filter` | `status_filter` | `status` | `valid`, `revoked`, `expired` or `pending`, with or without the `CERTIFICATE_STATUS_` prefix |
+| `type_filter` | `type_filter` | `type` | `ca`, `server`, `client`, `code_signing` or `email`, with or without the `CERTIFICATE_TYPE_` prefix |
+| `issuer_filter` | `issuer_filter` | `issuer` | The issuer's common name, exactly |
+| `selector` | `selector` | `selector` | Refused: certificates carry no labels |
+
+The filters apply before paging, and `pagination` in the reply holds the page
+number, the page size used and the totals of the matching certificates. A page
+past the last one is empty and still holds the totals. QUIC sends the proto
+request and reply as its payload.
+
+A selector, an unknown status or type, an unreadable page number and the
+withdrawn `cursor` are `InvalidArgument` (REST 400), and the error names the
+field. A CA without a certificate store is `FailedPrecondition` (REST 409). A
+failed read of the store or of a revocation is `Internal` (REST 500), never a
+shorter list.
+
+### Public trust routes
+
 What each public trust route answers with:
 
 | Route | Body |
@@ -166,6 +195,11 @@ does not know is refused, never issued as the default. One difference
 remains: `ca_issue` defaults an unset `valid_days` to 365 where gRPC passes
 0 (the CA's default). Both tools need the scope gRPC needs, from the `certs`
 family (§4).
+
+The numbers of the CA tools (`valid_days`, `max_path_len`, `extend_days` and
+the `reason` of `ca_revoke`) are refused with `InvalidArgument`, by an error
+that names the argument, when they are negative, a fraction, text or too large
+for the field. A `reason` must be one of the values of `RevocationReason`.
 
 `TestCACertificateParity` (`pkg/api/daemon/ca_transport_parity_test.go`)
 issues and reads one fully populated certificate over every transport. It

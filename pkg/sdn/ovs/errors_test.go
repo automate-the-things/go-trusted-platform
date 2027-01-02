@@ -15,6 +15,7 @@ package ovs
 
 import (
 	"errors"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -138,4 +139,52 @@ func TestErrorWrapping(t *testing.T) {
 
 	assert.Error(t, wrappedErr)
 	assert.Contains(t, wrappedErr.Error(), baseErr.Error())
+}
+
+func TestErrorTypes_Messages(t *testing.T) {
+	cause := errors.New("boom")
+
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{
+			name: "sentinel with cause",
+			err:  &SentinelCauseError{Sentinel: ErrPortExists, Cause: cause},
+			want: ErrPortExists.Error() + ": boom",
+		},
+		{
+			name: "invalid cookie",
+			err:  &ErrInvalidCookie{Cookie: "0xzz", Err: cause},
+			want: "ovs: invalid flow cookie " + strconv.Quote("0xzz") + ": boom",
+		},
+		{
+			name: "invalid port type",
+			err:  &ErrInvalidPortType{Type: "bogus"},
+			want: "invalid port type: bogus",
+		},
+		{
+			name: "invalid policing",
+			err:  &ErrInvalidPolicing{RateBps: 1500, BurstBits: 2000},
+			want: "ovs: invalid ingress policing: rate 1500 bps, burst 2000 bits (each must be 0 or a whole multiple of 1000, and a burst needs a rate)",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, tc.err.Error())
+		})
+	}
+}
+
+func TestErrorTypes_Unwrap(t *testing.T) {
+	cause := errors.New("parse failure")
+
+	sentinel := &SentinelCauseError{Sentinel: ErrPortExists, Cause: cause}
+	assert.ErrorIs(t, sentinel, ErrPortExists)
+	assert.ErrorIs(t, sentinel, cause)
+
+	cookie := &ErrInvalidCookie{Cookie: "x", Err: cause}
+	assert.ErrorIs(t, cookie, cause)
+	assert.NotErrorIs(t, cookie, ErrPortExists)
 }

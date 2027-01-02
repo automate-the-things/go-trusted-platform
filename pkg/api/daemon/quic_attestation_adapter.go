@@ -176,7 +176,10 @@ func (a *attestationQUICAdapter) AttestContainer(ctx context.Context, containerI
 }
 
 // AttestDevice is refused: no transport serves device workload attestation
-// (docs/attestation/api.md §2, docs/13 G7).
+// (docs/attestation/api.md §2, docs/13 G7). A device quote goes to
+// DeviceService.AttestDevice (QUIC opcode 0x3A), which requires a
+// server-issued challenge; this operation carries a nonce the caller chose and
+// must not become a second way to the quote verifier (#2136).
 func (a *attestationQUICAdapter) AttestDevice(context.Context, string, *quic.AttestationCollectOptions) (*quic.AttestationDeviceResult, error) {
 	return nil, ErrQUICAttestationNoService{Op: "AttestDevice"}
 }

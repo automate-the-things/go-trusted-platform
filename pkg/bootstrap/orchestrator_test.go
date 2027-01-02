@@ -1012,6 +1012,7 @@ func TestBuildSwitchConfig(t *testing.T) {
 		User:           "admin",
 		SSHKey:         "/path/to/key",
 		KnownHostsPath: "/etc/switch/known_hosts",
+		Transport:      "ssh",
 		PortAssignments: []PortAssignment{
 			{Port: "Eth1/25-27", Class: zone.PortClassHypervisor, Description: "hypervisors"},
 			{Port: "Eth1/41", Class: zone.PortClassBMC},
@@ -1031,6 +1032,9 @@ func TestBuildSwitchConfig(t *testing.T) {
 	}
 	if swCfg.KnownHostsPath != "/etc/switch/known_hosts" {
 		t.Errorf("expected known_hosts path to be threaded, got %q", swCfg.KnownHostsPath)
+	}
+	if swCfg.Transport != "ssh" {
+		t.Errorf("expected the transport to be threaded, got %q", swCfg.Transport)
 	}
 	if len(swCfg.VLANs) != 9 || swCfg.VLANs[0].ID != 400 || swCfg.VLANs[0].Name != "transit" {
 		t.Fatalf("expected the 9 zone VLANs from 400, got %+v", swCfg.VLANs)

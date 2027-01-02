@@ -94,9 +94,12 @@ func DiscoverMAC(ctx context.Context, config *Config, logger *slog.Logger) (stri
 // so an endpoint that turns out not to be a BMC never sees the operator's
 // password. See discoverMACsRedfishSpeculative.
 //
-// Only when both the OEM path and that conversation fail do we surface
-// ErrMACDiscoveryUnsupported, signalling the caller must provide MACs
-// manually in the bootstrap config.
+// ErrMACDiscoveryUnsupported says the controller has no way to report the
+// addresses, so the caller must provide them: a Redfish controller without
+// the EthernetInterfaces collection, or an IPMI one where the OEM path fails
+// and no Redfish service answers with addresses. ErrMACRead says the read
+// failed and may be tried again. ErrMACNotFound says the collection was read
+// and holds no address.
 func DiscoverMACs(ctx context.Context, config *Config, logger *slog.Logger) ([]string, error) {
 	if config == nil {
 		return nil, ErrNilConfig{}
@@ -126,6 +129,9 @@ func DiscoverMACs(ctx context.Context, config *Config, logger *slog.Logger) ([]s
 			slog.String("address", config.Address),
 			slog.String("error", oemErr.Error()))
 
+		if err := checkAlternatePort(config, redfishProbePort); err != nil {
+			return nil, err
+		}
 		redfishConfig := *config
 		redfishConfig.Protocol = ProtocolRedfish
 		// IPMI uses UDP/623 but Redfish needs HTTPS. Override to the
@@ -142,6 +148,14 @@ func DiscoverMACs(ctx context.Context, config *Config, logger *slog.Logger) ([]s
 		if refused, ok := tls13Refused(err); ok {
 			return nil, refused
 		}
+		// Past its interfaces the endpoint is a Redfish service that serves
+		// them, so its failure is not the lack of a way to discover. A peer
+		// that is not the one identified was never such a service.
+		var read ErrMACRead
+		var otherPeer ErrPeerPinMismatch
+		if errors.As(err, &read) && read.Path != "" && !errors.As(err, &otherPeer) {
+			return nil, read
+		}
 		return nil, ErrMACDiscoveryUnsupported{Protocol: ProtocolIPMI}
 	default:
 		return nil, ErrInvalidConfig{Field: "protocol", Reason: "unsupported protocol: " + string(config.Protocol)}
@@ -153,7 +167,7 @@ func DiscoverMACs(ctx context.Context, config *Config, logger *slog.Logger) ([]s
 func discoverMACsRedfish(ctx context.Context, config *Config, logger *slog.Logger) ([]string, error) {
 	rc, err := newRedfishClient(config, logger)
 	if err != nil {
-		return nil, ErrMACNotFound{Address: config.Address}
+		return nil, ErrMACRead{Address: config.Address, Cause: err}
 	}
 	defer rc.Close()
 
@@ -181,7 +195,7 @@ func discoverMACsRedfish(ctx context.Context, config *Config, logger *slog.Logge
 func discoverMACsRedfishSpeculative(ctx context.Context, config *Config, logger *slog.Logger) ([]string, error) {
 	rc, err := newRedfishClient(config, logger, withPinnedPeer())
 	if err != nil {
-		return nil, ErrMACNotFound{Address: config.Address}
+		return nil, ErrMACRead{Address: config.Address, Cause: err}
 	}
 	defer rc.Close()
 
@@ -192,61 +206,85 @@ func discoverMACsRedfishSpeculative(ctx context.Context, config *Config, logger 
 		if refused, ok := tls13Refused(err); ok {
 			return nil, refused
 		}
-		return nil, ErrMACNotFound{Address: config.Address}
+		return nil, ErrMACRead{Address: config.Address, Cause: err}
 	}
 
 	return macsFromRedfish(ctx, rc, config, logger)
 }
 
+// collectionAbsent reports whether err is a controller's answer that it does
+// not serve the resource asked for, as opposed to a read that failed.
+func collectionAbsent(err error) bool {
+	var refused ErrRedfishRequest
+	return errors.As(err, &refused) &&
+		(refused.StatusCode == http.StatusNotFound || refused.StatusCode == http.StatusNotImplemented)
+}
+
+// redfishMaxInterfacePages bounds a walk of the EthernetInterfaces collection
+// over Members@odata.nextLink.
+const redfishMaxInterfacePages = 64
+
 // macsFromRedfish walks an authenticated Redfish client's
-// EthernetInterfaces collection and returns every valid MAC it advertises.
+// EthernetInterfaces collection, page by page in the order the controller
+// links them, and returns every valid MAC it advertises. A page or member the
+// controller advertises and does not serve is ErrMACRead, because the addresses
+// read without it are not all of the machine's.
 func macsFromRedfish(ctx context.Context, rc *redfishClient, config *Config, logger *slog.Logger) ([]string, error) {
 	if err := rc.ensureDiscovered(ctx); err != nil {
 		if refused, ok := tls13Refused(err); ok {
 			return nil, refused
 		}
-		return nil, ErrMACNotFound{Address: config.Address}
+		return nil, ErrMACRead{Address: config.Address, Cause: err}
 	}
 
 	systemPath := rc.getSystemPath()
 	if systemPath == "" {
-		return nil, ErrMACNotFound{Address: config.Address}
+		return nil, ErrMACDiscoveryUnsupported{Protocol: ProtocolRedfish}
 	}
 
-	ethPath := systemPath + "/EthernetInterfaces"
-
-	var collection redfishCollection
-	if err := rc.doGET(ctx, ethPath, &collection); err != nil {
-		logger.Debug("bmc: failed to fetch EthernetInterfaces",
-			slog.String("address", config.Address),
-			slog.String("error", err.Error()))
-		return nil, ErrMACNotFound{Address: config.Address}
-	}
-
-	if len(collection.Members) == 0 {
-		return nil, ErrMACNotFound{Address: config.Address}
-	}
-
-	macs := make([]string, 0, len(collection.Members))
-	seen := make(map[string]struct{}, len(collection.Members))
-	for i := range collection.Members {
-		memberPath := collection.Members[i].ODataID
-		var iface redfishEthernetInterface
-		if err := rc.doGET(ctx, memberPath, &iface); err != nil {
-			logger.Debug("bmc: failed to fetch EthernetInterface member",
-				slog.String("path", memberPath),
+	var macs []string
+	seen := make(map[string]struct{})
+	pages := make(map[string]struct{})
+	for page := systemPath + "/EthernetInterfaces"; page != ""; {
+		if _, dup := pages[page]; dup || len(pages) >= redfishMaxInterfacePages {
+			return nil, ErrMACRead{Address: config.Address, Path: page, Cause: ErrRedfishPaging{Link: page, Pages: len(pages)}}
+		}
+		var collection redfishCollection
+		if err := rc.doGET(ctx, page, &collection); err != nil {
+			logger.Debug("bmc: failed to fetch EthernetInterfaces",
+				slog.String("address", config.Address),
 				slog.String("error", err.Error()))
-			continue
+			if len(pages) == 0 && collectionAbsent(err) {
+				return nil, ErrMACDiscoveryUnsupported{Protocol: ProtocolRedfish}
+			}
+			return nil, ErrMACRead{Address: config.Address, Path: page, Cause: err}
 		}
-		if !isValidMAC(iface.MACAddress) {
-			continue
+		pages[page] = struct{}{}
+
+		for i := range collection.Members {
+			mac, err := interfaceMAC(ctx, rc, page, collection.Members[i].ODataID)
+			if err != nil {
+				return nil, ErrMACRead{Address: config.Address, Path: collection.Members[i].ODataID, Cause: err}
+			}
+			if !isValidMAC(mac) {
+				continue
+			}
+			key := strings.ToLower(mac)
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
+			macs = append(macs, mac)
 		}
-		key := strings.ToLower(iface.MACAddress)
-		if _, dup := seen[key]; dup {
-			continue
+
+		if collection.NextLink == "" {
+			break
 		}
-		seen[key] = struct{}{}
-		macs = append(macs, iface.MACAddress)
+		next, err := rc.transport.linkPath(page, collection.NextLink)
+		if err != nil {
+			return nil, ErrMACRead{Address: config.Address, Path: collection.NextLink, Cause: err}
+		}
+		page = next
 	}
 
 	if len(macs) == 0 {
@@ -254,6 +292,20 @@ func macsFromRedfish(ctx context.Context, rc *redfishClient, config *Config, log
 	}
 
 	return macs, nil
+}
+
+// interfaceMAC reads the MAC address of the EthernetInterface that page links
+// to as member.
+func interfaceMAC(ctx context.Context, rc *redfishClient, page, member string) (string, error) {
+	path, err := rc.transport.linkPath(page, member)
+	if err != nil {
+		return "", err
+	}
+	var iface redfishEthernetInterface
+	if err := rc.doGET(ctx, path, &iface); err != nil {
+		return "", err
+	}
+	return iface.MACAddress, nil
 }
 
 // DetectProtocol probes the BMC to determine the best available protocol.

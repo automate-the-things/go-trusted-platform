@@ -77,21 +77,6 @@ import (
 )
 
 const (
-	// Ethernet protocol types
-	etherTypeARP  = 0x0806
-	etherTypeIPv4 = 0x0800
-
-	// IP protocol numbers
-	ipProtoTCP = 6
-	ipProtoUDP = 17
-
-	// Well-known ports
-	portDHCPClient = 68
-	portDHCPServer = 67
-	portDNS        = 53
-	portHTTP       = 80
-	portHTTPS      = 443
-
 	// Priority offsets for quarantine rules
 	priorityARPOffset          = 900
 	priorityDHCPOffset         = 850
@@ -172,7 +157,7 @@ func (g *QuarantineFlowGenerator) GenerateFlows(portID string, portMAC string) [
 func (g *QuarantineFlowGenerator) generateARPRules(portID string) []FlowRule {
 	match := FlowMatch{
 		InPort:  portID,
-		EthType: etherTypeARP,
+		EthType: EtherTypeARP,
 	}
 
 	return []FlowRule{
@@ -192,10 +177,10 @@ func (g *QuarantineFlowGenerator) generateDHCPRules(portID string) []FlowRule {
 	// DHCP client request (68 -> 67)
 	clientMatch := FlowMatch{
 		InPort:  portID,
-		EthType: etherTypeIPv4,
-		IPProto: ipProtoUDP,
-		UDPSrc:  portDHCPClient,
-		UDPDst:  portDHCPServer,
+		EthType: EtherTypeIPv4,
+		IPProto: ProtoUDP,
+		UDPSrc:  PortDHCPClient,
+		UDPDst:  PortDHCPServer,
 	}
 
 	rules = append(rules, FlowRule{
@@ -208,10 +193,10 @@ func (g *QuarantineFlowGenerator) generateDHCPRules(portID string) []FlowRule {
 	// DHCP server response (67 -> 68)
 	serverMatch := FlowMatch{
 		InPort:  portID,
-		EthType: etherTypeIPv4,
-		IPProto: ipProtoUDP,
-		UDPSrc:  portDHCPServer,
-		UDPDst:  portDHCPClient,
+		EthType: EtherTypeIPv4,
+		IPProto: ProtoUDP,
+		UDPSrc:  PortDHCPServer,
+		UDPDst:  PortDHCPClient,
 	}
 
 	rules = append(rules, FlowRule{
@@ -235,10 +220,10 @@ func (g *QuarantineFlowGenerator) generateDNSRules(portID string) []FlowRule {
 	// DNS query (UDP 53)
 	queryMatch := FlowMatch{
 		InPort:  portID,
-		EthType: etherTypeIPv4,
-		IPProto: ipProtoUDP,
+		EthType: EtherTypeIPv4,
+		IPProto: ProtoUDP,
 		IPv4Dst: g.config.DNSServerIP.String(),
-		UDPDst:  portDNS,
+		UDPDst:  PortDNS,
 	}
 
 	rules = append(rules, FlowRule{
@@ -251,10 +236,10 @@ func (g *QuarantineFlowGenerator) generateDNSRules(portID string) []FlowRule {
 	// DNS response
 	responseMatch := FlowMatch{
 		InPort:  portID,
-		EthType: etherTypeIPv4,
-		IPProto: ipProtoUDP,
+		EthType: EtherTypeIPv4,
+		IPProto: ProtoUDP,
 		IPv4Src: g.config.DNSServerIP.String(),
-		UDPSrc:  portDNS,
+		UDPSrc:  PortDNS,
 	}
 
 	rules = append(rules, FlowRule{
@@ -279,7 +264,7 @@ func (g *QuarantineFlowGenerator) generateScanningRules(portID string) []FlowRul
 		// Allow all traffic to/from scanning servers
 		toServerMatch := FlowMatch{
 			InPort:  portID,
-			EthType: etherTypeIPv4,
+			EthType: EtherTypeIPv4,
 			IPv4Dst: serverIP.String(),
 		}
 
@@ -292,7 +277,7 @@ func (g *QuarantineFlowGenerator) generateScanningRules(portID string) []FlowRul
 
 		fromServerMatch := FlowMatch{
 			InPort:  portID,
-			EthType: etherTypeIPv4,
+			EthType: EtherTypeIPv4,
 			IPv4Src: serverIP.String(),
 		}
 
@@ -318,7 +303,7 @@ func (g *QuarantineFlowGenerator) generateRemediationRules(portID string) []Flow
 	// Default ports if none specified
 	ports := g.config.AllowedPorts
 	if len(ports) == 0 {
-		ports = []uint16{portHTTPS} // Default to HTTPS only
+		ports = []uint16{PortHTTPS} // Default to HTTPS only
 	}
 
 	for _, serverIP := range g.config.RemediationServerIPs {
@@ -327,8 +312,8 @@ func (g *QuarantineFlowGenerator) generateRemediationRules(portID string) []Flow
 			// Outbound to remediation server
 			outboundMatch := FlowMatch{
 				InPort:  portID,
-				EthType: etherTypeIPv4,
-				IPProto: ipProtoTCP,
+				EthType: EtherTypeIPv4,
+				IPProto: ProtoTCP,
 				IPv4Dst: serverIP.String(),
 				TCPDst:  port,
 			}
@@ -343,8 +328,8 @@ func (g *QuarantineFlowGenerator) generateRemediationRules(portID string) []Flow
 			// Inbound from remediation server
 			inboundMatch := FlowMatch{
 				InPort:  portID,
-				EthType: etherTypeIPv4,
-				IPProto: ipProtoTCP,
+				EthType: EtherTypeIPv4,
+				IPProto: ProtoTCP,
 				IPv4Src: serverIP.String(),
 				TCPSrc:  port,
 			}
@@ -368,14 +353,14 @@ func (g *QuarantineFlowGenerator) generateNotificationRules(portID string) []Flo
 	}
 
 	var rules []FlowRule
-	notificationPorts := []uint16{portHTTP, portHTTPS}
+	notificationPorts := []uint16{PortHTTP, PortHTTPS}
 
 	for _, port := range notificationPorts {
 		// Outbound to notification server
 		outboundMatch := FlowMatch{
 			InPort:  portID,
-			EthType: etherTypeIPv4,
-			IPProto: ipProtoTCP,
+			EthType: EtherTypeIPv4,
+			IPProto: ProtoTCP,
 			IPv4Dst: g.config.NotificationServerIP.String(),
 			TCPDst:  port,
 		}
@@ -390,8 +375,8 @@ func (g *QuarantineFlowGenerator) generateNotificationRules(portID string) []Flo
 		// Inbound from notification server
 		inboundMatch := FlowMatch{
 			InPort:  portID,
-			EthType: etherTypeIPv4,
-			IPProto: ipProtoTCP,
+			EthType: EtherTypeIPv4,
+			IPProto: ProtoTCP,
 			IPv4Src: g.config.NotificationServerIP.String(),
 			TCPSrc:  port,
 		}

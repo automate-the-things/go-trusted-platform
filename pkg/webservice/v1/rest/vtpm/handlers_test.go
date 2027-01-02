@@ -1452,7 +1452,10 @@ func TestValidateBundle_MissingID(t *testing.T) {
 func TestValidateBundle_ValidationFails(t *testing.T) {
 	service := &mockVTPMService{
 		validateBundleFn: func(ctx context.Context, id string) error {
-			return errors.New("checksum mismatch for tpm/tpm2-00.permall")
+			return describedError{
+				text:  "checksum mismatch for tpm/tpm2-00.permall",
+				cause: vtpm.ErrChecksumMismatch{File: "tpm/tpm2-00.permall"},
+			}
 		},
 	}
 

@@ -17,6 +17,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -59,9 +60,9 @@ func TestMACCommand_Flags(t *testing.T) {
 		require.NotNil(t, flag, "flag %s should exist", flagName)
 	}
 
-	// Standalone-only: no daemon-mode flags.
-	for _, flagName := range []string{"server-url", "profile-id"} {
-		assert.Nil(t, cmd.Flag(flagName), "flag %s should not exist on a standalone-only command", flagName)
+	// Same daemon flag set as system-info.
+	for _, flagName := range []string{"server-url", "ca-cert", "client-cert", "client-key", "profile-id"} {
+		require.NotNil(t, cmd.Flag(flagName), "flag %s should exist", flagName)
 	}
 }
 
@@ -108,9 +109,24 @@ func TestMACCommand_Run(t *testing.T) {
 			},
 		},
 		{
-			name:    "missing --bmc-host returns ErrBMCStandaloneRequired",
+			name:    "neither --bmc-host nor a profile returns ErrBMCNoMode",
 			args:    []string{"--bmc-user", "admin", "--bmc-pass", "secret"},
-			wantErr: ErrBMCStandaloneRequired{Command: "mac"},
+			wantErr: ErrBMCNoMode{},
+		},
+		{
+			name:    "--bmc-host with a profile returns ErrBMCFlagConflict",
+			args:    withArgs(standaloneIPMIArgs, "--profile-id", "42"),
+			wantErr: ErrBMCFlagConflict{Fields: []string{"--bmc-host", "--server-url/--profile-id"}},
+		},
+		{
+			name:    "a profile without --server-url returns ErrServerURLRequired",
+			args:    []string{"--profile-id", "42"},
+			wantErr: ErrServerURLRequired{},
+		},
+		{
+			name:    "--server-url without a profile returns ErrProfileIDRequired",
+			args:    []string{"--server-url", "https://platform.invalid"},
+			wantErr: ErrProfileIDRequired{},
 		},
 		{
 			name: "missing --bmc-user returns ErrBMCMissingCredential",
@@ -177,6 +193,52 @@ func TestMACCommand_Run(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestMACCommand_ThroughTheDaemon reads the addresses from the real platformd
+// handler, and never from the BMC itself.
+func TestMACCommand_ThroughTheDaemon(t *testing.T) {
+	withStubbedHostMACDiscovery(t, func(context.Context, *bmc.Config, *slog.Logger) ([]string, error) {
+		t.Error("the command asked the BMC itself")
+		return nil, nil
+	})
+	server := newBMCRESTServer(t)
+	args := func(profile string) []string {
+		return []string{"mac", "--server-url", server.URL, "--profile-id", profile}
+	}
+
+	out, err := runBMC(t, jsonGetFlags(), args("42")...)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"profile_id":"42","macs":["00:25:90:aa:bb:01","00:25:90:aa:bb:02"]}`, out)
+
+	out, err = runBMC(t, tableGetFlags(), args("42")...)
+	require.NoError(t, err)
+	assert.Equal(t, "Profile: 42\nMAC:     00:25:90:aa:bb:01\nMAC:     00:25:90:aa:bb:02\n", out)
+
+	_, err = runBMC(t, jsonGetFlags(), args(restUnsupportedProfile)...)
+	var refused ErrUnexpectedStatus
+	require.ErrorAs(t, err, &refused)
+	assert.Equal(t, http.StatusNotImplemented, refused.StatusCode)
+}
+
+// TestMACCommand_Standalone reads the addresses from the BMC that --bmc-host
+// names, with no platformd.
+func TestMACCommand_Standalone(t *testing.T) {
+	var asked string
+	withStubbedHostMACDiscovery(t, func(_ context.Context, cfg *bmc.Config, _ *slog.Logger) ([]string, error) {
+		asked = cfg.Address
+		return []string{"00:25:90:aa:bb:01", "00:25:90:aa:bb:02"}, nil
+	})
+	args := withArgs([]string{"mac"}, standaloneIPMIArgs...)
+
+	out, err := runBMC(t, jsonGetFlags(), args...)
+	require.NoError(t, err)
+	assert.Equal(t, "192.0.2.10", asked)
+	assert.JSONEq(t, `{"host":"192.0.2.10","macs":["00:25:90:aa:bb:01","00:25:90:aa:bb:02"]}`, out)
+
+	out, err = runBMC(t, tableGetFlags(), args...)
+	require.NoError(t, err)
+	assert.Equal(t, "Host: 192.0.2.10\nMAC:  00:25:90:aa:bb:01\nMAC:  00:25:90:aa:bb:02\n", out)
 }
 
 func TestErrBMCStandaloneRequiredMessage(t *testing.T) {

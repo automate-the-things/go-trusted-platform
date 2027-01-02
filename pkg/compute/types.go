@@ -14,6 +14,7 @@
 package compute
 
 import (
+	"slices"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
@@ -101,6 +102,47 @@ type DiskInfo struct {
 	Hotplugged bool `json:"hotplugged" yaml:"hotplugged"`
 }
 
+// InterfaceState is where a network interface is between attach and detach.
+type InterfaceState string
+
+const (
+	// InterfaceAttached is an interface the machine has.
+	InterfaceAttached InterfaceState = "attached"
+
+	// InterfaceDetaching is an interface whose port is closed and whose
+	// device the guest has not given up yet.
+	InterfaceDetaching InterfaceState = "detaching"
+)
+
+// ManagementInterfaceID is the id of every machine's management interface.
+const ManagementInterfaceID = "nic0"
+
+// InstanceInterface is one network interface of a VM.
+type InstanceInterface struct {
+	// ID names the interface within the machine
+	ID string `json:"id" yaml:"id"`
+
+	// Network is the network the interface is on
+	Network string `json:"network,omitempty" yaml:"network,omitempty"`
+
+	// MACAddress is the address the guest sees
+	MACAddress string `json:"mac_address,omitempty" yaml:"mac_address,omitempty"`
+
+	// IPAddresses are the addresses the platform gave the interface
+	IPAddresses []string `json:"ip_addresses,omitempty" yaml:"ip_addresses,omitempty"`
+
+	// RootPort is the PCI Express root port the device is on. The management
+	// interface has none: it is not a hot-plugged device
+	RootPort string `json:"root_port,omitempty" yaml:"root_port,omitempty"`
+
+	// State is attached or detaching
+	State InterfaceState `json:"state" yaml:"state"`
+
+	// Management marks the interface a machine is created with, which is
+	// never detached
+	Management bool `json:"management,omitempty" yaml:"management,omitempty"`
+}
+
 // Instance represents a compute instance (VM or container)
 type Instance struct {
 	// ID is the unique identifier for this instance
@@ -184,6 +226,11 @@ type InstanceConfig struct {
 	// MACAddress is the MAC address for the primary network interface
 	MACAddress string `json:"mac_address,omitempty" yaml:"mac_address,omitempty"`
 
+	// Interfaces are the machine's network interfaces, the management
+	// interface first (VMs only). A configuration stored before the list
+	// existed has none; NetworkInterfaces reads both.
+	Interfaces []InstanceInterface `json:"interfaces,omitempty" yaml:"interfaces,omitempty"`
+
 	// BootMode specifies how to boot the instance (install, boot, pxe)
 	BootMode string `json:"boot_mode,omitempty" yaml:"boot_mode,omitempty"`
 
@@ -212,6 +259,30 @@ type InstanceConfig struct {
 	// Metadata is the caller's metadata. The orchestrator's own keys live in
 	// Instance.Metadata, apart from it.
 	Metadata map[string]string `json:"metadata,omitempty" yaml:"metadata,omitempty"`
+}
+
+// NetworkInterfaces returns a copy of the machine's interfaces. A
+// configuration without the list has the one interface NetworkMode and
+// MACAddress describe.
+func (c *InstanceConfig) NetworkInterfaces() []InstanceInterface {
+	if len(c.Interfaces) > 0 {
+		return cloneInterfaces(c.Interfaces)
+	}
+	if c.NetworkMode == "none" {
+		return nil
+	}
+	return []InstanceInterface{{
+		ID: ManagementInterfaceID, MACAddress: c.MACAddress, State: InterfaceAttached, Management: true,
+	}}
+}
+
+// cloneInterfaces returns a copy of in that shares no slice with it.
+func cloneInterfaces(in []InstanceInterface) []InstanceInterface {
+	out := slices.Clone(in)
+	for i := range out {
+		out[i].IPAddresses = slices.Clone(out[i].IPAddresses)
+	}
+	return out
 }
 
 // InstanceFilter is used to filter instances in List operations

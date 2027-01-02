@@ -69,8 +69,8 @@ func (e ErrFactoryRestoreUnsupported) Error() string {
 	return fmt.Sprintf("bmc: factory cert restore: backend %q does not support RestoreFactoryCertificate", e.Backend)
 }
 
-// certDERSHA256Hex returns the hex-encoded SHA-256 of a certificate's DER bytes.
-func certDERSHA256Hex(cert *x509.Certificate) string {
+// CertDERSHA256Hex returns the hex-encoded SHA-256 of a certificate's DER bytes.
+func CertDERSHA256Hex(cert *x509.Certificate) string {
 	sum := sha256.Sum256(cert.Raw)
 	return fmt.Sprintf("%x", sum)
 }
@@ -117,7 +117,7 @@ func (m *redfishCertManager) RestoreFactoryCertificate(ctx context.Context) (*x5
 	if err != nil {
 		return nil, ErrConnectionFailed{Address: m.cfg.Address, Cause: err}
 	}
-	preFingerprint := certDERSHA256Hex(preCert)
+	preFingerprint := CertDERSHA256Hex(preCert)
 
 	// Step 2: discover manager + cert URI.
 	mgr, mgrPath, err := m.discoverManager(ctx)
@@ -155,7 +155,7 @@ func (m *redfishCertManager) RestoreFactoryCertificate(ctx context.Context) (*x5
 			Cause:   errors.New("BMC restarted but new cert could not be read: " + err.Error()),
 		}
 	}
-	if certDERSHA256Hex(postCert) == preFingerprint {
+	if CertDERSHA256Hex(postCert) == preFingerprint {
 		return nil, ErrFactoryRestoreUnchanged{DERFingerprint: preFingerprint}
 	}
 	return postCert, nil

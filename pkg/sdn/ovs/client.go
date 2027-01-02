@@ -17,7 +17,9 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -157,11 +159,9 @@ func (c *Client) Connect(ctx context.Context) error {
 		}
 	}
 
-	// Wait for any old dispatcher to exit before proceeding.
-	// Unlock briefly so the dispatcher goroutine can finish if needed.
-	c.mu.Unlock()
+	// Wait for any old dispatcher to exit before proceeding. The dispatcher
+	// never takes c.mu, and holding it keeps a second call from connecting too.
 	c.wg.Wait()
-	c.mu.Lock()
 
 	// Connect to the Unix socket
 	var d net.Dialer
@@ -204,10 +204,9 @@ func (c *Client) Disconnect() error {
 
 	// Close connection — unblocks any pending decoder.Decode in the dispatcher
 	if c.conn != nil {
-		if err := c.conn.Close(); err != nil {
-			// Log but continue cleanup - connection may already be closed
-			_ = err // best-effort close during shutdown
-		}
+		// The error is dropped: the connection may already be closed, and
+		// the rest of the cleanup runs either way.
+		_ = c.conn.Close()
 	}
 
 	// Wait for the dispatcher goroutine to exit
@@ -215,12 +214,8 @@ func (c *Client) Disconnect() error {
 
 	// Close all OpenFlow clients
 	c.ofClientsMu.Lock()
-	for name, ofClient := range c.ofClients {
-		if err := ofClient.Close(); err != nil {
-			// Log but continue cleanup for remaining clients
-			_ = err // best-effort close during shutdown
-		}
-		delete(c.ofClients, name)
+	for name := range c.ofClients {
+		c.closeOpenFlowClientLocked(name)
 	}
 	c.ofClientsMu.Unlock()
 
@@ -292,7 +287,7 @@ func (c *Client) handleRequest(req callRequest) {
 	// Encode (write) the request to the socket
 	if err := c.encoder.Encode(rpcReq); err != nil {
 		c.markDisconnected()
-		req.result <- callResult{err: &WrappedError{Msg: "failed to send request", Err: err}}
+		req.result <- callResult{err: &WrappedError{Msg: "failed to send request", Err: connectionError(err)}}
 		return
 	}
 
@@ -303,7 +298,7 @@ func (c *Client) handleRequest(req callRequest) {
 	if hasDeadline {
 		if err := c.conn.SetReadDeadline(deadline); err != nil {
 			c.markDisconnected()
-			req.result <- callResult{err: &WrappedError{Msg: "failed to set read deadline", Err: err}}
+			req.result <- callResult{err: &WrappedError{Msg: "failed to set read deadline", Err: connectionError(err)}}
 			return
 		}
 	}
@@ -314,7 +309,7 @@ func (c *Client) handleRequest(req callRequest) {
 		if c.conn != nil {
 			if deadlineErr := c.conn.SetReadDeadline(time.Time{}); deadlineErr != nil {
 				c.markDisconnected()
-				req.result <- callResult{err: &WrappedError{Msg: "failed to clear read deadline", Err: deadlineErr}}
+				req.result <- callResult{err: &WrappedError{Msg: "failed to clear read deadline", Err: connectionError(deadlineErr)}}
 				return
 			}
 		}
@@ -325,7 +320,7 @@ func (c *Client) handleRequest(req callRequest) {
 			return
 		}
 		c.markDisconnected()
-		req.result <- callResult{err: &WrappedError{Msg: "failed to read response", Err: err}}
+		req.result <- callResult{err: &WrappedError{Msg: "failed to read response", Err: connectionError(err)}}
 		return
 	}
 
@@ -333,7 +328,7 @@ func (c *Client) handleRequest(req callRequest) {
 	if hasDeadline && c.conn != nil {
 		if err := c.conn.SetReadDeadline(time.Time{}); err != nil {
 			c.markDisconnected()
-			req.result <- callResult{err: &WrappedError{Msg: "failed to clear read deadline", Err: err}}
+			req.result <- callResult{err: &WrappedError{Msg: "failed to clear read deadline", Err: connectionError(err)}}
 			return
 		}
 	}
@@ -346,6 +341,17 @@ func (c *Client) handleRequest(req callRequest) {
 	}
 
 	req.result <- callResult{response: &response}
+}
+
+// connectionError adds ErrConnectionClosed to the failure of a socket, so a
+// caller can tell a lost connection from an answer it cannot decode.
+func connectionError(err error) error {
+	var netErr net.Error
+	if errors.As(err, &netErr) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, net.ErrClosed) || errors.Is(err, io.ErrClosedPipe) {
+		return &SentinelCauseError{Sentinel: ErrConnectionClosed, Cause: err}
+	}
+	return err
 }
 
 // markDisconnected sets the client state to disconnected. Safe to call from
@@ -388,13 +394,18 @@ func (c *Client) call(ctx context.Context, method string, params []interface{}) 
 		result: make(chan callResult, 1),
 	}
 
+	// Connect replaces both channels under c.mu: read them together there.
+	c.mu.Lock()
+	done, requests := c.done, c.requests
+	c.mu.Unlock()
+
 	// Send to dispatcher, respecting context cancellation and shutdown
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
-	case <-c.done:
+	case <-done:
 		return nil, ErrConnectionClosed
-	case c.requests <- req:
+	case requests <- req:
 	}
 
 	// Wait for the dispatcher to process the request and return a result
@@ -551,11 +562,9 @@ func (c *Client) getOpenFlowClient(ctx context.Context, bridgeName string) (*ope
 		if ofClient.IsConnected() {
 			return ofClient, nil
 		}
-		// Disconnect stale client
-		if err := ofClient.Close(); err != nil {
-			// Log but continue - we're replacing this client anyway
-			_ = err // best-effort close of stale client
-		}
+		// Disconnect the stale client. The error is dropped: this client is
+		// replaced either way.
+		_ = ofClient.Close()
 	}
 
 	// Create new OpenFlow client
@@ -587,16 +596,24 @@ func (c *Client) sendPortMod(ctx context.Context, bridgeName string, portNo uint
 	return ofClient.SetPortDown(ctx, portNo, hwAddr, down)
 }
 
-// closeOpenFlowClient closes the OpenFlow client for a specific bridge
+// closeOpenFlowClient closes the OpenFlow client of a bridge and forgets it,
+// so the next use of that bridge name connects anew. A bridge without a
+// client is left as it is.
 func (c *Client) closeOpenFlowClient(bridgeName string) {
 	c.ofClientsMu.Lock()
 	defer c.ofClientsMu.Unlock()
+	c.closeOpenFlowClientLocked(bridgeName)
+}
 
-	if ofClient, ok := c.ofClients[bridgeName]; ok {
-		if err := ofClient.Close(); err != nil {
-			// Best-effort close during cleanup
-			_ = err
-		}
-		delete(c.ofClients, bridgeName)
+// closeOpenFlowClientLocked is closeOpenFlowClient for a caller that holds
+// ofClientsMu for writing.
+func (c *Client) closeOpenFlowClientLocked(bridgeName string) {
+	ofClient, ok := c.ofClients[bridgeName]
+	if !ok {
+		return
 	}
+	// The error is dropped: the client is forgotten whether or not its
+	// close succeeds, and the caller has nothing left to undo.
+	_ = ofClient.Close()
+	delete(c.ofClients, bridgeName)
 }

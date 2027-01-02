@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 )
 
 func TestStandaloneActions_TableOutput(t *testing.T) {
@@ -145,6 +146,7 @@ func TestStandaloneActions_TableOutput(t *testing.T) {
 					BIOSVersion:     "3.4",
 					FirmwareVersion: "1.73",
 					PowerState:      bmc.PowerStateOn,
+					Health:          "ok",
 				}
 			},
 			want: "Host:          192.0.2.10\n" +
@@ -153,7 +155,8 @@ func TestStandaloneActions_TableOutput(t *testing.T) {
 				"Serial Number: SN123\n" +
 				"BIOS Version:  3.4\n" +
 				"BMC Version:   1.73\n" +
-				"Power State:   on\n",
+				"Power State:   on\n" +
+				"Health:        ok\n",
 		},
 	}
 
@@ -353,10 +356,13 @@ func TestStandaloneActions_JSONEncodeFailure(t *testing.T) {
 	mock.SensorData = []bmc.SensorReading{{Name: "broken", Value: math.NaN()}}
 	defer withMockBMCClient(t, mock)()
 
-	_, err := runBMC(t, jsonGetFlags(), withArgs([]string{"sensors"}, standaloneIPMIArgs...)...)
-	var encodeErr ErrResponseDecodeFailed
-	require.ErrorAs(t, err, &encodeErr)
-	require.Error(t, encodeErr.Cause)
+	for _, format := range []cli.OutputFormat{cli.OutputFormatJSON, cli.OutputFormatYAML} {
+		getFlags := func() *cli.CommonFlags { return &cli.CommonFlags{OutputFormat: format} }
+		_, err := runBMC(t, getFlags, withArgs([]string{"sensors"}, standaloneIPMIArgs...)...)
+		var outErr ErrOutputWriteFailed
+		require.ErrorAs(t, err, &outErr, string(format))
+		require.Error(t, outErr.Cause, string(format))
+	}
 }
 
 // Every subcommand that accepts both flag sets refuses to run with both, and

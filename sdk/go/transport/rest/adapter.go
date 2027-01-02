@@ -35,15 +35,16 @@ import (
 	"sync/atomic"
 	"time"
 
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	bmcsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/transport"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/pollstream"
 )
@@ -444,12 +445,31 @@ func decodeJSONResult(data []byte, result interface{}) error {
 		return decodeStatusResponse(data, resp)
 	}
 	if msg, ok := result.(proto.Message); ok {
-		opts := protojson.UnmarshalOptions{
-			DiscardUnknown: true,
-		}
-		return opts.Unmarshal(data, msg)
+		return decodeProtoBody(data, msg)
 	}
 	return json.Unmarshal(data, result)
+}
+
+// restReplyWindows holds the methods whose reply may outlast the adapter's
+// timeout, each with the window the daemon holds that reply open for: a BMC
+// address discovery answers only once the BMC has answered for each of its
+// interfaces (docs/bmc/api.md). Methods absent from this map use the
+// adapter's timeout.
+var restReplyWindows = map[string]time.Duration{
+	platformv1.BMCService_DiscoverMACs_FullMethodName: bmcsvc.DiscoverMACsReplyWindow,
+}
+
+// clientWithin returns the HTTP client for a call whose reply may take up to
+// window: client itself when window does not exceed its timeout, otherwise a
+// copy that shares its transport and has the longer timeout. A deadline on
+// the call's context that comes earlier still wins.
+func clientWithin(client *http.Client, window time.Duration) *http.Client {
+	if client.Timeout == 0 || window <= client.Timeout {
+		return client
+	}
+	longer := *client
+	longer.Timeout = window
+	return &longer
 }
 
 // restClientConn implements grpc.ClientConnInterface for REST transport.
@@ -490,7 +510,10 @@ func (c *restClientConn) Invoke(ctx context.Context, method string, args interfa
 	// BindFunc completes args with a proof over that connection's
 	// exporter, and the request travels on the same connection. The route
 	// and body are built after the binding so they carry the proof.
-	send := c.adapter.DoRequest
+	window := restReplyWindows[method]
+	send := func(ctx context.Context, method, path string, body, result interface{}) error {
+		return c.adapter.do(ctx, clientWithin(c.adapter.httpClient, window), method, path, body, result)
+	}
 	if bind, bound := transport.ChannelBindingFrom(opts); bound {
 		boundConn, bindErr := c.adapter.bindChannel(ctx, bind)
 		if bindErr != nil {
@@ -498,7 +521,7 @@ func (c *restClientConn) Invoke(ctx context.Context, method string, args interfa
 		}
 		defer func() { err = errors.Join(err, boundConn.release()) }()
 		send = func(ctx context.Context, method, path string, body, result interface{}) error {
-			return c.adapter.do(ctx, boundConn.client, method, path, body, result)
+			return c.adapter.do(ctx, clientWithin(boundConn.client, window), method, path, body, result)
 		}
 	}
 
@@ -718,6 +741,16 @@ func encodeQueryMap(m protoreflect.Map) []string {
 	return entries
 }
 
+// joinedStrings renders a repeated string field as one comma-separated value.
+func joinedStrings(v protoreflect.Value) string {
+	list := v.List()
+	parts := make([]string, 0, list.Len())
+	for i := range list.Len() {
+		parts = append(parts, list.Get(i).String())
+	}
+	return strings.Join(parts, ",")
+}
+
 // clearProtoFieldPath clears a dot-separated proto field path on a
 // (mutable) message, stopping silently when any segment is absent.
 func clearProtoFieldPath(rm protoreflect.Message, fieldPath string) {
@@ -861,10 +894,13 @@ func (p pathParam) render(v protoreflect.Value, fd protoreflect.FieldDescriptor)
 // protoreflect surfaces it — e.g. "pagination.page"). Zero-valued
 // fields are omitted from the URL so "absent" and "no filter" coincide.
 // encode, when set, replaces the default rendering of a single value.
+// check, which goes with encode, refuses a value the server cannot read:
+// its error is returned as InvalidArgument before any request.
 type queryParam struct {
 	name   string
 	field  string
 	encode fieldEncoder
+	check  func(protoreflect.Value) error
 }
 
 // render returns the parameter's raw query values; none when it is unset.
@@ -876,6 +912,11 @@ func (q queryParam) render(rm protoreflect.Message) ([]string, error) {
 	if !ok {
 		return nil, status.Errorf(codes.Internal,
 			"REST adapter: query field %q missing on %s", q.field, rm.Descriptor().FullName())
+	}
+	if q.check != nil {
+		if err := q.check(v); err != nil {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
+		}
 	}
 	if raw := q.encode(v); raw != "" {
 		return []string{raw}, nil
@@ -1034,6 +1075,7 @@ var templatedRouteTable = map[string]templatedRoute{
 	"/platform.v1.BMCService/VirtualMediaStatus": bmcRoute("/api/v1/bmc/{profileID}/virtual-media", http.MethodGet),
 	"/platform.v1.BMCService/GetSensors":         bmcRoute("/api/v1/bmc/{profileID}/sensors", http.MethodGet),
 	"/platform.v1.BMCService/GetSystemInfo":      bmcRoute("/api/v1/bmc/{profileID}/system-info", http.MethodGet),
+	"/platform.v1.BMCService/DiscoverMACs":       bmcRoute("/api/v1/bmc/{profileID}/macs", http.MethodGet),
 	"/platform.v1.BMCService/Provision":          bmcRoute("/api/v1/bmc/{profileID}/provision", http.MethodPost),
 	"/platform.v1.BMCService/ProvisionStatus":    bmcRoute("/api/v1/bmc/{profileID}/provision", http.MethodGet),
 	"/platform.v1.BMCService/GetWebCertificate":  bmcRoute("/api/v1/bmc/{profileID}/cert", http.MethodGet),
@@ -1126,6 +1168,22 @@ var templatedRouteTable = map[string]templatedRoute{
 	// docs/iam/api.md §3-§5. A fixture that builds no route is not a server
 	// that serves none.
 
+	// GET /api/v1/ca/certificates: the server reads the page and the filters
+	// from the query. The selector travels too, so that the server refuses it
+	// instead of answering an unfiltered list.
+	"/platform.v1.CAService/ListCertificates": {
+		path:   "/api/v1/ca/certificates",
+		method: http.MethodGet,
+		queryParams: []queryParam{
+			{name: "page", field: "pagination.page"},
+			{name: "page_size", field: "pagination.page_size"},
+			{name: "status_filter", field: "status_filter"},
+			{name: "type_filter", field: "type_filter"},
+			{name: "issuer_filter", field: "issuer_filter"},
+			{name: "selector", field: "selector.match_labels"},
+			{name: "selector", field: "selector.match_expressions", encode: joinedStrings},
+		},
+	},
 	// GET /api/v1/ca/certificates/{serial}
 	"/platform.v1.CAService/GetCertificate": {
 		path:        "/api/v1/ca/certificates/{serial}",
@@ -1146,6 +1204,11 @@ var templatedRouteTable = map[string]templatedRoute{
 	"/platform.v1.ComputeService/ExecContainer":       itemRoute("/api/v1/compute/containers/{id}/exec", http.MethodPost, "{id}", "id"),
 	"/platform.v1.ComputeService/GetVM":               itemRoute("/api/v1/compute/vms/{id}", http.MethodGet, "{id}", "id"),
 	"/platform.v1.ComputeService/GetVMMetrics":        itemRoute("/api/v1/compute/vms/{id}/metrics", http.MethodGet, "{id}", "id"),
+
+	// GET /api/v1/compute/{vms,containers}/{id}/logs -- one page of the log;
+	// the range, the page size and the cursor ride the query.
+	"/platform.v1.ComputeService/ReadVMLogs":        logPageRoute("/api/v1/compute/vms/{id}/logs"),
+	"/platform.v1.ComputeService/ReadContainerLogs": logPageRoute("/api/v1/compute/containers/{id}/logs", "stdout", "stderr"),
 
 	// DELETE /api/v1/compute/containers/{id}?force=true&delete_volumes=true
 	// -- the handler reads force and delete_volumes from the query.
@@ -1321,6 +1384,18 @@ var templatedRouteTable = map[string]templatedRoute{
 	"/platform.v1.InvitationService/DeleteInvitation":     itemRoute("/api/v1/invitations/{id:[0-9]+}", http.MethodDelete, "{id:[0-9]+}", "invitation_id"),
 	"/platform.v1.InvitationService/RevokeInvitation":     itemRoute("/api/v1/invitations/{id:[0-9]+}/revoke", http.MethodPost, "{id:[0-9]+}", "invitation_id"),
 	"/platform.v1.InvitationService/GetInvitationByToken": itemRoute("/api/v1/invitations/token/{token}", http.MethodGet, "{token}", "token"),
+
+	// The list filters are query parameters: the server does not read the
+	// body of a GET. Its status parameter takes the full proto enum name.
+	"/platform.v1.InvitationService/ListInvitations": {
+		path:   "/api/v1/invitations",
+		method: http.MethodGet,
+		queryParams: []queryParam{
+			{name: "status", field: "status_filter"},
+			{name: "email", field: "email_filter"},
+			{name: "pending_only", field: "pending_only"},
+		},
+	},
 
 	// GET /api/v1/kms/keys/{name} -- the server names the segment {name}; the
 	// proto field is key_id. The two names describe the same value.
@@ -1531,12 +1606,9 @@ var templatedRouteTable = map[string]templatedRoute{
 	// flat GET route the page travelled in a body the server never reads,
 	// so every page was the first 50 tenants.
 	"/platform.v1.PlatformIAMService/ListTenants": {
-		path:   "/api/v1/iam/tenants",
-		method: http.MethodGet,
-		queryParams: []queryParam{
-			{name: "limit", field: "pagination.page_size"},
-			{name: "offset", field: "pagination", encode: paginationOffset},
-		},
+		path:        "/api/v1/iam/tenants",
+		method:      http.MethodGet,
+		queryParams: iamPageParams,
 	},
 }
 
@@ -1556,6 +1628,22 @@ func itemRoute(path, method, placeholder, field string) templatedRoute {
 		method:     method,
 		pathParams: []pathParam{{placeholder: placeholder, field: field}},
 	}
+}
+
+// logPageRoute is itemRoute for one page of a workload's log. outputs name
+// the request's further boolean fields.
+func logPageRoute(path string, outputs ...string) templatedRoute {
+	entry := itemRoute(path, http.MethodGet, "{id}", "id")
+	entry.queryParams = []queryParam{
+		{name: "since", field: "since", encode: timestampQueryField},
+		{name: "until", field: "until", encode: timestampQueryField},
+		{name: "lines", field: "lines"},
+		{name: "cursor", field: "cursor"},
+	}
+	for _, output := range outputs {
+		entry.queryParams = append(entry.queryParams, queryParam{name: output, field: output})
+	}
+	return entry
 }
 
 // vmSnapshotRoute is itemRoute for a single VM snapshot: vm_id fills {id}
@@ -1686,7 +1774,6 @@ var grpcMethodToRESTMap = map[string]struct {
 	"/platform.v1.CAService/GetCAInfo":         {"/api/v1/ca/info", http.MethodGet},
 	"/platform.v1.CAService/IssueCertificate":  {"/api/v1/ca/certificates", http.MethodPost},
 	"/platform.v1.CAService/SignCSR":           {"/api/v1/ca/sign-csr", http.MethodPost},
-	"/platform.v1.CAService/ListCertificates":  {"/api/v1/ca/certificates", http.MethodGet},
 	"/platform.v1.CAService/VerifyCertificate": {"/api/v1/ca/certificates/verify", http.MethodPost},
 	"/platform.v1.CAService/GetCRL":            {"/api/v1/ca/crl", http.MethodGet},
 	"/platform.v1.CAService/GetCABundle":       {"/api/v1/ca/bundle", http.MethodGet},
@@ -1772,6 +1859,8 @@ var grpcMethodToRESTMap = map[string]struct {
 	// SDN Service
 	// The bridge- and port-scoped methods and ListVLANs are templated in
 	// sdn.go.
+	"/platform.v1.SDNService/GetNetworkTopology": {"/api/v1/sdn/topology", http.MethodGet},
+
 	"/platform.v1.SDNService/CreateBridge": {"/api/v1/sdn/bridges", http.MethodPost},
 	"/platform.v1.SDNService/ListBridges":  {"/api/v1/sdn/bridges", http.MethodGet},
 	"/platform.v1.SDNService/AddFlow":      {"/api/v1/sdn/flows", http.MethodPost},
@@ -1811,6 +1900,7 @@ var grpcMethodToRESTMap = map[string]struct {
 	"/platform.v1.IDevIDService/CreateIDevIDCSR":          {"/api/v1/idevid/csr", http.MethodPost},
 	"/platform.v1.IDevIDService/InstallIDevIDCertificate": {"/api/v1/idevid/certificate", http.MethodPost},
 	"/platform.v1.IDevIDService/GetIDevIDCertificate":     {"/api/v1/idevid/certificate", http.MethodGet},
+	"/platform.v1.IDevIDService/GetIDevIDChain":           {"/api/v1/idevid/chain", http.MethodGet},
 	"/platform.v1.IDevIDService/DeleteIDevIDCertificate":  {"/api/v1/idevid/certificate", http.MethodDelete},
 	"/platform.v1.IDevIDService/GenerateIAK":              {"/api/v1/idevid/iak/generate", http.MethodPost},
 	"/platform.v1.IDevIDService/GetIAKInfo":               {"/api/v1/idevid/iak", http.MethodGet},
@@ -1872,7 +1962,7 @@ var grpcMethodToRESTMap = map[string]struct {
 
 	// FIDO2 Service — proto: pkg/api/grpc/proto/fido2.proto
 	// WaitDevice and Info name the device or the timeout in the URL and live in
-	// templatedRouteTable (phase35.go).
+	// templatedRouteTable (ceremony_piv_fido2.go).
 	"/platform.v1.FIDO2Service/ListDevices":  {"/api/v1/fido2/devices", http.MethodGet},
 	"/platform.v1.FIDO2Service/Register":     {"/api/v1/fido2/register", http.MethodPost},
 	"/platform.v1.FIDO2Service/Authenticate": {"/api/v1/fido2/authenticate", http.MethodPost},
@@ -1916,10 +2006,9 @@ var grpcMethodToRESTMap = map[string]struct {
 
 	// Invitation Service — proto: pkg/api/grpc/proto/invitation.proto
 	// Server registrations live in pkg/webservice/v1/rest/invitation/.
-	// The item routes, which carry {id} or {token} in the URL, are in
-	// templatedRouteTable.
+	// The item routes, which carry {id} or {token} in the URL, and the list,
+	// which carries its filters there, are in templatedRouteTable.
 	"/platform.v1.InvitationService/CreateInvitation": {"/api/v1/invitations", http.MethodPost},
-	"/platform.v1.InvitationService/ListInvitations":  {"/api/v1/invitations", http.MethodGet},
 	"/platform.v1.InvitationService/AcceptInvitation": {"/api/v1/invitations/accept", http.MethodPost},
 
 	// LUKS Service — proto: pkg/api/grpc/proto/luks.proto
@@ -1943,7 +2032,7 @@ var grpcMethodToRESTMap = map[string]struct {
 
 	// PIV Service — proto: pkg/api/grpc/proto/piv.proto
 	// Every other PIV method names a slot or a device in the URL and lives in
-	// templatedRouteTable (phase35.go).
+	// templatedRouteTable (ceremony_piv_fido2.go).
 	"/platform.v1.PIVService/ListDevices": {"/api/v1/piv/devices", http.MethodGet},
 
 	// Config Delivery (provisioning) — proto: pkg/api/grpc/proto/configdelivery.proto
@@ -2055,11 +2144,18 @@ func translateErrorToGRPC(err error) error {
 
 	switch e := err.(type) {
 	case ErrHTTPStatus:
+		if isMissingRoute(e) {
+			return status.Error(codes.Unimplemented, missingRouteMessage(e.StatusCode))
+		}
 		code, ok := httpStatusToGRPCMap[e.StatusCode]
 		if !ok {
 			code = codes.Unknown
 		}
-		return status.Error(code, restErrorMessage(e.Body))
+		st := status.New(code, restErrorMessage(e.Body))
+		if e.StatusCode != http.StatusServiceUnavailable {
+			return st.Err()
+		}
+		return withErrorReason(st, e.Body)
 
 	case ErrClientClosed:
 		return status.Error(codes.Unavailable, e.Error())
@@ -2090,6 +2186,33 @@ func restErrorMessage(body string) string {
 		return body
 	}
 	return payload.Error
+}
+
+// errorInfoDomain is the domain of the reasons platformd sends.
+const errorInfoDomain = "go-trusted-platform"
+
+// withErrorReason returns the error of st with the reason and the service that
+// a REST error body names, as the google.rpc.ErrorInfo the same answer carries
+// over gRPC. So a caller tells a service that is not configured from one that
+// is down on both, without reading the message. It is for the 503 alone, the
+// one status with which platformd reports an absent service.
+func withErrorReason(st *status.Status, body string) error {
+	var payload struct {
+		Reason  string `json:"reason"`
+		Service string `json:"service"`
+	}
+	if err := json.Unmarshal([]byte(body), &payload); err != nil || payload.Reason == "" {
+		return st.Err()
+	}
+	info := &errdetails.ErrorInfo{Reason: payload.Reason, Domain: errorInfoDomain}
+	if payload.Service != "" {
+		info.Metadata = map[string]string{"service": payload.Service}
+	}
+	detailed, err := st.WithDetails(info)
+	if err != nil {
+		return st.Err()
+	}
+	return detailed.Err()
 }
 
 // Ensure Adapter implements the transport interfaces.

@@ -287,7 +287,10 @@ const DefaultPort = 10809
 
 func NewServer(cfg Config) (*Server, error)
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error
+func (s *Server) ServePlain(ctx context.Context, ln net.Listener, peers PeerIdentity) error
 func (s *Server) Close() error
+
+type PeerIdentity func(ctx context.Context, conn net.Conn) (string, error)
 
 func Attach(ctx context.Context, conn net.Conn, cfg ClientConfig) (*Export, error)
 func ServerFromCmdline(cmdline string) (ServerAddr, bool, error)
@@ -306,8 +309,9 @@ IDevID, then `NBD_OPT_GO`); its refusals are `ErrServerRefused`,
 `ErrTLSHandshake` and `ErrProtocol`. The node does not use it:
 a `diskless-nbd` node attaches plain kernel NBD inside the WireGuard overlay
 (`initrd.AttachNBDOverlay` and `initrd.KernelNBDAttacher`,
-[installer engineering](../installer/engineering.md#the-overlay-attach)). This
-server does not serve plain NBD on an overlay address yet.
+[installer engineering](../installer/engineering.md#the-overlay-attach)). The
+boot container does not serve plain NBD on an overlay address yet: `ServePlain`
+offers it, and nothing calls `ServePlain`.
 `ServerFromCmdline` reads `platform_nbd_server`
 ([kernel-cmdline §4](../reference/kernel-cmdline.md#nbd-root-parameter)) and
 refuses with `ErrCmdline`; the installer's `nbd` target calls it.
@@ -331,6 +335,18 @@ waits for their goroutines. If the listener fails for any other reason,
 `Serve` ends the open connections the same way and returns
 `ErrServeFailed{Cause}`.
 
+`ServePlain` is `Serve` without TLS, for a listener that only an authenticated
+tunnel reaches (IPsec or WireGuard). It encrypts nothing itself. `PeerIdentity`
+names the enrolled node behind a connection by its hostname, taken from what
+the tunnel authenticated and not from the address alone. It is asked before the
+greeting, within `HandshakeTimeout`. A peer it names no node for, or a name
+that is not in `Identities`, is disconnected without one byte sent. The named
+node gets its own export; another node's export and one that does not exist get
+the same answer. A nil `PeerIdentity` closes the listener and returns
+`ErrInvalidConfig` (`PeerIdentity`). `NewServer` requires `Certificate` and
+`Anchor` also for a server that only calls `ServePlain`. One `Server` can run
+both on two listeners; ending one ends every connection of the server.
+
 **Negotiation.** Only fixed newstyle is accepted. The server greets with
 `NBD_FLAG_FIXED_NEWSTYLE | NBD_FLAG_NO_ZEROES`. A client whose flags lack
 `NBD_FLAG_C_FIXED_NEWSTYLE`, or carry an unknown bit, is disconnected. The
@@ -343,6 +359,9 @@ options are:
 | `NBD_OPT_EXPORT_NAME` | connection closed (this option has no error reply) | export size and flags, then transmission |
 | `NBD_OPT_ABORT` | `ACK`, close | `ACK`, close |
 | any other | `NBD_REP_ERR_TLS_REQD` | `NBD_REP_ERR_UNSUP` |
+
+A `ServePlain` connection starts in the state of the last column, except that
+`NBD_OPT_STARTTLS` is `NBD_REP_ERR_UNSUP`.
 
 **Client verification.** The TLS configuration asks for a client certificate
 and verifies it in `VerifyConnection`. That callback reads `Anchor.CAPool` for
@@ -364,11 +383,12 @@ to case.
 | no client certificate | TLS alert | `ErrClientCertificateRequired` |
 | chain does not verify against the anchor | TLS alert | `ErrClientCertificateUntrusted` |
 | anchor unreadable or empty | TLS alert | `ErrTrustAnchor` (wraps `trust.ErrAnchorUnavailable` / `ErrAnchorEmpty`) |
-| verified identity not a `diskless-nbd` node | TLS alert | `ErrUnknownIdentity` |
+| verified identity not a `diskless-nbd` node | TLS alert; `ServePlain` closes before the greeting | `ErrUnknownIdentity` |
+| `ServePlain`: `PeerIdentity` returns an error | closed before the greeting | `ErrPeerIdentity{Cause}` |
 | export name neither empty nor the identity | `NBD_REP_ERR_POLICY`; `EXPORT_NAME` closes | `ErrExportNotPermitted` |
 | volume cannot be created or opened | `NBD_REP_ERR_PLATFORM`; `EXPORT_NAME` closes | `ErrVolume` |
 | `STARTTLS` sent twice or with data, malformed `INFO`/`GO` data | `NBD_REP_ERR_INVALID` | `ErrProtocol` |
-| after TLS, an option the server does not know | `NBD_REP_ERR_UNSUP` | `ErrProtocol` |
+| after TLS or on a `ServePlain` connection, an option the server does not know | `NBD_REP_ERR_UNSUP` | `ErrProtocol` |
 | bad magic, oversized option, truncated message, `HandshakeTimeout` passed | closed | `ErrProtocol` |
 | any other handshake failure | closed | `ErrTLSHandshake` |
 
@@ -1069,7 +1089,7 @@ rather than silently ignored.
 | `deployer.known_hosts_path` | string | — | **Required in practice**: SSH fails closed without it |
 | `deployer.container_runtime` | string | `docker` | Applied by `DeployConfig.ApplyDefaults` |
 | `deployer.container_image` | string | — | Empty means Phase 2 is skipped entirely |
-| `deployer.data_dir` | string | `/tmp/bootstrap` | `DefaultDeployerDataDir` |
+| `deployer.data_dir` | string | `/tmp/bootstrap` | `DefaultDeployerDataDir`. Must be an absolute host path (`deployer.ErrInvalidDeployConfig` at load): the container runtime takes a relative one for a volume name |
 | `deployer.redeploy_mode` | string | `if-stale` | `always`, `if-stale`, `never`; unrecognised values normalise to `if-stale` |
 | `deployer.smb_host` | string | `deployer.host` | The address the BMC uses for the SMB share; also preferred for the install-log base URL |
 | `deployer.bootstrap_interface` | string | container default `eth0` | Sets `BOOTSTRAP_INTERFACE` |
@@ -1092,6 +1112,7 @@ rather than silently ignored.
 | `switch.vendor` | string | **required** with `switch` | `cisco-nexus`, or `noop` or `memory`, which both configure nothing in this phase; anything else fails the switch phase with `switchmgmt.ErrUnsupportedVendor` |
 | `switch.host`, `switch.user`, `switch.ssh_key` | string | — | The switch's SSH address, user and private key; `cisco-nexus` requires all three |
 | `switch.known_hosts_path` | string | — | The pinned SSH host keys. **Required** for `cisco-nexus`: switch SSH fails closed without it |
+| `switch.transport` | string | `ssh` | Name of the transport that reaches the switch. `ssh` is the only one that ships; an unknown name is refused when the configuration is checked (`transport.ErrUnknownTransport`) |
 | `switch.port_assignments[]` | list | — | `{port, class, description}`; `class` is a `zone.PortClass` the plan can realise (`ErrSwitchPortClass` otherwise) |
 | `platform.domain` | string | **required** | |
 | `platform.internal_domain`, `hostmaster`, `tenant_id`, `environment` | string | — | Injected into merged device configs, with `platform.domain`: `hostmaster`, `tenant_id` (as `tenant-id`) and `environment` replace the template's value when set. `internal_domain` joins the DNS search list and becomes `quicbaas.spiffe-trust-domain`, and the seeder creates the `quicbaas:` section when the role template has none: platformd rejects at load an embedded-server config without the key ([daemon configuration](../daemon/configuration.md#required-keys-at-load)) |

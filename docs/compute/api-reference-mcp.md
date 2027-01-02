@@ -217,8 +217,11 @@ The service does not read `delete_disks`, on any transport.
 The destination half of a staged migration (`PrepareMigration`, `vm:write`).
 `spec` is a `VMMigrationSpec` describing the guest: `memory_mb` and `cpus`
 (integers), `disk_size`, `boot_mode`, `network_mode`, `mac_address` and `arch`
-(strings), `secure_boot`, `enable_kvm` and `tpm_enabled` (booleans). The reply
-is `PrepareMigrationResponse`, whose `receiver_id`, `port` and `tls_hostname`
+(strings), `secure_boot`, `enable_kvm` and `tpm_enabled` (booleans), and
+`interfaces`, the list of its network interfaces with the management interface
+first (`id`, `network`, `mac_address`, `ip_addresses`, `root_port`,
+`management`). Without `interfaces` the guest has the one interface of
+`network_mode` and `mac_address`. The reply is `PrepareMigrationResponse`, whose `receiver_id`, `port` and `tls_hostname`
 the source dials.
 
 ```json
@@ -275,7 +278,7 @@ failed precondition, as `PrepareMigration` and `FinalizeMigration` do on gRPC.
 | `vm_disk_attach` | `vm_id`, `path` | `disk_id`, `bus`, `size_gb`, `readonly` (false) |
 | `vm_disk_detach` | `vm_id`, `disk_id` | — |
 | `vm_disk_resize` | `vm_id`, `disk_id`, `new_size_gb` | — |
-| `vm_logs` | `vm_id` | `tail_lines` (all lines; 0 also means all) |
+| `vm_logs` | `vm_id` | `tail_lines` (100; 0 means all), or `since`, `until`, `lines` (500), `cursor`; see [Log tools](#log-tools) |
 | `vm_migrate` | `vm_id`, `destination_host` | `live` (false), `bandwidth_mbps` |
 
 ## Container tools
@@ -288,7 +291,7 @@ failed precondition, as `PrepareMigration` and `FinalizeMigration` do on gRPC.
 | `container_remove` | `id` | `force` (false) |
 | `container_get` | `id` | — |
 | `container_list` | — | `all` (false), `filters` (object), `limit` (50) |
-| `container_logs` | `id` | `stdout` (true), `stderr` (true), `tail` ("100"), `timestamps` (false) |
+| `container_logs` | `id` | `stdout` (true), `stderr` (true), `tail` ("100"; "all" means all), `timestamps` (false), or `since`, `until`, `lines` (500), `cursor` in place of `tail`; see [Log tools](#log-tools) |
 | `container_exec` | `id`, `command` | `env` (object), `working_dir`, `tty` (false) |
 | `container_metrics` | `id` | — |
 | `container_attest` | `id` | — |
@@ -300,7 +303,57 @@ Some container arguments are accepted and have no effect:
 - `container_remove` ignores `force`;
 - `container_list` ignores `filters`.
 
+The `timeout` of `container_stop` and the `limit` of `container_list` are still
+checked: a negative number, a fraction, text or a number above the int32 range
+is refused by an error that names the argument. 0 is the default.
+
 `container_create` returns the container fields plus `status` (`{"success", "message"}`), the same status gRPC `CreateContainerResponse` carries. With `attest_on_create` true the daemon attests the container right after creating it: an orchestrator that cannot attest refuses the create (nothing is created), and a failed attestation still answers the created container with `status.success` false and the cause in `status.message`.
+
+## Log tools
+
+`vm_logs` and `container_logs` read a log in one of two ways:
+
+- **The end of the log.** Without a page argument, `vm_logs` answers the last
+  100 entries, and `container_logs` the last 100 lines. `tail_lines` and `tail`
+  change that number. The end is fixed when the call starts: what is written
+  while the call reads is not in the answer, `next_cursor` is the place of the
+  first entry after it, and `end` is false when `vm_logs` finds such an entry.
+- **A page from the oldest entry.** With `since`, `until`, `lines` or `cursor`,
+  the tool answers what `ReadVMLogs` or `ReadContainerLogs` answers.
+
+A call that has `tail_lines` or `tail` together with a page argument is refused
+as invalid argument.
+
+| Page argument | Meaning |
+|---|---|
+| `since`, `until` | RFC 3339 times; both are inclusive. `until` is refused for a container, whose lines have no times |
+| `lines` | The largest number of entries, 1 to 5,000 (default 500) |
+| `cursor` | The `next_cursor` of the page before; empty is the oldest entry |
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "tools/call",
+  "params": {
+    "name": "vm_logs",
+    "arguments": {"vm_id": "vm-1", "lines": 200}
+  }
+}
+```
+
+Both ways answer `entries`, `next_cursor` and `end`. `end` is true when no more
+lines are there now, and a later call with `next_cursor` answers what was written
+since. A page holds at most 1 MiB of lines, so it can be shorter than `lines`
+before the end. The end of a VM's log also has `vm_id` and `count`; that of a
+container also has `logs`, the lines as one string. `timestamps` starts each line
+of `logs` with its time, where the time is known.
+
+A cursor from before the last start of the VM or container answers -32603 with
+the text `log position is gone: the oldest position left is <cursor>`. Go on from
+the cursor in that text.
+
+`vm_logs` needs `vm:read`, and `container_logs` needs `container:read`.
 
 ## Error Handling
 

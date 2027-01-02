@@ -14,10 +14,15 @@
 package iam
 
 import (
+	"bytes"
 	"errors"
 	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+	iamsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/iam"
 )
 
 // ErrTestContext is a test error for context failures
@@ -577,4 +582,85 @@ func containsHelper(s, substr string) bool {
 		}
 	}
 	return false
+}
+
+func TestPrintUserDetails_Full(t *testing.T) {
+	output := &bytes.Buffer{}
+	printer := cli.NewPrinterWithWriter(cli.OutputFormatTable, true, output)
+
+	now := time.Now()
+	user := &iamsvc.User{
+		ID:          "user-1",
+		TenantID:    "tenant-1",
+		Email:       "admin@example.com",
+		Name:        "Admin User",
+		Roles:       []string{"admin"},
+		Groups:      []string{"admins"},
+		Attributes:  map[string]string{"dept": "eng"},
+		MfaVerified: true,
+		CreatedAt:   now,
+		UpdatedAt:   &now,
+		LastAuth:    &now,
+	}
+
+	printUserDetails(printer, user)
+	out := output.String()
+	assert.Contains(t, out, "user-1")
+	assert.Contains(t, out, "admin@example.com")
+	assert.Contains(t, out, "Admin User")
+	assert.Contains(t, out, "dept=eng")
+	assert.Contains(t, out, "Yes")
+}
+
+func TestPrintUserDetails_Minimal(t *testing.T) {
+	output := &bytes.Buffer{}
+	printer := cli.NewPrinterWithWriter(cli.OutputFormatTable, true, output)
+
+	user := &iamsvc.User{
+		ID:        "user-2",
+		TenantID:  "tenant-1",
+		Email:     "user@example.com",
+		CreatedAt: time.Now(),
+	}
+
+	printUserDetails(printer, user)
+	out := output.String()
+	assert.Contains(t, out, "user-2")
+	assert.Contains(t, out, "user@example.com")
+	assert.Contains(t, out, "No")
+}
+
+func TestRunUserCreate_NoContext(t *testing.T) {
+	err := runUserCreate(noCtxFlags(), "t-1", "user@test.com", "Test User", "admin", "grp-1", "key=val")
+	assertNoCtxErr(t, err)
+}
+
+func TestRunUserGet_NoContext(t *testing.T) {
+	err := runUserGet(noCtxFlags(), "t-1", "user-1")
+	assertNoCtxErr(t, err)
+}
+
+func TestRunUserList_NoContext(t *testing.T) {
+	err := runUserList(noCtxFlags(), "t-1", 1, 50, iamsvc.UserListFilter{})
+	assertNoCtxErr(t, err)
+}
+
+func TestRunUserUpdate_NoContext(t *testing.T) {
+	err := runUserUpdate(noCtxFlags(), "t-1", "user-1", "user@test.com", "Updated", "admin", "grp-1", "k=v")
+	assertNoCtxErr(t, err)
+}
+
+func TestRunUserDelete_NoContext(t *testing.T) {
+	err := runUserDelete(noCtxFlags(), "t-1", "user-1")
+	assertNoCtxErr(t, err)
+}
+
+func TestRunUserAssignRole_NoContext(t *testing.T) {
+	err := runUserAssignRole(noCtxFlags(), "t-1", "user-1", "admin")
+	assertNoCtxErr(t, err)
+}
+
+func TestRunUserRevokeRole_NoContext(t *testing.T) {
+	err := runUserRevokeRole(noCtxFlags(), "t-1", "user-1", "admin")
+	assertNoCtxErr(t, err)
 }

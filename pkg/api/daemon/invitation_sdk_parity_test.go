@@ -26,7 +26,6 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	platformservice "github.com/jeremyhahn/go-trusted-platform/pkg/platform/service"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -57,7 +56,7 @@ func newInvitationSDKFixture() *invitationSDKFixture {
 	}
 	return &invitationSDKFixture{
 		svc:    fake,
-		server: NewInvitationGRPCService(logging.DefaultLogger(), fake),
+		server: newTestInvitationService(fake),
 	}
 }
 

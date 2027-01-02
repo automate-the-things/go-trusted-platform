@@ -676,13 +676,16 @@ func (s *Service) getBundleLocked(id string) (*Bundle, error) {
 	bundlePath := s.config.BundlePath(id)
 	manifestPath := filepath.Join(bundlePath, "manifest.json")
 
-	if _, err := os.Stat(manifestPath); err != nil {
+	data, err := os.ReadFile(manifestPath)
+	if isAbsent(err) {
 		return nil, ErrBundleNotFound{ID: id}
 	}
-
-	data, err := os.ReadFile(manifestPath)
 	if err != nil {
-		return nil, ErrInvalidManifest{Reason: fmt.Sprintf("failed to read manifest: %v", err)}
+		// The cause keeps the class that callers of GetBundle match.
+		return nil, ErrBundleUnreadable{
+			ID:    id,
+			Cause: ErrInvalidManifest{Reason: fmt.Sprintf("failed to read manifest: %v", err)},
+		}
 	}
 
 	var manifest Manifest
@@ -1164,7 +1167,9 @@ func (s *Service) ImportBundle(ctx context.Context, r io.Reader) (*Bundle, error
 	return archiver.Import(ctx, r)
 }
 
-// ValidateBundle validates bundle integrity.
+// ValidateBundle validates bundle integrity. ValidationFault tells whether its
+// error is the answer that the bundle is invalid, or means that the validation
+// could not run.
 func (s *Service) ValidateBundle(ctx context.Context, id string) error {
 	bundle, err := s.GetBundle(ctx, id)
 	if err != nil {
@@ -1177,8 +1182,11 @@ func (s *Service) ValidateBundle(ctx context.Context, id string) error {
 	for relPath, expectedHash := range bundle.Manifest.Checksums {
 		fullPath := filepath.Join(bundlePath, relPath)
 		actualHash, err := fileChecksum(fullPath)
-		if err != nil {
+		if isAbsent(err) {
 			return ErrChecksumMismatch{File: relPath, Expected: expectedHash, Actual: "file not found"}
+		}
+		if err != nil {
+			return ErrBundleUnreadable{ID: id, Cause: err}
 		}
 		if actualHash != expectedHash {
 			return ErrChecksumMismatch{File: relPath, Expected: expectedHash, Actual: actualHash}

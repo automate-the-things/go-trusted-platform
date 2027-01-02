@@ -18,6 +18,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"strconv"
 	"time"
@@ -307,7 +308,7 @@ func (r *LBRouter) removeVIP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	r.respWriter.Success200(w, req, rest.GatewayActionResponse{
-		ResourceID:   protocol + "/" + address + ":" + strconv.FormatUint(uint64(port), 10),
+		ResourceID:   protocol + "/" + net.JoinHostPort(address, strconv.FormatUint(uint64(port), 10)),
 		ResourceType: "vip",
 		Action:       "remove",
 		Success:      true,

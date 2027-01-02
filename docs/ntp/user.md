@@ -31,8 +31,8 @@ sees.
    **never touches chrony** — no default is installed, nothing is started, and
    every NTP command returns "not configured". That is deliberate, not an
    oversight.
-3. **Reachable time sources**, or `orphan-fallback` if this node is meant to be
-   its own reference.
+3. **Reachable time sources**, or `orphan-fallback` if this node also serves
+   time and is meant to be its own reference.
 
 ---
 
@@ -530,7 +530,7 @@ they disagree with each other.
 **platformd refuses to start with a configuration error.**
 A malformed `ntp:` section is fatal by design. The message names the field:
 mode not one of serve/consume/both, a mode whose `consume` or `serve` section is
-missing, no upstream and no `orphan-fallback`, a serving node with no
+missing, no upstream (unless the mode is `both` and `orphan-fallback` is on), a serving node with no
 `listen-networks`, an unrestricted CIDR, a `local-stratum` outside 1–15, an
 upstream address containing whitespace or `#`, a negative gate `timeout`,
 an unknown `on-timeout`, an NTS port outside 1–65535, a `server-names` entry that

@@ -168,39 +168,132 @@ func MarshalMap(m map[string]string) OVSDBValue {
 	return Map{Map: pairs}
 }
 
-// UnmarshalSet unmarshals an OVSDB set
+// UnmarshalSet unmarshals an OVSDB set (RFC 7047, section 5.1): the wire form
+// ["set",[...]], or the bare element that stands for a set of one. It also
+// takes a plain slice of elements and an object with a "set" member. A bare
+// string is refused, because it cannot be told from a value that is no set.
 func UnmarshalSet(value interface{}) ([]interface{}, error) {
 	switch v := value.(type) {
 	case []interface{}:
+		if len(v) == 0 {
+			return v, nil
+		}
+		switch v[0] {
+		case "set":
+			return unmarshalWireSet(v)
+		case "uuid", "named-uuid":
+			if isAtom(v) {
+				return []interface{}{v}, nil
+			}
+			return nil, &MessageError{Msg: fmt.Sprintf("malformed OVSDB %v", v[0])}
+		case "map":
+			return nil, &MessageError{Msg: "cannot unmarshal set from an OVSDB map"}
+		}
 		return v, nil
 	case map[string]interface{}:
 		if set, ok := v["set"].([]interface{}); ok {
 			return set, nil
 		}
+	case float64, json.Number, bool:
+		return []interface{}{v}, nil
 	}
 	return nil, &MessageError{Msg: fmt.Sprintf("cannot unmarshal set from %T", value)}
 }
 
-// UnmarshalMap unmarshals an OVSDB map
+// unmarshalWireSet returns the elements of ["set",[...]].
+func unmarshalWireSet(v []interface{}) ([]interface{}, error) {
+	if len(v) != 2 {
+		return nil, &MessageError{Msg: fmt.Sprintf("malformed OVSDB set: %d members, want 2", len(v))}
+	}
+	elements, ok := v[1].([]interface{})
+	if !ok {
+		return nil, &MessageError{Msg: fmt.Sprintf("malformed OVSDB set: elements are %T, want an array", v[1])}
+	}
+	for i, element := range elements {
+		if !isAtom(element) {
+			return nil, &MessageError{Msg: fmt.Sprintf("malformed OVSDB set: element %d is no atom", i)}
+		}
+	}
+	return elements, nil
+}
+
+// isAtom reports whether a decoded JSON value is an OVSDB <atom>: a string, a
+// number, a boolean, ["uuid",string] or ["named-uuid",string].
+func isAtom(value interface{}) bool {
+	switch v := value.(type) {
+	case string, float64, json.Number, bool:
+		return true
+	case []interface{}:
+		if len(v) != 2 || (v[0] != "uuid" && v[0] != "named-uuid") {
+			return false
+		}
+		_, ok := v[1].(string)
+		return ok
+	}
+	return false
+}
+
+// UnmarshalMap unmarshals an OVSDB map of strings from its wire form
+// ["map",[[k,v],...]] (RFC 7047, section 5.1). A malformed map, a key or value
+// that is no string, and a value that is no map are errors. An object with a
+// "map" member is taken too; its pairs that are not two strings are left out,
+// and an object without that member, like a bare string, is an empty map.
 func UnmarshalMap(value interface{}) (map[string]string, error) {
 	result := make(map[string]string)
 
-	if v, ok := value.(map[string]interface{}); ok {
-		if mapData, ok := v["map"].([]interface{}); ok {
-			for _, pair := range mapData {
-				if p, ok := pair.([]interface{}); ok && len(p) == 2 {
-					if key, ok := p[0].(string); ok {
-						if val, ok := p[1].(string); ok {
-							result[key] = val
-						}
-					}
-				}
-			}
+	switch v := value.(type) {
+	case []interface{}:
+		return unmarshalWireMap(v)
+	case map[string]interface{}:
+		pairs, ok := v["map"].([]interface{})
+		if !ok {
 			return result, nil
 		}
+		for _, pair := range pairs {
+			if key, val, ok := stringPair(pair); ok {
+				result[key] = val
+			}
+		}
+		return result, nil
+	case string:
+		return result, nil
 	}
 
+	return nil, &MessageError{Msg: fmt.Sprintf("cannot unmarshal map from %T", value)}
+}
+
+// unmarshalWireMap returns the entries of ["map",[[k,v],...]].
+func unmarshalWireMap(v []interface{}) (map[string]string, error) {
+	if len(v) != 2 || v[0] != "map" {
+		return nil, &MessageError{Msg: "cannot unmarshal map from an array that is no OVSDB map"}
+	}
+	pairs, ok := v[1].([]interface{})
+	if !ok {
+		return nil, &MessageError{Msg: fmt.Sprintf("malformed OVSDB map: pairs are %T, want an array", v[1])}
+	}
+	result := make(map[string]string, len(pairs))
+	for i, pair := range pairs {
+		key, val, ok := stringPair(pair)
+		if !ok {
+			return nil, &MessageError{Msg: fmt.Sprintf("malformed OVSDB map: pair %d is not two strings", i)}
+		}
+		if _, dup := result[key]; dup {
+			return nil, &MessageError{Msg: fmt.Sprintf("malformed OVSDB map: key %q is given twice", key)}
+		}
+		result[key] = val
+	}
 	return result, nil
+}
+
+// stringPair returns the members of a pair of two strings.
+func stringPair(pair interface{}) (key, val string, ok bool) {
+	p, isArray := pair.([]interface{})
+	if !isArray || len(p) != 2 {
+		return "", "", false
+	}
+	key, keyOK := p[0].(string)
+	val, valOK := p[1].(string)
+	return key, val, keyOK && valOK
 }
 
 // UnmarshalUUID extracts a UUID from an OVSDB value

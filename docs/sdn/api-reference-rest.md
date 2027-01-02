@@ -63,6 +63,7 @@ service) `503`, `DeadlineExceeded` `504`, and anything else `500`. The daemon's 
 | `GET /vlans?bridge_id=` | `ListVLANsRequest` (optional) | `ListVLANsResponse` | both |
 | `POST`, `GET` `/bridges/{bridge_id}/vlans` | as `/vlans` | as `/vlans` | webservice |
 | `DELETE /vlans/{vlan_id}?bridge_id=` | — | `DeleteVLANResponse` | both |
+| `GET /topology` | `GetNetworkTopologyRequest` (optional) | `GetNetworkTopologyResponse` | both |
 | `POST /policies` | `ApplyPolicyRequest` | `ApplyPolicyResponse` | both (webservice answers `201`) |
 | `POST /policies/create` | `CreatePolicyRequest` | `CreatePolicyResponse` | both (`201`; `409` when the ID is taken) |
 | `GET /policies` | `ListPoliciesRequest` (optional) | `ListPoliciesResponse` | both |
@@ -77,7 +78,7 @@ Every daemon route needs the `sdn` scope the gRPC catalog gives its
 
 | Route | Scope |
 |-------|-------|
-| every `GET` (bridges, ports, port state and stats, flows, VLANs, policies, zones) | `sdn:read` |
+| every `GET` (bridges, ports, port state and stats, flows, VLANs, policies, zones, topology) | `sdn:read` |
 | `POST /bridges`, `POST /bridges/{bridge_id}/ports`, `PUT .../ports/{port_id}/state`, `POST .../ports/{port_id}/auth`, `POST /flows`, `POST /vlans`, `POST /policies`, `POST /policies/create`, `POST /zones`, `PUT /zones/{name}` | `sdn:write` |
 | `DELETE /bridges/{bridge_id}/ports/{port_id}/auth` (`RevokePortAuth`) | `sdn:write` |
 | `DELETE /bridges/{id}`, `DELETE .../ports/{port_id}`, `DELETE /flows`, `DELETE /vlans/{vlan_id}`, `DELETE /policies/{policy_id}`, `DELETE /zones/{name}` | `sdn:delete` |
@@ -160,7 +161,7 @@ field is returned in `match.metadata`.
 or ID), optional `name`, `ports` (tagged with the VLAN) and `labels`. The
 daemon deletes with `DELETE /vlans/{vlan_id}?bridge_id=`. Errors: `400` for a
 malformed body, an out-of-range or non-numeric `vlan_id`, or a missing
-bridge; `404` for an unknown bridge or VLAN; `409` when the bridge already
+bridge; `404` for an unknown bridge, VLAN or port; `409` when the bridge already
 carries the VLAN ID.
 
 ## Policies
@@ -213,6 +214,80 @@ HTTP status codes:
 - 501: Not Implemented
 - 503: Service Unavailable (the backing service is not wired)
 - 504: Gateway Timeout
+
+## Network Topology
+
+`GET /api/v1/sdn/topology` answers each host's bridges, the ports of each bridge,
+and the links between bridges and between hosts. Both stacks serve it to a caller
+with the scope `sdn:read`. The fields, the 90 seconds after which a host counts
+as not answering, and what a tenant's caller gets are in
+[api.md](api.md#network-topology).
+
+**Query parameters**, all optional:
+
+- `pagination.page`: from 1
+- `pagination.pageSize`: hosts on a page; without it every host is answered
+- `pagination.sortBy`: `id` (the default) or `name`
+- `pagination.ascending`: `true` or `false`; read when `pagination.sortBy` is set,
+  and descending without it
+
+The same fields are read from an optional JSON body
+(`{"pagination": {"page": 2, "pageSize": 50}}`) of at most 64 KiB. The query wins.
+
+**Response 200**, shortened to one port and one link (the daemon's body; the
+webservice puts it in `payload`):
+
+```json
+{
+  "topology": {
+    "hosts": [
+      {
+        "id": "1",
+        "name": "node-a",
+        "state": "TOPOLOGY_HOST_STATE_ANSWERING",
+        "readAt": "2026-10-01T00:00:00Z",
+        "bridges": [
+          {
+            "id": "5f1c1f0e-6a0e-4c55-9d0b-0d4f6d1f2a10",
+            "name": "br-int",
+            "ports": [
+              {
+                "id": "0b8f8a3c-2f0c-4a53-8a44-6b1c2f5f7e21",
+                "name": "vnet0",
+                "type": "system",
+                "status": "PORT_STATUS_UP",
+                "vlan": 120,
+                "instanceId": "vm-1",
+                "instanceKind": "vm",
+                "tenantId": "tenant-a"
+              }
+            ],
+            "portCount": 2,
+            "flowCount": 12
+          }
+        ]
+      }
+    ],
+    "links": [
+      {
+        "kind": "TOPOLOGY_LINK_KIND_PATCH",
+        "segment": 0,
+        "state": "TOPOLOGY_LINK_STATE_UP",
+        "a": {"hostId": "1", "bridge": "br-fabric", "port": "to-int", "address": ""},
+        "b": {"hostId": "1", "bridge": "br-int", "port": "to-fabric", "address": ""}
+      }
+    ],
+    "pagination": {"page": 1, "pageSize": 1, "totalPages": 1, "totalItems": "1"}
+  }
+}
+```
+
+`readAt` is `null` for a host that was never read. `portCount` and `flowCount` are
+absent for a caller outside the system tenant.
+
+**Errors:** 400 (unknown `sortBy`, malformed query or body), 401, 403 (no
+`sdn:read`), 503 (Open vSwitch is not configured or not reachable, or the
+cluster's members or records cannot be read).
 
 ## Network Zone API
 

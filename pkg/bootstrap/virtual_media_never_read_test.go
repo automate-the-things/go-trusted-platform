@@ -21,6 +21,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -478,6 +479,37 @@ func TestBootNodeVirtualMedia_MediaReadThenInstalled(t *testing.T) {
 	}
 }
 
+// TestBootNodeVirtualMedia_LastingBootDevice: after the one-shot CD boot a
+// node with a disk keeps the disk as its boot device, and a node without one
+// the network.
+func TestBootNodeVirtualMedia_LastingBootDevice(t *testing.T) {
+	for model, lasting := range map[string]bmc.BootDevice{
+		"":                bmc.BootDeviceDisk,
+		BootModelDiskless: bmc.BootDevicePXE,
+	} {
+		t.Run("boot model "+model, func(t *testing.T) {
+			sink := newVmediaSink(t)
+			sink.setMedia(ipxe.MediaOpen{Path: "/data/platform.iso", Opens: 1, MaxPos: 1 << 20})
+			sink.mu.Lock()
+			sink.serveLog = true
+			sink.mu.Unlock()
+			client := &bootDeviceRecorder{MockClient: bmc.NewMockClient()}
+			o, node := vmediaOrchestrator(t, sink, client.MockClient, time.Hour)
+			o.bmcFactory = &mockBMCFactory{client: client}
+			o.consoleOpener = (&consoleFeed{}).open
+			node.BootModel = model
+
+			if err := o.bootNodeVirtualMedia(t.Context(), node); err != nil {
+				t.Fatalf("bootNodeVirtualMedia: %v", err)
+			}
+			want := []bootDeviceCall{{bmc.BootDeviceCDROM, false}, {lasting, true}}
+			if !slices.Equal(client.calls, want) {
+				t.Errorf("boot device calls = %v, want %v", client.calls, want)
+			}
+		})
+	}
+}
+
 func TestBootNodeVirtualMedia_UnsupportedSinkFallsThroughToLogPoller(t *testing.T) {
 	sink := newVmediaSink(t)
 	sink.mu.Lock()
@@ -823,6 +855,50 @@ func TestOpenSOLConsole_Errors(t *testing.T) {
 	if _, err := o.openSOLConsole(t.Context(), cfg); err == nil {
 		t.Error("a client that cannot be built must be an error")
 	}
+}
+
+// solClient is a client whose console opens.
+type solClient struct{ *bmc.MockClient }
+
+func (c solClient) Console(context.Context) (*bmc.SOLSession, error) { return &bmc.SOLSession{}, nil }
+
+// The transcript's console is the machine's one console session until it is
+// closed, and a console that did not open holds nothing.
+func TestOpenSOLConsole_HoldsTheConsoleSession(t *testing.T) {
+	cfg := &bmc.Config{Address: "198.51.100.103"}
+	client := bmc.NewMockClient()
+	o := &Orchestrator{logger: orchTestLogger(), bmcFactory: &bmc.MockClientFactory{Client: client}}
+	for _, factory := range []*bmc.MockClientFactory{{Client: client}, {Err: bmc.ErrNilConfig{}}} {
+		o.bmcFactory = factory
+		if _, err := o.openSOLConsole(t.Context(), cfg); err == nil {
+			t.Fatal("the console must not open")
+		}
+		release, err := bmc.ClaimConsole(cfg)
+		if err != nil {
+			t.Fatalf("claim after a failed open: %v", err)
+		}
+		release()
+	}
+
+	o.bmcFactory = &bmc.MockClientFactory{ClientFn: func(*bmc.Config) (bmc.Client, error) { return solClient{client}, nil }}
+	console, err := o.openSOLConsole(t.Context(), cfg)
+	if err != nil {
+		t.Fatalf("openSOLConsole: %v", err)
+	}
+	if _, err := bmc.ClaimConsole(cfg); !errors.As(err, new(bmc.ErrConsoleInUse)) {
+		t.Errorf("claim during the boot = %v, want ErrConsoleInUse", err)
+	}
+	if _, err := o.openSOLConsole(t.Context(), cfg); !errors.As(err, new(bmc.ErrConsoleInUse)) {
+		t.Errorf("second console = %v, want ErrConsoleInUse", err)
+	}
+	if err := console.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	release, err := bmc.ClaimConsole(cfg)
+	if err != nil {
+		t.Fatalf("claim after the close: %v", err)
+	}
+	release()
 }
 
 func TestConsoleRecorder_BoundKeepsTheEnd(t *testing.T) {

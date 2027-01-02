@@ -21,6 +21,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
 	"io"
 	"log/slog"
 	"math/big"
@@ -129,4 +130,76 @@ func TestSignerImplementsCryptoSigner(t *testing.T) {
 		// Verify that Signer implements crypto.Signer
 		var _ crypto.Signer = signer
 	})
+}
+
+// Signer.Sign test with mock CA
+
+type mockCASigner struct {
+	signFunc func(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error)
+}
+
+func (m *mockCASigner) Sign(randReader io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	if m.signFunc != nil {
+		return m.signFunc(randReader, digest, opts)
+	}
+	return []byte("signed-data"), nil
+}
+
+func (m *mockCASigner) Public() crypto.PublicKey {
+	return nil
+}
+
+func createTestSigner(t *testing.T) (*Signer, *mockCASigner) {
+	t.Helper()
+	logger := logging.DefaultLogger()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+
+	tmpl := x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "test"},
+		NotBefore:    time.Now(),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	certDER, err := x509.CreateCertificate(rand.Reader, &tmpl, &tmpl, &key.PublicKey, key)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(certDER)
+	require.NoError(t, err)
+
+	caSigner := &mockCASigner{}
+
+	signer := &Signer{
+		logger: logger,
+		cert:   cert,
+		cn:     "test",
+	}
+
+	return signer, caSigner
+}
+
+func TestSigner_Sign_Success(t *testing.T) {
+	signer, caSigner := createTestSigner(t)
+
+	signer.ca = &mockCAForSigner{
+		signer: caSigner,
+	}
+
+	digest := []byte("test-digest-data")
+	signature, err := signer.Sign(rand.Reader, digest, crypto.SHA256)
+	require.NoError(t, err)
+	assert.Equal(t, []byte("signed-data"), signature)
+}
+
+func TestSigner_Sign_CASignerError(t *testing.T) {
+	signer, _ := createTestSigner(t)
+
+	signer.ca = &mockCAForSigner{
+		signerErr: errors.New("ca signer unavailable"),
+	}
+
+	digest := []byte("test-digest-data")
+	_, err := signer.Sign(rand.Reader, digest, crypto.SHA256)
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "ca signer unavailable")
 }

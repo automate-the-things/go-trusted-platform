@@ -14,9 +14,12 @@
 package mcp
 
 import (
+	"context"
+	"slices"
 	"testing"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/services/idevid"
 )
 
 // TestLDevIDMCPMapping verifies the LDevID create RPC maps to the
@@ -28,5 +31,54 @@ func TestLDevIDMCPMapping(t *testing.T) {
 	}
 	if tool != "idevid_create_ldevid" {
 		t.Fatalf("CreateLDevID tool = %q, want idevid_create_ldevid", tool)
+	}
+}
+
+// GetIDevIDChainDomain reads the certificates in the tool's order and the
+// verdict through the MCP connection.
+func TestGetIDevIDChainDomain_OverMCP(t *testing.T) {
+	var calls []toolCall
+	adapter := provisioningTestServer(t, map[string]interface{}{
+		"idevid_get_chain": &platformv1.GetIDevIDChainResponse{
+			Certificates: []*platformv1.DeviceIdentityCertificate{
+				{SubjectCn: "device", IssuerCn: "intermediate"},
+				{SubjectCn: "intermediate", IssuerCn: "root"},
+				{SubjectCn: "root", IssuerCn: "root"},
+			},
+			Verdict: &platformv1.IDevIDChainVerdict{
+				Status:      platformv1.IDevIDChainStatus_IDEVID_CHAIN_STATUS_INVALID,
+				Position:    3,
+				Certificate: "CN=root",
+				Reason:      "the root is not an anchor",
+			},
+		},
+	}, &calls)
+
+	client, err := idevid.NewClient(adapter)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	chain, err := client.GetIDevIDChainDomain(context.Background())
+	if err != nil {
+		t.Fatalf("GetIDevIDChainDomain: %v", err)
+	}
+	if len(calls) != 1 || calls[0].Name != "idevid_get_chain" || len(calls[0].Arguments) != 0 {
+		t.Fatalf("calls = %v, want one idevid_get_chain call without arguments", calls)
+	}
+	subjects := make([]string, 0, len(chain.Certificates))
+	for _, cert := range chain.Certificates {
+		subjects = append(subjects, cert.SubjectCN)
+	}
+	if want := []string{"device", "intermediate", "root"}; !slices.Equal(subjects, want) {
+		t.Errorf("subjects = %v, want %v", subjects, want)
+	}
+	want := idevid.IDevIDChainVerdict{
+		Status:      idevid.IDevIDChainStatusInvalid,
+		Position:    3,
+		Certificate: "CN=root",
+		Reason:      "the root is not an anchor",
+	}
+	if chain.Verdict != want {
+		t.Errorf("verdict = %+v, want %+v", chain.Verdict, want)
 	}
 }

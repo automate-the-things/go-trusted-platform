@@ -349,7 +349,10 @@ func TestQEMUOrchestratorSuspendResumeReboot(t *testing.T) {
 	setupTestBridge(t)
 	defer cleanupTestBridge(t)
 
-	workDir := t.TempDir()
+	// Below t.TempDir, this test's name makes the path of the VM's console
+	// socket 108 bytes long when TMPDIR is /var/tmp; the limit is 107.
+	workDir, err := os.MkdirTemp("/tmp", "s")
+	require.NoError(t, err)
 	defer cleanupTestDir(t, workDir)
 
 	orchestrator := createTestOrchestrator(t, workDir)

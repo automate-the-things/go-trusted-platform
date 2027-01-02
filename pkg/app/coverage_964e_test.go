@@ -472,7 +472,7 @@ func TestCoverage964e_BMCDNSNameLoader(t *testing.T) {
 	a := &App{Logger: logging.DefaultLogger()}
 
 	t.Run("empty host has no name", func(t *testing.T) {
-		if got := a.buildBMCDNSNameLoader("")(context.Background()); got != "" {
+		if got := a.buildBMCDNSNameLoader("", 443)(context.Background()); got != "" {
 			t.Fatalf("loader(\"\") = %q, want empty", got)
 		}
 	})

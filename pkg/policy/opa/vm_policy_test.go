@@ -42,9 +42,10 @@ func newVMPolicyEngine(t *testing.T) *OPAEngine {
 
 // vmPolicyViolations evaluates the embedded vm policy with
 // require_confidential_vm set and returns the violation messages. The input
-// always carries a VM identity; in and data add to it.
+// always carries a VM identity and a result of the Verifier that accepts the
+// evidence; in and data add to it.
 func vmPolicyViolations(engine *OPAEngine, in, data map[string]interface{}) ([]string, error) {
-	input := map[string]interface{}{"vm_id": "vm-1", "vm_name": "guest"}
+	input := map[string]interface{}{"vm_id": "vm-1", "vm_name": "guest", "verifier_result": verifierResult(true)}
 	for k, v := range in {
 		input[k] = v
 	}
@@ -177,4 +178,64 @@ func TestVMPolicy_ClassListBelongsToItsEvaluation(t *testing.T) {
 		}
 		wg.Wait()
 	})
+}
+
+// The Verifier's result decides. Measurements beside it, and values handed
+// over as data to compare them with, change nothing in either direction.
+func TestVMPolicy_TakesTheVerifiersResult(t *testing.T) {
+	measured := map[string]interface{}{"launch_measurement": "aa", "runtime_measurement": "bb"}
+	matching := map[string]interface{}{"expected_launch_measurement": "aa", "expected_runtime_measurement": "bb"}
+	other := map[string]interface{}{"expected_launch_measurement": "cc", "expected_runtime_measurement": "dd"}
+	refused := []string{notVerifiedViolation, "Verifier check pcrs: PCR 7 does not match"}
+	cases := map[string]struct {
+		verified   bool
+		measured   map[string]interface{}
+		data       map[string]interface{}
+		want       bool
+		violations []string
+	}{
+		"accepted": {true, nil, nil, true, []string{}},
+		"accepted, measurements differ from the data": {true, measured, other, true, []string{}},
+		"accepted, no measurements beside the data":   {true, nil, other, true, []string{}},
+		"not accepted":                                 {false, nil, nil, false, refused},
+		"not accepted, measurements only":              {false, measured, nil, false, refused},
+		"not accepted, measurements equal to the data": {false, measured, matching, false, refused},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			input := map[string]interface{}{"vm_id": "vm-1", "vm_name": "guest", "verifier_result": verifierResult(c.verified)}
+			for k, v := range c.measured {
+				input[k] = v
+			}
+			allowed, violations := evaluatePolicy(t, "vm", input, c.data)
+			assert.Equal(t, c.want, allowed)
+			assert.ElementsMatch(t, c.violations, violations)
+		})
+	}
+}
+
+func TestVMPolicy_NoResultIsRefused(t *testing.T) {
+	t.Run("absent", func(t *testing.T) {
+		allowed, violations := evaluatePolicy(t, "vm",
+			map[string]interface{}{"vm_id": "vm-1", "vm_name": "guest", "launch_measurement": "aa"}, nil)
+		assert.False(t, allowed)
+		assert.Equal(t, []string{noVerifierResultViolation}, violations)
+	})
+	// The appraised class is no result: it says what the platform is, not that
+	// its measurements were accepted.
+	t.Run("class only", func(t *testing.T) {
+		allowed, violations := evaluatePolicy(t, "vm",
+			map[string]interface{}{"vm_id": "vm-1", "vm_name": "guest", "appraised_platform_class": "tdx"},
+			map[string]interface{}{"confidential_platform_classes": []interface{}{"tdx"}})
+		assert.False(t, allowed)
+		assert.Equal(t, []string{noVerifierResultViolation}, violations)
+	})
+	for name, c := range unusableVerifierResults() {
+		t.Run(name, func(t *testing.T) {
+			allowed, violations := evaluatePolicy(t, "vm",
+				map[string]interface{}{"vm_id": "vm-1", "vm_name": "guest", "verifier_result": c.result}, nil)
+			assert.False(t, allowed)
+			assert.Equal(t, []string{c.want}, violations)
+		})
+	}
 }

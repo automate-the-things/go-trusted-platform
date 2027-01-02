@@ -284,6 +284,7 @@ func cov964Calls(s *cov964Set) []cov964Call {
 		{"IDevID.CreateIDevIDCSR", func() error { return cov964Err(s.idevid.CreateIDevIDCSR()) }},
 		{"IDevID.InstallIDevIDCertificate", func() error { return cov964Err(s.idevid.InstallIDevIDCertificate([]byte("pem"))) }},
 		{"IDevID.GetIDevIDCertificate", func() error { return cov964Err(s.idevid.GetIDevIDCertificate()) }},
+		{"IDevID.GetIDevIDChain", func() error { return cov964Err(s.idevid.GetIDevIDChain()) }},
 		{"IDevID.GetDeviceAttributes", func() error { return cov964Err(s.idevid.GetDeviceAttributes()) }},
 		{"IDevID.CreateIAKCSR", func() error { return cov964Err(s.idevid.CreateIAKCSR("cn")) }},
 		{"IDevID.InstallIAKCertificate", func() error { return cov964Err(s.idevid.InstallIAKCertificate([]byte("pem"))) }},
@@ -656,6 +657,9 @@ func TestCov964_BadInputIsRefusedBeforeTheCall(t *testing.T) {
 		{"DNS.AddRecord type", func() error { return cov964Err(s.dns.AddRecord("z.", "w", "ZZZ", "v", 1)) }, isRecord},
 		{"DNS.AddRecord unspecified", func() error {
 			return cov964Err(s.dns.AddRecord("z.", "w", "RECORD_TYPE_UNSPECIFIED", "v", 1))
+		}, isRecord},
+		{"DNS.AddRecord read-only type", func() error {
+			return cov964Err(s.dns.AddRecord("z.", "w", "SOA", "v", 1))
 		}, cov964Is[*UnsupportedRecordTypeError]},
 		{"DNS.DeleteRecord", func() error { return cov964Err(s.dns.DeleteRecord("z.", "ZZZ", "w")) }, isRecord},
 		{"DNS.ListRecords", func() error { return cov964Err(s.dns.ListRecords("z.", "ZZZ")) }, isRecord},

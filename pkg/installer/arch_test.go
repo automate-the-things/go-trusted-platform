@@ -103,7 +103,11 @@ func TestDracutDriversByBootModel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, target := range []bootTarget{{}, arm} {
+	x86, err := resolveBootTarget("x86_64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []bootTarget{{}, x86, arm} {
 		archDrivers := (&installer{boot: target}).bootTarget().dracutDrivers
 		tests := []struct {
 			model string

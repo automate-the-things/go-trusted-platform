@@ -55,6 +55,8 @@ func rawSession(t *testing.T, addr, path string) (sent, received uint64) {
 func settledCounters(t *testing.T, m *metering.Meter, tenant string) sdkmetering.TrafficCounters {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
 	for {
 		sets, err := m.Counters(tenant)
 		if err != nil {
@@ -66,7 +68,7 @@ func settledCounters(t *testing.T, m *metering.Meter, tenant string) sdkmetering
 		if sets[0].ConnectionsActive == 0 || time.Now().After(deadline) {
 			return sets[0]
 		}
-		time.Sleep(10 * time.Millisecond)
+		<-poll.C
 	}
 }
 

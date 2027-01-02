@@ -156,7 +156,7 @@ func (r *PXERouter) verifyWebhook(next http.HandlerFunc) http.HandlerFunc {
 // WebhookIdentity answers the IDevID fingerprint (lower-case hex SHA-256 of
 // the IDevID certificate's DER) stored at enrolment for the device with the
 // given MAC: the binding the install-completion webhook verifies its caller
-// against (ruling 673, SPEC installer row).
+// against, so a device can report only for itself (SPEC installer row).
 type WebhookIdentity interface {
 	RecordedIDevIDFingerprint(ctx context.Context, mac string) (string, error)
 }
@@ -198,7 +198,7 @@ func (r *PXERouter) recordedIDevIDFingerprint(ctx context.Context, mac string) (
 // certificate chain (401 otherwise), and the hex SHA-256 of the leaf must be
 // the IDevID fingerprint stored at enrolment for the reported MAC's device
 // (403 otherwise: an unknown MAC, a device with none recorded, or another
-// device's), per ruling 673.
+// device's).
 func (r *PXERouter) verifyWebhookIdentity(w http.ResponseWriter, req *http.Request, body []byte) bool {
 	if req.TLS == nil || len(req.TLS.VerifiedChains) == 0 || len(req.TLS.VerifiedChains[0]) == 0 {
 		r.respWriter.Error401(w, req, ErrWebhookIdentity{Unauthenticated: true})
@@ -240,7 +240,7 @@ func (r *PXERouter) verifyWebhookIdentity(w http.ResponseWriter, req *http.Reque
 	// The lookup above is an early refusal only: enrolment can record a
 	// new IDevID before the transition, so the handler hands the
 	// authenticated fingerprint to the backend, which compares it again
-	// under the device lock it transitions under (#1896 Codex r2).
+	// under the device lock it transitions under (#1896).
 	*req = *req.WithContext(context.WithValue(req.Context(), webhookFingerprintKey{}, fingerprint))
 	return true
 }

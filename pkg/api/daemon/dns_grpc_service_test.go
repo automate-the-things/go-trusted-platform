@@ -66,6 +66,17 @@ func (m *mockDNSService) SaveAndSign(ctx context.Context, zone *entities.Zone) e
 	return nil
 }
 
+func (m *mockDNSService) ChangeZone(ctx context.Context, zoneName string, change func(*entities.Zone) error) error {
+	zone, err := m.Zone(ctx, zoneName)
+	if err != nil {
+		return err
+	}
+	if err := change(zone); err != nil {
+		return err
+	}
+	return m.Save(ctx, zone)
+}
+
 func (m *mockDNSService) SignZone(zone *entities.Zone) error {
 	if m.signErr != nil {
 		return m.signErr
@@ -612,7 +623,7 @@ func TestDNSServiceServer_AddRecord_Success(t *testing.T) {
 			Record: &platformv1.Record_A{
 				A: &platformv1.ARecord{
 					Name:  "www",
-					Value: "192.168.1.1",
+					Value: "192.0.2.1",
 					Ttl:   3600,
 				},
 			},
@@ -641,7 +652,7 @@ func TestDNSServiceServer_AddRecord_AllTypes(t *testing.T) {
 			recordType: platformv1.RecordType_RECORD_TYPE_A,
 			record: &platformv1.Record{
 				Type:   platformv1.RecordType_RECORD_TYPE_A,
-				Record: &platformv1.Record_A{A: &platformv1.ARecord{Name: "www", Value: "192.168.1.1", Ttl: 3600}},
+				Record: &platformv1.Record_A{A: &platformv1.ARecord{Name: "www", Value: "192.0.2.1", Ttl: 3600}},
 			},
 		},
 		{
@@ -821,7 +832,7 @@ func TestDNSServiceServer_AddRecord_SaveError(t *testing.T) {
 		Record: &platformv1.Record{
 			Type: platformv1.RecordType_RECORD_TYPE_A,
 			Record: &platformv1.Record_A{
-				A: &platformv1.ARecord{Name: "www", Value: "192.168.1.1", Ttl: 3600},
+				A: &platformv1.ARecord{Name: "www", Value: "192.0.2.1", Ttl: 3600},
 			},
 		},
 	}
@@ -909,7 +920,7 @@ func TestDNSServiceServer_DeleteRecord_Success(t *testing.T) {
 		Name: "example.com.",
 		RecordSet: entities.RecordSet{
 			ARecords: []*entities.ARecord{
-				{Name: "www", Value: "192.168.1.1", TTL: 3600},
+				{Name: "www", Value: "192.0.2.1", TTL: 3600},
 			},
 		},
 	}
@@ -942,7 +953,7 @@ func TestDNSServiceServer_DeleteRecord_AllTypes(t *testing.T) {
 			name:       "A record",
 			recordType: platformv1.RecordType_RECORD_TYPE_A,
 			recordName: "www",
-			recordSet:  entities.RecordSet{ARecords: []*entities.ARecord{{Name: "www", Value: "192.168.1.1"}}},
+			recordSet:  entities.RecordSet{ARecords: []*entities.ARecord{{Name: "www", Value: "192.0.2.1"}}},
 		},
 		{
 			name:       "AAAA record",
@@ -1056,7 +1067,7 @@ func TestDNSServiceServer_DeleteRecord_SaveError(t *testing.T) {
 		Name: "example.com.",
 		RecordSet: entities.RecordSet{
 			ARecords: []*entities.ARecord{
-				{Name: "www", Value: "192.168.1.1", TTL: 3600},
+				{Name: "www", Value: "192.0.2.1", TTL: 3600},
 			},
 		},
 	}
@@ -1084,7 +1095,7 @@ func TestDNSServiceServer_UpdateRecord_Success(t *testing.T) {
 		Name: "example.com.",
 		RecordSet: entities.RecordSet{
 			ARecords: []*entities.ARecord{
-				{Name: "www", Value: "192.168.1.1", TTL: 3600},
+				{Name: "www", Value: "192.0.2.1", TTL: 3600},
 			},
 		},
 	}
@@ -1094,11 +1105,11 @@ func TestDNSServiceServer_UpdateRecord_Success(t *testing.T) {
 		ZoneName: "example.com.",
 		OldRecord: &platformv1.Record{
 			Type:   platformv1.RecordType_RECORD_TYPE_A,
-			Record: &platformv1.Record_A{A: &platformv1.ARecord{Name: "www", Value: "192.168.1.1", Ttl: 3600}},
+			Record: &platformv1.Record_A{A: &platformv1.ARecord{Name: "www", Value: "192.0.2.1", Ttl: 3600}},
 		},
 		NewRecord: &platformv1.Record{
 			Type:   platformv1.RecordType_RECORD_TYPE_A,
-			Record: &platformv1.Record_A{A: &platformv1.ARecord{Name: "www", Value: "192.168.1.2", Ttl: 7200}},
+			Record: &platformv1.Record_A{A: &platformv1.ARecord{Name: "www", Value: "192.0.2.2", Ttl: 7200}},
 		},
 	}
 
@@ -1149,8 +1160,8 @@ func TestDNSServiceServer_ListRecords_Success(t *testing.T) {
 		Name: "example.com.",
 		RecordSet: entities.RecordSet{
 			ARecords: []*entities.ARecord{
-				{Name: "www", Value: "192.168.1.1", TTL: 3600},
-				{Name: "mail", Value: "192.168.1.2", TTL: 3600},
+				{Name: "www", Value: "192.0.2.1", TTL: 3600},
+				{Name: "mail", Value: "192.0.2.2", TTL: 3600},
 			},
 		},
 	}
@@ -1173,7 +1184,7 @@ func TestDNSServiceServer_ListRecords_AllTypes(t *testing.T) {
 		ID:   1,
 		Name: "example.com.",
 		RecordSet: entities.RecordSet{
-			ARecords:     []*entities.ARecord{{Name: "www", Value: "192.168.1.1"}},
+			ARecords:     []*entities.ARecord{{Name: "www", Value: "192.0.2.1"}},
 			AAAARecords:  []*entities.AAAARecord{{Name: "www", Value: "::1"}},
 			CNAMERecords: []*entities.CNAMERecord{{Name: "alias", Value: "www.example.com."}},
 			MXRecords:    []*entities.MXRecord{{Name: "@", Value: "mail.example.com."}},
@@ -1359,7 +1370,7 @@ func TestDNSServiceServer_Register_Success(t *testing.T) {
 
 	req := &platformv1.RegisterRequest{
 		Fqdn: "host.example.com",
-		Ip:   "192.168.1.100",
+		Ip:   "192.0.2.100",
 	}
 
 	resp, err := server.Register(context.Background(), req)
@@ -1373,7 +1384,7 @@ func TestDNSServiceServer_Register_MissingFQDN(t *testing.T) {
 	server := NewDNSServiceServer(mock, testLogger())
 
 	req := &platformv1.RegisterRequest{
-		Ip: "192.168.1.100",
+		Ip: "192.0.2.100",
 	}
 
 	_, err := server.Register(context.Background(), req)
@@ -1407,7 +1418,7 @@ func TestDNSServiceServer_Register_Error(t *testing.T) {
 
 	req := &platformv1.RegisterRequest{
 		Fqdn: "host.example.com",
-		Ip:   "192.168.1.100",
+		Ip:   "192.0.2.100",
 	}
 
 	_, err := server.Register(context.Background(), req)
@@ -1444,7 +1455,7 @@ func TestDNSServiceServer_Register_RefusalCodes(t *testing.T) {
 
 			req := &platformv1.RegisterRequest{
 				Fqdn: "host.example.com",
-				Ip:   "192.168.1.100",
+				Ip:   "192.0.2.100",
 			}
 
 			_, err := server.Register(context.Background(), req)
@@ -1466,7 +1477,7 @@ func TestDNSServiceServer_Resolve_Success(t *testing.T) {
 		Name: "example.com.",
 		RecordSet: entities.RecordSet{
 			ARecords: []*entities.ARecord{
-				{Name: "@", Value: "192.168.1.1", TTL: 3600},
+				{Name: "@", Value: "192.0.2.1", TTL: 3600},
 			},
 		},
 	}
@@ -1521,17 +1532,17 @@ func resolveTestZones() map[string]*entities.Zone {
 			Name: "example.com.",
 			RecordSet: entities.RecordSet{
 				ARecords: []*entities.ARecord{
-					{Name: "@", Value: "10.0.0.1"},
-					{Name: "www", Value: "10.0.0.2"},
-					{Name: "host.sub", Value: "10.0.0.99"},
+					{Name: "@", Value: "192.0.2.1"},
+					{Name: "www", Value: "192.0.2.2"},
+					{Name: "host.sub", Value: "192.0.2.99"},
 				},
-				AAAARecords: []*entities.AAAARecord{{Name: "www.example.com.", Value: "fd00::2"}},
+				AAAARecords: []*entities.AAAARecord{{Name: "www.example.com.", Value: "2001:db8::2"}},
 				MXRecords:   []*entities.MXRecord{{Name: "", Value: "mail.example.com."}},
 			},
 		},
 		"sub.example.com.": {
 			Name:      "sub.example.com.",
-			RecordSet: entities.RecordSet{ARecords: []*entities.ARecord{{Name: "host", Value: "10.0.1.2"}}},
+			RecordSet: entities.RecordSet{ARecords: []*entities.ARecord{{Name: "host", Value: "198.51.100.2"}}},
 		},
 	}
 }
@@ -1549,15 +1560,15 @@ func TestDNSServiceServer_Resolve_AnswersOnlyTheQueriedOwner(t *testing.T) {
 		want          []string
 	}{
 		{"OwnerInsideZone", "www.example.com.", platformv1.RecordType_RECORD_TYPE_UNSPECIFIED, true,
-			[]string{"A 10.0.0.2", "AAAA fd00::2"}},
+			[]string{"A 192.0.2.2", "AAAA 2001:db8::2"}},
 		{"ApexOnlyApexRecords", "example.com.", platformv1.RecordType_RECORD_TYPE_UNSPECIFIED, true,
-			[]string{"A 10.0.0.1", "MX mail.example.com."}},
-		{"TypeFilter", "www.example.com.", platformv1.RecordType_RECORD_TYPE_AAAA, true, []string{"AAAA fd00::2"}},
+			[]string{"A 192.0.2.1", "MX mail.example.com."}},
+		{"TypeFilter", "www.example.com.", platformv1.RecordType_RECORD_TYPE_AAAA, true, []string{"AAAA 2001:db8::2"}},
 		{"UnknownOwnerInsideZone", "nope.example.com.", platformv1.RecordType_RECORD_TYPE_A, true, []string{}},
 		{"OutsideEveryZone", "www.example.org.", platformv1.RecordType_RECORD_TYPE_A, false, []string{}},
-		{"CaseAndNoTrailingDot", "WWW.Example.COM", platformv1.RecordType_RECORD_TYPE_A, true, []string{"A 10.0.0.2"}},
+		{"CaseAndNoTrailingDot", "WWW.Example.COM", platformv1.RecordType_RECORD_TYPE_A, true, []string{"A 192.0.2.2"}},
 		{"NestedZoneLongestMatch", "host.sub.example.com.", platformv1.RecordType_RECORD_TYPE_A, true,
-			[]string{"A 10.0.1.2"}},
+			[]string{"A 198.51.100.2"}},
 	}
 
 	for _, tc := range cases {
@@ -1643,7 +1654,7 @@ func TestDNSServiceServer_RecordSetToProto_WithAllRecordTypes(t *testing.T) {
 			MinimumTTL: 3600,
 			TTL:        3600,
 		},
-		ARecords:      []*entities.ARecord{{Name: "www", Value: "192.168.1.1", TTL: 3600}},
+		ARecords:      []*entities.ARecord{{Name: "www", Value: "192.0.2.1", TTL: 3600}},
 		AAAARecords:   []*entities.AAAARecord{{Name: "www", Value: "::1", TTL: 3600}},
 		CNAMERecords:  []*entities.CNAMERecord{{Name: "alias", Value: "www.example.com.", TTL: 3600}},
 		MXRecords:     []*entities.MXRecord{{Name: "@", Value: "mail.example.com.", Priority: 10, TTL: 3600}},
@@ -1683,7 +1694,7 @@ func TestDNSServiceServer_ExtractRecords_ByType(t *testing.T) {
 	zone := &entities.Zone{
 		Name: "example.com.",
 		RecordSet: entities.RecordSet{
-			ARecords:     []*entities.ARecord{{Name: "www", Value: "192.168.1.1"}},
+			ARecords:     []*entities.ARecord{{Name: "www", Value: "192.0.2.1"}},
 			AAAARecords:  []*entities.AAAARecord{{Name: "www", Value: "::1"}},
 			CNAMERecords: []*entities.CNAMERecord{{Name: "alias", Value: "www.example.com."}},
 			MXRecords:    []*entities.MXRecord{{Name: "@", Value: "mail.example.com.", Priority: 10}},

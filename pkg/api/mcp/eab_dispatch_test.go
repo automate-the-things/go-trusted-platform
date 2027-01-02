@@ -16,6 +16,7 @@ package mcp
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -49,6 +50,15 @@ type eabStubProvider struct {
 	lastRevokerID    uint64
 	lastSize         int
 	lastPath         string
+	// onCall, when set, runs at the end of each call that takes a number.
+	onCall func(*eabStubProvider)
+}
+
+// called reports a call to onCall.
+func (s *eabStubProvider) called() {
+	if s.onCall != nil {
+		s.onCall(s)
+	}
 }
 
 func (s *eabStubProvider) EABCreateCredential(ctx context.Context, profileID uint64, tenantID string, expiresInSeconds int64, hmacKeyLength int) (interface{}, error) {
@@ -58,12 +68,14 @@ func (s *eabStubProvider) EABCreateCredential(ctx context.Context, profileID uin
 	s.lastTenantID = tenantID
 	s.lastExpiresIn = expiresInSeconds
 	s.lastHMACKeyLen = hmacKeyLength
+	s.called()
 	return map[string]interface{}{"id": uint64(42), "key_id": "abc"}, nil
 }
 
 func (s *eabStubProvider) EABGetCredential(_ context.Context, credentialID uint64) (interface{}, error) {
 	s.lastCall = "get"
 	s.lastCredentialID = credentialID
+	s.called()
 	return map[string]interface{}{"id": credentialID}, nil
 }
 
@@ -82,6 +94,7 @@ func (s *eabStubProvider) EABListCredentials(ctx context.Context, params EABList
 	s.lastStatus = params.Status
 	s.lastPage = params.Page
 	s.lastPageSize = params.PageSize
+	s.called()
 	return map[string]interface{}{"tenant_id": params.TenantID, "credentials": []map[string]interface{}{}}, nil
 }
 
@@ -89,6 +102,7 @@ func (s *eabStubProvider) EABRevokeCredential(_ context.Context, credentialID ui
 	s.lastCall = "revoke"
 	s.lastCredentialID = credentialID
 	s.lastRevokerID = revokerID
+	s.called()
 	return map[string]interface{}{"credential_id": credentialID, "status": "revoked"}, nil
 }
 
@@ -102,12 +116,14 @@ func (s *eabStubProvider) EABValidateCredential(_ context.Context, keyID string,
 func (s *eabStubProvider) EABDeleteCredential(_ context.Context, credentialID uint64) (interface{}, error) {
 	s.lastCall = "delete"
 	s.lastCredentialID = credentialID
+	s.called()
 	return map[string]interface{}{"credential_id": credentialID, "status": "deleted"}, nil
 }
 
 func (s *eabStubProvider) EABMarkCredentialUsed(_ context.Context, credentialID uint64) (interface{}, error) {
 	s.lastCall = "mark_used"
 	s.lastCredentialID = credentialID
+	s.called()
 	return map[string]interface{}{"credential_id": credentialID, "status": "used"}, nil
 }
 
@@ -122,6 +138,7 @@ func (s *eabStubProvider) EABGetCredentialQRCode(_ context.Context, credentialID
 	s.lastCall = "qr"
 	s.lastCredentialID = credentialID
 	s.lastSize = size
+	s.called()
 	return map[string]interface{}{"credential_id": credentialID, "qr_code": "<base64>"}, nil
 }
 
@@ -129,6 +146,7 @@ func (s *eabStubProvider) EABGetEnrollmentURL(_ context.Context, credentialID ui
 	s.lastCall = "url"
 	s.lastCredentialID = credentialID
 	s.lastPath = path
+	s.called()
 	return map[string]interface{}{"credential_id": credentialID, "url": "https://x"}, nil
 }
 
@@ -311,6 +329,55 @@ func TestToolRegistry_ExecuteTool_EAB_NoProvider(t *testing.T) {
 
 // TestToolRegistry_ExecuteTool_EAB_ArgValidation verifies that EAB tools
 // reject missing required arguments with typed errors.
+// TestEABToolNumberArguments checks that the platform_eab_* tools refuse a
+// number their field does not hold before the provider is called.
+func TestEABToolNumberArguments(t *testing.T) {
+	provider := func(field func(*eabStubProvider) uint64) func(func(uint64)) *ToolRegistry {
+		return func(got func(uint64)) *ToolRegistry {
+			return NewToolRegistry(&eabCombinedProvider{
+				mockServiceProvider: newMockServiceProvider(),
+				eabStubProvider:     &eabStubProvider{onCall: func(s *eabStubProvider) { got(field(s)) }},
+			}, logging.DefaultLogger())
+		}
+	}
+	credentialID := provider(func(s *eabStubProvider) uint64 { return s.lastCredentialID })
+	profileID := provider(func(s *eabStubProvider) uint64 { return s.lastProfileID })
+	profile := map[string]interface{}{"profile_id": 7, "tenant_id": "tenant-1"}
+	credential := map[string]interface{}{"credential_id": 42}
+
+	args := []numberArgument{
+		{tool: "platform_eab_create_credential", name: "profile_id", others: map[string]interface{}{"tenant_id": "tenant-1"},
+			top: math.MaxUint64, missingErr: ErrEABProfileIDRequired, registry: profileID},
+		{tool: "platform_eab_create_credential", name: "expires_in_seconds", others: profile, top: maxDurationSeconds,
+			registry: provider(func(s *eabStubProvider) uint64 { return uint64(s.lastExpiresIn) })},
+		{tool: "platform_eab_create_credential", name: "hmac_key_length", others: profile, top: math.MaxInt32,
+			registry: provider(func(s *eabStubProvider) uint64 { return uint64(s.lastHMACKeyLen) })},
+		{tool: "platform_eab_list_credentials", name: "profile_id", top: math.MaxUint64, registry: profileID},
+		{tool: "platform_eab_list_credentials", name: "page", top: math.MaxUint32,
+			registry: provider(func(s *eabStubProvider) uint64 { return uint64(s.lastPage) })},
+		{tool: "platform_eab_list_credentials", name: "page_size", top: math.MaxUint32,
+			registry: provider(func(s *eabStubProvider) uint64 { return uint64(s.lastPageSize) })},
+		{tool: "platform_eab_revoke_credential", name: "revoker_id", others: credential, top: math.MaxUint64,
+			registry: provider(func(s *eabStubProvider) uint64 { return s.lastRevokerID })},
+		{tool: "platform_eab_get_credential_qr_code", name: "size", others: credential, top: math.MaxInt32,
+			registry: provider(func(s *eabStubProvider) uint64 { return uint64(s.lastSize) })},
+	}
+	for _, tool := range []string{
+		"platform_eab_get_credential",
+		"platform_eab_revoke_credential",
+		"platform_eab_delete_credential",
+		"platform_eab_mark_credential_used",
+		"platform_eab_get_credential_qr_code",
+		"platform_eab_get_enrollment_url",
+	} {
+		args = append(args, numberArgument{tool: tool, name: "credential_id",
+			top: math.MaxUint64, missingErr: ErrEABCredentialIDRequired, registry: credentialID})
+	}
+	for _, arg := range args {
+		t.Run(arg.tool+" "+arg.name, func(t *testing.T) { checkNumberArgument(t, arg) })
+	}
+}
+
 func TestToolRegistry_ExecuteTool_EAB_ArgValidation(t *testing.T) {
 	stub := &eabStubProvider{}
 	svc := &eabCombinedProvider{
@@ -374,7 +441,7 @@ func TestToolRegistry_ExecuteTool_EAB_ArgValidation(t *testing.T) {
 
 	t.Run("uint64 arguments accepted as decimal strings", func(t *testing.T) {
 		// The repo-wide uint64-on-the-wire convention sends large IDs as
-		// decimal strings; getInt64 must parse them.
+		// decimal strings; the tools must parse them.
 		if _, err := registry.ExecuteTool(ctx, "platform_eab_get_credential",
 			map[string]interface{}{"credential_id": "18446744073709551615"}); err != nil {
 			t.Fatalf("string credential_id rejected: %v", err)

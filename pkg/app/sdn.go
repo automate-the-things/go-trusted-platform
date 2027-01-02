@@ -98,7 +98,7 @@ func (c *sdkIPAMClient) List(ctx context.Context, entityType string, pageSize ui
 	if err != nil {
 		return nil, "", err
 	}
-	return resp.Entities, resp.NextPageToken, nil
+	return resp.Entities, quicbaas.NextPageToken(pageSize, len(resp.Entities), resp.NextPageToken), nil
 }
 
 // Query searches for entities using secondary indexes.
@@ -118,6 +118,12 @@ func (app *App) OVSClient() ovs.ClientInterface {
 // IPAMAllocator returns the IPAM allocator, or nil if IPAM is not configured.
 func (app *App) IPAMAllocator() ipam.Allocator {
 	return app.ipamAllocator
+}
+
+// SetIPAMAllocator sets the allocator IPAMAllocator returns, which the daemon
+// serves on every transport. The SDN start calls it once the pools are seeded.
+func (app *App) SetIPAMAllocator(allocator ipam.Allocator) {
+	app.ipamAllocator = allocator
 }
 
 // startSDN runs initSDN for App.Init. SDN may not be available during
@@ -799,7 +805,7 @@ func (app *App) initIPAMPools(ctx context.Context) error {
 		return err
 	}
 
-	app.ipamAllocator = allocator
+	app.SetIPAMAllocator(allocator)
 	return nil
 }
 

@@ -368,3 +368,61 @@ func TestGroup_Accessors(t *testing.T) {
 	assert.Equal(t, &ErrInvalidPacket{Reason: "nil advertisement"}, g.HandleAdvertisement(nil, g.Source(), t0))
 	require.NoError(t, g.HandleAdvertisement(&Advertisement{}, g.Source(), t0), "ignored in Initialize")
 }
+
+func TestGroup_ShutdownReportsTheAdvertFailureFirst(t *testing.T) {
+	cfg := backupConfig()
+	cfg.Priority = PriorityOwner
+	g, act := newGroupT(t, cfg)
+	require.NoError(t, g.Startup(t0))
+	require.Equal(t, StateMaster, g.State())
+
+	act.failAdv = errInjected{op: "advertise"}
+	act.failRel = errInjected{op: "release"}
+	err := g.Shutdown(t0)
+	assert.Equal(t, errInjected{op: "advertise"}, err)
+	assert.Equal(t, err, g.LastError())
+	assert.Equal(t, 1, act.releases, "the addresses are released even when the advert fails")
+	assert.Equal(t, StateInitialize, g.State())
+}
+
+func TestGroup_TickIsANoOpWhenNothingIsDue(t *testing.T) {
+	cases := []struct {
+		name  string
+		owner bool
+	}{
+		{name: "initialize", owner: false},
+		{name: "master before the advert timer", owner: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := backupConfig()
+			if tc.owner {
+				cfg.Priority = PriorityOwner
+			}
+			g, act := newGroupT(t, cfg)
+			if tc.owner {
+				require.NoError(t, g.Startup(t0))
+			}
+			sent := len(act.adverts)
+			state := g.State()
+			require.NoError(t, g.Tick(t0.Add(time.Millisecond)))
+			assert.Len(t, act.adverts, sent)
+			assert.Equal(t, state, g.State())
+		})
+	}
+}
+
+func TestGroup_BecomeMasterClaimsDespiteAnAdvertFailure(t *testing.T) {
+	cfg := backupConfig()
+	cfg.Priority = PriorityOwner
+	g, act := newGroupT(t, cfg)
+	act.failAdv = errInjected{op: "advertise"}
+	act.failClm = errInjected{op: "claim"}
+
+	err := g.Startup(t0)
+	var tf *ErrTransportFailed
+	require.ErrorAs(t, err, &tf)
+	assert.Equal(t, "advertise", tf.Operation)
+	assert.Equal(t, 1, act.claims, "the addresses are claimed even when the advert fails")
+	assert.Equal(t, StateMaster, g.State())
+}
