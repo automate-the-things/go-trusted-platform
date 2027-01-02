@@ -528,6 +528,48 @@ func (l *icmpLab) requireICMPFlowUse(ctx context.Context, t *testing.T, lookupsB
 	require.Equal(t, drops, gotDrops-dropsBefore, "dropped errors")
 }
 
+// requireHairpinErrors connects from a namespace of the hairpin segment to
+// the hairpin VIP and requires that each end receives the other's errors with
+// its own connection quoted, and nothing else.
+func (l *icmpLab) requireHairpinErrors(t *testing.T, clientNS, clientIP string) {
+	t.Helper()
+	hairpinVIP := addrPort(icmpFamily.hairpinVIP, lbVIPPort)
+	backendAddr := addrPort(icmpFamily.hairpinBackend, lbBackPort)
+	hairpin := l.dial(t, clientNS, 0, hairpinVIP)
+	l.ask(t, hairpin, "backend-hairpin")
+	clientAddr := localPort(hairpin)
+	require.Equal(t, netip.MustParseAddr(clientIP), clientAddr.Addr(), "the client's address")
+	asSeen := l.hairpinBackend.lastRemote()
+	require.Equal(t, hairpinVIP.Addr(), asSeen.Addr().Unmap(), "the backend sees the VIP as the client")
+	asSeen = netip.AddrPortFrom(asSeen.Addr().Unmap(), asSeen.Port())
+
+	// A socket gets every error of its namespace, so the two ends share one
+	// when they share the namespace.
+	backendICMP := openICMP(t, lbHairpinBNS)
+	clientICMP := backendICMP
+	if clientNS != lbHairpinBNS {
+		clientICMP = openICMP(t, clientNS)
+	}
+	for _, tc := range icmpTestTypes {
+		id := l.id()
+		clientICMP.sendError(t, hairpinVIP.Addr(), tc.icmpType, tc.code,
+			quotedPacket{ID: id, Proto: syscall.IPPROTO_TCP, Src: hairpinVIP, Dst: clientAddr})
+		require.Equal(t, []icmpError{{
+			From: hairpinVIP.Addr(), Type: tc.icmpType, Code: tc.code,
+			Quoted: quotedPacket{ID: id, Proto: syscall.IPPROTO_TCP, Src: backendAddr, Dst: asSeen},
+		}}, backendICMP.errorsUntil(t, id, icmpWait), "%s from the client", tc.name)
+
+		id = l.id()
+		backendICMP.sendError(t, hairpinVIP.Addr(), tc.icmpType, tc.code,
+			quotedPacket{ID: id, Proto: syscall.IPPROTO_TCP, Src: asSeen, Dst: backendAddr})
+		require.Equal(t, []icmpError{{
+			From: hairpinVIP.Addr(), Type: tc.icmpType, Code: tc.code,
+			Quoted: quotedPacket{ID: id, Proto: syscall.IPPROTO_TCP, Src: clientAddr, Dst: hairpinVIP},
+		}}, clientICMP.errorsUntil(t, id, icmpWait), "%s from the backend", tc.name)
+	}
+	l.ask(t, hairpin, "backend-hairpin")
+}
+
 // TestLoadBalancerICMP drives ICMP errors about load-balanced connections
 // through the datapath: the ones routers with a small link send, and ones the
 // test makes itself to see exactly what each end receives.
@@ -630,35 +672,15 @@ func testLoadBalancerICMPv4(t *testing.T) {
 		require.ErrorIs(t, err, syscall.ECONNREFUSED)
 	})
 
+	// The client and the backend are on one segment behind one gateway port.
 	t.Run("HairpinConnection", func(t *testing.T) {
-		hairpinVIP := addrPort(icmpFamily.hairpinVIP, lbVIPPort)
-		backendAddr := addrPort(icmpFamily.hairpinBackend, lbBackPort)
-		hairpin := lab.dial(t, lbHairpinCNS, 0, hairpinVIP)
-		lab.ask(t, hairpin, "backend-hairpin")
-		clientAddr := localPort(hairpin)
-		asSeen := lab.hairpinBackend.lastRemote()
-		require.Equal(t, hairpinVIP.Addr(), asSeen.Addr().Unmap(), "the backend sees the VIP as the client")
-		asSeen = netip.AddrPortFrom(asSeen.Addr().Unmap(), asSeen.Port())
+		lab.requireHairpinErrors(t, lbHairpinCNS, icmpFamily.hairpinClient)
+	})
 
-		clientICMP, backendICMP := openICMP(t, lbHairpinCNS), openICMP(t, lbHairpinBNS)
-		for _, tc := range icmpTestTypes {
-			id := lab.id()
-			clientICMP.sendError(t, hairpinVIP.Addr(), tc.icmpType, tc.code,
-				quotedPacket{ID: id, Proto: syscall.IPPROTO_TCP, Src: hairpinVIP, Dst: clientAddr})
-			require.Equal(t, []icmpError{{
-				From: hairpinVIP.Addr(), Type: tc.icmpType, Code: tc.code,
-				Quoted: quotedPacket{ID: id, Proto: syscall.IPPROTO_TCP, Src: backendAddr, Dst: asSeen},
-			}}, backendICMP.errorsUntil(t, id, icmpWait), "%s from the client", tc.name)
-
-			id = lab.id()
-			backendICMP.sendError(t, hairpinVIP.Addr(), tc.icmpType, tc.code,
-				quotedPacket{ID: id, Proto: syscall.IPPROTO_TCP, Src: asSeen, Dst: backendAddr})
-			require.Equal(t, []icmpError{{
-				From: hairpinVIP.Addr(), Type: tc.icmpType, Code: tc.code,
-				Quoted: quotedPacket{ID: id, Proto: syscall.IPPROTO_TCP, Src: clientAddr, Dst: hairpinVIP},
-			}}, clientICMP.errorsUntil(t, id, icmpWait), "%s from the backend", tc.name)
-		}
-		lab.ask(t, hairpin, "backend-hairpin")
+	// The backend dials the VIP that is balanced to itself: the client and
+	// the backend have one address, and only the ports tell them apart.
+	t.Run("BackendReachesItselfThroughTheVIP", func(t *testing.T) {
+		lab.requireHairpinErrors(t, lbHairpinBNS, icmpFamily.hairpinBackend)
 	})
 
 	// Two services on one address: the client uses one source port for both,
