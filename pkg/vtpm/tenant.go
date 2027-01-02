@@ -73,7 +73,9 @@ func ownedByCaller(ctx context.Context, owner string) bool {
 // tenant is refused with the error of the read, so that it is not taken for an
 // absent one.
 func (s *Service) requireOwnBundle(ctx context.Context, id string) error {
-	s.mu.RLock()
+	if err := s.mu.RLockContext(ctx); err != nil {
+		return err
+	}
 	defer s.mu.RUnlock()
 	return s.requireOwnBundleLocked(ctx, id)
 }

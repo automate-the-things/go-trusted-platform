@@ -28,7 +28,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -60,7 +59,7 @@ type Service struct {
 	config    *Config
 	logger    *logging.Logger
 	ca        CertificateAuthority
-	mu        sync.RWMutex
+	mu        serviceLock
 	instances map[string]*runningInstance // bundleID -> running instance
 
 	// holds keeps a bundle in place while a call uses it.
@@ -687,7 +686,9 @@ func writeManifest(dir string, manifest *Manifest) error {
 
 // GetBundle retrieves a bundle by ID.
 func (s *Service) GetBundle(ctx context.Context, id string) (*Bundle, error) {
-	s.mu.RLock()
+	if err := s.mu.RLockContext(ctx); err != nil {
+		return nil, err
+	}
 	defer s.mu.RUnlock()
 
 	if err := s.requireOwnBundleLocked(ctx, id); err != nil {
@@ -761,7 +762,9 @@ func (s *Service) DeleteBundle(ctx context.Context, id string) error {
 	}
 	defer release()
 
-	s.mu.Lock()
+	if err := s.mu.LockContext(ctx); err != nil {
+		return err
+	}
 	defer s.mu.Unlock()
 
 	if err := s.requireOwnBundleLocked(ctx, id); err != nil {
@@ -1214,7 +1217,9 @@ func (s *Service) getTemplateLocked(ctx context.Context, id string) (*Template, 
 // whose manifest does not name its tenant stays. A call whose ctx ended while it
 // waited for the lock returns the error of ctx and removes nothing.
 func (s *Service) DeleteTemplate(ctx context.Context, id string) error {
-	s.mu.Lock()
+	if err := s.mu.LockContext(ctx); err != nil {
+		return err
+	}
 	defer s.mu.Unlock()
 
 	_, readErr := s.getTemplateLocked(ctx, id)

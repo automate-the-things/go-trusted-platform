@@ -59,6 +59,47 @@ func TestService_DeleteAfterItsCallerGaveUpRemovesNothing(t *testing.T) {
 	assert.FileExists(t, filepath.Join(bundle, "manifest.json"))
 }
 
+// A delete returns as soon as its caller gives up, at each lock it waits for:
+// the other call keeps the lock until the delete is back. A delete that waits
+// for the lock instead never comes back.
+func TestService_DeleteEndsWithItsCallerWhileTheLockIsHeld(t *testing.T) {
+	svc := newTenantTestService(t)
+	bundle := svc.config.BundlePath("vm-1")
+	template := svc.config.TemplatePath(testTenant, "base")
+	writeTenantManifest(t, bundle, "vm-1", testTenant, BundleModePreAssigned)
+	writeTenantManifest(t, template, "base", testTenant, BundleModeTemplate)
+	generator := &GeneratorService{vtpmService: svc, logger: svc.logger}
+
+	deleteBundle := func(ctx context.Context) error { return svc.DeleteBundle(ctx, "vm-1") }
+	deleteTemplate := func(ctx context.Context) error { return svc.DeleteTemplate(ctx, "base") }
+	deleteInstance := func(ctx context.Context) error { return generator.Delete(ctx, "vm-1") }
+
+	svc.mu.Lock()
+	assert.ErrorIs(t, deleteBundle(waitingEnds(tenantCtx())), context.Canceled)
+	assert.ErrorIs(t, deleteTemplate(waitingEnds(tenantCtx())), context.Canceled)
+	assert.ErrorIs(t, deleteInstance(waitingEnds(tenantCtx())), context.Canceled)
+	svc.mu.Unlock()
+
+	// A reader keeps the delete waiting as a writer does.
+	svc.mu.RLock()
+	assert.ErrorIs(t, deleteBundle(waitingEnds(tenantCtx())), context.Canceled)
+	assert.ErrorIs(t, deleteTemplate(waitingEnds(tenantCtx())), context.Canceled)
+	svc.mu.RUnlock()
+
+	// The lock is taken after the delete has the bundle to itself.
+	svc.onHold = func(string) { svc.mu.Lock() }
+	assert.ErrorIs(t, deleteBundle(waitingEnds(tenantCtx())), context.Canceled)
+	svc.mu.Unlock()
+	svc.onHold = nil
+
+	assert.FileExists(t, filepath.Join(bundle, "manifest.json"))
+	assert.FileExists(t, filepath.Join(template, "manifest.json"))
+	require.NoError(t, deleteBundle(tenantCtx()))
+	require.NoError(t, deleteTemplate(tenantCtx()))
+	assert.NoDirExists(t, bundle)
+	assert.NoDirExists(t, template)
+}
+
 // A delete that removed no bundle leaves the device profile with its bundle.
 func TestGeneratorService_RefusedDeleteKeepsTheProfile(t *testing.T) {
 	svc := newTenantTestService(t)
