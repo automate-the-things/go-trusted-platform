@@ -17,14 +17,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	sdksdn "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/sdn"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/embedded"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/grpc/test/bufconn"
 )
 
 // flowTableNumbers states the OpenFlow table of every enum value that names
@@ -206,4 +211,74 @@ func TestSDNService_FlushFlows_ReportsAFailedTableDelete(t *testing.T) {
 	assert.Nil(t, resp)
 	assert.Equal(t, codes.Internal, status.Code(err))
 	assert.ErrorContains(t, err, "failed to flush flows")
+}
+
+// flowTransports connect the SDK to a service over each transport that
+// carries a table to the daemon's AddFlow and FlushFlows. A unix socket
+// carries the same gRPC server as TCP.
+var flowTransports = map[string]func(*testing.T, *SDNService) grpc.ClientConnInterface{
+	"gRPC": func(t *testing.T, svc *SDNService) grpc.ClientConnInterface {
+		serverTLS, clientTLS := testGRPCTLSCredentials(t)
+		listener := bufconn.Listen(1 << 20)
+		server := grpc.NewServer(grpc.Creds(serverTLS))
+		platformv1.RegisterSDNServiceServer(server, svc)
+		go func() { _ = server.Serve(listener) }()
+		t.Cleanup(server.Stop)
+		conn, err := grpc.NewClient("passthrough:///flow-tables",
+			grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }),
+			grpc.WithTransportCredentials(clientTLS))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = conn.Close() })
+		return conn
+	},
+	"Embedded": func(t *testing.T, svc *SDNService) grpc.ClientConnInterface {
+		adapter, err := embedded.New(&embedded.ServiceRegistry{SDN: svc})
+		require.NoError(t, err)
+		return adapter.Connection()
+	},
+}
+
+// TestSDNFlowTable_AnUnknownTableReachesNoSwitch: an unknown table is refused
+// from the SDK's entry point, and by the daemon for a caller that converts the
+// table itself. The switch is asked nothing and keeps its flows.
+func TestSDNFlowTable_AnUnknownTableReachesNoSwitch(t *testing.T) {
+	ctx := context.Background()
+	calls := map[string]func(*sdksdn.Client, sdksdn.FlowTable) error{
+		"FlushFlowsDomain": func(c *sdksdn.Client, table sdksdn.FlowTable) error {
+			_, err := c.FlushFlowsDomain(ctx, "br0", table)
+			return err
+		},
+		"AddFlowDomain": func(c *sdksdn.Client, table sdksdn.FlowTable) error {
+			_, err := c.AddFlowDomain(ctx, &sdksdn.FlowConfig{BridgeID: "br0", Table: table})
+			return err
+		},
+		"FlushFlows": func(c *sdksdn.Client, table sdksdn.FlowTable) error {
+			_, err := c.FlushFlows(ctx, "br0", sdksdn.FlowTableToProto(table))
+			return err
+		},
+		"AddFlow": func(c *sdksdn.Client, table sdksdn.FlowTable) error {
+			_, err := c.AddFlow(ctx, sdksdn.FlowConfigToProto(&sdksdn.FlowConfig{BridgeID: "br0", Table: table}))
+			return err
+		},
+	}
+	for transport, connect := range flowTransports {
+		t.Run(transport, func(t *testing.T) {
+			svc, m, installed := newFlowTableBridge(t, 0, 1, 7)
+			client := sdksdn.NewClientFromGRPC(platformv1.NewSDNServiceClient(connect(t, svc)))
+			for name, call := range calls {
+				for _, table := range []sdksdn.FlowTable{-2, 4, 7, 254, 256} {
+					assert.Error(t, call(client, table), "%s table %d", name, table)
+				}
+			}
+			assert.Equal(t, []int{0, 1, 7}, installed())
+			for _, method := range []string{"AddFlow", "ListFlows", "DeleteFlow", "DeleteAllFlows"} {
+				assert.Zero(t, m.GetCallCount(method), method)
+			}
+
+			deleted, err := client.FlushFlowsDomain(ctx, "br0", sdksdn.FlowTableUnspecified)
+			require.NoError(t, err)
+			assert.Equal(t, uint32(3), deleted)
+			assert.Empty(t, installed())
+		})
+	}
 }

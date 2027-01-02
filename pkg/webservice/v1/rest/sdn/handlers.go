@@ -14,6 +14,9 @@
 package sdn
 
 import (
+	"bytes"
+	"encoding/json"
+	"io"
 	"net/http"
 
 	"google.golang.org/protobuf/proto"
@@ -23,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/internal/protorest"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	sdksdn "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/sdn"
 )
 
 // SDNHandlers serves the SDN REST routes on the SDN gRPC service. Bridge,
@@ -263,6 +267,13 @@ func (h *SDNHandlers) RevokePortAuth(w http.ResponseWriter, r *http.Request) {
 // AddFlow handles POST /api/v1/sdn/flows and /api/v1/sdn/bridges/{name}/flows
 // with an AddFlowRequest; a bridge in the path is the flow's bridge.
 func (h *SDNHandlers) AddFlow(w http.ResponseWriter, r *http.Request) {
+	if !h.ensureAvailable(w, r) {
+		return
+	}
+	if err := checkFlowTableName(r); err != nil {
+		h.respWriter.Error400(w, r, err)
+		return
+	}
 	req := &platformv1.AddFlowRequest{}
 	if !h.decode(w, r, req) {
 		return
@@ -272,6 +283,32 @@ func (h *SDNHandlers) AddFlow(w http.ResponseWriter, r *http.Request) {
 	}
 	resp, err := h.sdnService.AddFlow(r.Context(), req)
 	h.reply(w, r, resp, err)
+}
+
+// checkFlowTableName refuses an AddFlowRequest body whose config names a
+// table that is not a FlowTable. The decoder drops an enum name it does not
+// know, which would leave the table unset and put the flow in table 0. The
+// body stays readable; one the decoder refuses is left to it.
+func checkFlowTableName(r *http.Request) error {
+	if r.Body == nil {
+		return nil
+	}
+	data, err := io.ReadAll(r.Body)
+	if err != nil {
+		return &protorest.ErrReadBodyFailed{Cause: err}
+	}
+	r.Body = io.NopCloser(bytes.NewReader(data))
+
+	var body, config map[string]json.RawMessage
+	var name *string
+	if json.Unmarshal(data, &body) != nil || json.Unmarshal(body["config"], &config) != nil ||
+		json.Unmarshal(config["table"], &name) != nil || name == nil {
+		return nil
+	}
+	if _, ok := platformv1.FlowTable_value[*name]; !ok {
+		return &protorest.ErrInvalidJSON{Cause: &sdksdn.ErrUnknownWireValue{Kind: "flow table", Value: *name}}
+	}
+	return nil
 }
 
 // DeleteFlow handles DELETE /api/v1/sdn/flows with a DeleteFlowRequest body.
