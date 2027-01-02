@@ -211,11 +211,19 @@ func (app *App) checkSealTPM() error {
 			app.Logger.Warn("TPM seal check: scratch directory not removed", slog.String("error", rmErr.Error()))
 		}
 	}()
-	params, err := app.newTPMParams(&cfg, scratch)
+	backend, err := newKeyBackend(app.Logger, scratch)
 	if err != nil {
-		return &ErrSealTPMUnsuitable{Reason: "the TPM's key files cannot be opened", Cause: err}
+		return &ErrSealTPMUnsuitable{Reason: "the scratch directory cannot be used", Cause: err}
 	}
-	tpm, err := xkmssdk.NewTPM2(params)
+	// The platform's object and certificate stores are on the node, which is
+	// not built yet, so the TPM is opened without them.
+	applyTPMIdentityCNs(&cfg, app.Hostname, app.Logger)
+	tpm, err := xkmssdk.NewTPM2(&xkmssdk.TPMParams{
+		Backend:      backend,
+		Config:       &cfg,
+		DebugSecrets: app.DebugSecretsFlag,
+		Logger:       app.Logger.Slog(),
+	})
 	if tpm != nil {
 		defer func() {
 			if closeErr := tpm.Close(); closeErr != nil {

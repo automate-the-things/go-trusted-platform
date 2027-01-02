@@ -19,6 +19,9 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
+	"os"
+	"path/filepath"
 	"testing"
 
 	quicbaasserver "github.com/jeremyhahn/go-quicbaas/pkg/server"
@@ -263,6 +266,28 @@ func TestStartDAOFactory_NoGateFailsClosed(t *testing.T) {
 	require.ErrorAs(t, err, &required)
 }
 
+// silentTPMSocket returns a software TPM's socket that answers no command.
+func silentTPMSocket(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "tpm-")
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, os.RemoveAll(dir)) })
+	socket := filepath.Join(dir, "tpm.sock")
+	listener, err := net.Listen("unix", socket)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, listener.Close()) })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+	return socket
+}
+
 // The check refuses a TPM that cannot hold the platform policy, and never
 // names it to the node.
 func TestCheckSealTPM_Refusals(t *testing.T) {
@@ -277,6 +302,11 @@ func TestCheckSealTPM_Refusals(t *testing.T) {
 		"simulator": {func(a *App) {
 			a.TPMConfig.PlatformPCR, a.TPMConfig.UseSimulator = 16, true
 		}, "a simulated TPM keeps no key across a restart"},
+		// The platform's storage is on the node, so it is not there yet.
+		"silent device": {func(a *App) {
+			require.Nil(t, a.Storage)
+			a.TPMConfig.PlatformPCR, a.TPMConfig.Device = 16, silentTPMSocket(t)
+		}, "the TPM cannot be opened with its keys"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := sealApp(t, "", nil)
