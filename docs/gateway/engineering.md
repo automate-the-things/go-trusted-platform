@@ -2152,10 +2152,18 @@ producer's loss to its registration (`preserved.go`).
 
 `rib` keeps this in memory only and writes none of it to its record. If a
 preserved family changes after the registration, the feed carries
-`preserved_lost` with the family, once. A loss before the feed is open follows
-the snapshot. What the producer sends or withdraws itself is no loss. The watch
-ends with the producer's next `EndOfSync`. No producer sends `advertised` or
-`originated` yet, so no family is preserved today.
+`preserved_lost` with the family, once. Every feed the producer opens until its
+next `EndOfSync` names each such family again, right after the snapshot, because
+a message of an earlier feed may not have reached it.
+
+What the producer sends itself is no loss, also if the route's distance changes
+and `rib` deletes the one with the old distance: `rib` knows the notifications
+of its own writes, and each delete stands for one. Neither is the withdrawal of
+a route the producer had learned: `rib` watches that place until the kernel has
+given the route up. The places behind an originated prefix stay watched whatever
+the producer withdraws, and a withdrawal that changes the kernel's routes there
+is a loss. The watch ends with the producer's next `EndOfSync`. No producer
+sends `advertised` or `originated` yet, so no family is preserved today.
 
 A child launched by the supervisor serves in **identity mode**
 (docs/gateway/supervisor.md (f), "Caller identity"): `gatewayd service run`
