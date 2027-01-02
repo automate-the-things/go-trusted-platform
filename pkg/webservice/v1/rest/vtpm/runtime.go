@@ -74,7 +74,8 @@ func (h *VTPMHandlers) StartVTPM(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := h.createContext(r)
 	defer cancel()
 
-	if err := h.service.Start(ctx, id); err != nil {
+	runtime, err := h.service.Start(ctx, id)
+	if err != nil {
 		h.handleRuntimeError(w, r, err)
 		return
 	}
@@ -82,8 +83,8 @@ func (h *VTPMHandlers) StartVTPM(w http.ResponseWriter, r *http.Request) {
 	h.respWriter.Success200(w, r, StartResponse{
 		Status:     SuccessResponse{Success: true, Message: "vTPM started successfully"},
 		BundleID:   id,
-		Running:    h.service.IsRunning(id),
-		SocketPath: h.service.GetTPMSocketPath(id),
+		Running:    runtime.Running,
+		SocketPath: runtime.SocketPath,
 	})
 }
 
@@ -98,7 +99,8 @@ func (h *VTPMHandlers) StopVTPM(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := h.createContext(r)
 	defer cancel()
 
-	if err := h.service.Stop(ctx, id); err != nil {
+	runtime, err := h.service.Stop(ctx, id)
+	if err != nil {
 		h.handleRuntimeError(w, r, err)
 		return
 	}
@@ -106,7 +108,7 @@ func (h *VTPMHandlers) StopVTPM(w http.ResponseWriter, r *http.Request) {
 	h.respWriter.Success200(w, r, StopResponse{
 		Status:   SuccessResponse{Success: true, Message: "vTPM stopped successfully"},
 		BundleID: id,
-		Stopped:  !h.service.IsRunning(id),
+		Stopped:  !runtime.Running,
 	})
 }
 
@@ -121,17 +123,18 @@ func (h *VTPMHandlers) GetVTPMState(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := h.createContext(r)
 	defer cancel()
 
-	// IsRunning reports false for an unknown id; look the bundle up first
-	// so a missing bundle is a 404 rather than "not running".
-	if _, err := h.service.GetBundle(ctx, id); err != nil {
+	// The state is read with the lookup, so a missing bundle is a 404 rather
+	// than "not running".
+	bundle, err := h.service.GetBundle(ctx, id)
+	if err != nil {
 		h.handleRuntimeError(w, r, err)
 		return
 	}
 
 	h.respWriter.Success200(w, r, StateResponse{
 		BundleID:   id,
-		Running:    h.service.IsRunning(id),
-		SocketPath: h.service.GetTPMSocketPath(id),
+		Running:    bundle.Runtime.Running,
+		SocketPath: bundle.Runtime.SocketPath,
 	})
 }
 

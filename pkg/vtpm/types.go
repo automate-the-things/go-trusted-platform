@@ -372,6 +372,10 @@ type Bundle struct {
 
 	// ClonedFrom is the template ID if this bundle was cloned.
 	ClonedFrom string `json:"cloned_from,omitempty"`
+
+	// Runtime is what the call that returned this bundle read of its
+	// runtime. Asked again by ID, the service may answer for a later bundle.
+	Runtime BundleRuntime `json:"-"`
 }
 
 // Manifest contains bundle metadata stored in manifest.json.
@@ -689,11 +693,13 @@ type VTPMService interface {
 
 	// Start starts the swtpm daemon for the specified bundle.
 	// The vTPM must be started before any TPM operations can be performed.
-	Start(ctx context.Context, bundleID string) error
+	// The runtime is of the bundle that was started.
+	Start(ctx context.Context, bundleID string) (*BundleRuntime, error)
 
 	// Stop stops the swtpm daemon for the specified bundle.
 	// This persists the TPM state and releases resources.
-	Stop(ctx context.Context, bundleID string) error
+	// The runtime is of the bundle that was stopped.
+	Stop(ctx context.Context, bundleID string) (*BundleRuntime, error)
 
 	// IsRunning checks if the vTPM for the specified bundle is running.
 	IsRunning(bundleID string) bool

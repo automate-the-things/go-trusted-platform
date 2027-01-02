@@ -353,17 +353,15 @@ func (p *MCPServiceProvider) VTPMStart(ctx context.Context, name string) (interf
 	if p.vtpmService == nil {
 		return nil, ErrServiceNotAvailable{Service: "vtpm"}
 	}
-	if _, err := p.vtpmService.GetBundle(ctx, name); err != nil {
-		return nil, mapVTPMError(err)
-	}
-	if err := p.vtpmService.Start(ctx, name); err != nil {
+	runtime, err := p.vtpmService.Start(ctx, name)
+	if err != nil {
 		return nil, mapVTPMError(err)
 	}
 	return map[string]interface{}{
 		"success":     true,
 		"bundle_id":   name,
-		"running":     p.vtpmService.IsRunning(name),
-		"socket_path": p.vtpmService.GetTPMSocketPath(name),
+		"running":     runtime.Running,
+		"socket_path": runtime.SocketPath,
 	}, nil
 }
 
@@ -372,10 +370,8 @@ func (p *MCPServiceProvider) VTPMStop(ctx context.Context, name string) error {
 	if p.vtpmService == nil {
 		return ErrServiceNotAvailable{Service: "vtpm"}
 	}
-	if _, err := p.vtpmService.GetBundle(ctx, name); err != nil {
-		return mapVTPMError(err)
-	}
-	return mapVTPMError(p.vtpmService.Stop(ctx, name))
+	_, err := p.vtpmService.Stop(ctx, name)
+	return mapVTPMError(err)
 }
 
 // VTPMQuote generates a TPM quote.
@@ -611,13 +607,13 @@ func (p *MCPServiceProvider) VTPMGetBundlePath(ctx context.Context, name string)
 	if name == "" {
 		return nil, ErrVTPMIDRequired{Field: "bundle id"}
 	}
-	if err := ownBundle(ctx, p.vtpmService, name); err != nil {
+	bundle, err := p.vtpmService.GetBundle(ctx, name)
+	if err != nil {
 		return nil, mapVTPMError(err)
 	}
-	path := p.vtpmService.GetBundlePath(name)
 	return map[string]interface{}{
 		"id":   name,
-		"path": path,
+		"path": bundle.Runtime.BundlePath,
 	}, nil
 }
 
@@ -629,13 +625,13 @@ func (p *MCPServiceProvider) VTPMGetTPMSocketPath(ctx context.Context, name stri
 	if name == "" {
 		return nil, ErrVTPMIDRequired{Field: "bundle id"}
 	}
-	if err := ownBundle(ctx, p.vtpmService, name); err != nil {
+	bundle, err := p.vtpmService.GetBundle(ctx, name)
+	if err != nil {
 		return nil, mapVTPMError(err)
 	}
-	path := p.vtpmService.GetTPMSocketPath(name)
 	return map[string]interface{}{
 		"id":   name,
-		"path": path,
+		"path": bundle.Runtime.SocketPath,
 	}, nil
 }
 
@@ -647,13 +643,13 @@ func (p *MCPServiceProvider) VTPMGetNVRAMPath(ctx context.Context, name string) 
 	if name == "" {
 		return nil, ErrVTPMIDRequired{Field: "bundle id"}
 	}
-	if err := ownBundle(ctx, p.vtpmService, name); err != nil {
+	bundle, err := p.vtpmService.GetBundle(ctx, name)
+	if err != nil {
 		return nil, mapVTPMError(err)
 	}
-	path := p.vtpmService.GetNVRAMPath(name)
 	return map[string]interface{}{
 		"id":   name,
-		"path": path,
+		"path": bundle.Runtime.NVRAMPath,
 	}, nil
 }
 
@@ -665,13 +661,13 @@ func (p *MCPServiceProvider) VTPMIsRunning(ctx context.Context, name string) (in
 	if name == "" {
 		return nil, ErrVTPMIDRequired{Field: "bundle_id"}
 	}
-	if err := ownBundle(ctx, p.vtpmService, name); err != nil {
+	bundle, err := p.vtpmService.GetBundle(ctx, name)
+	if err != nil {
 		return nil, mapVTPMError(err)
 	}
-	running := p.vtpmService.IsRunning(name)
 	return map[string]interface{}{
 		"bundle_id": name,
-		"running":   running,
+		"running":   bundle.Runtime.Running,
 	}, nil
 }
 

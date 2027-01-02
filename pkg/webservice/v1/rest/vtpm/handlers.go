@@ -545,16 +545,13 @@ func (h *VTPMHandlers) GetBundlePath(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := h.createContext(r)
 	defer cancel()
 
-	// The path methods answer for every id: the lookup holds the call to the
-	// caller's tenant.
-	if _, err := h.service.GetBundle(ctx, id); err != nil {
+	bundle, err := h.service.GetBundle(ctx, id)
+	if err != nil {
 		h.handleServiceError(w, r, err)
 		return
 	}
 
-	path := h.service.GetBundlePath(id)
-
-	h.respWriter.Success200(w, r, PathResponse{Path: path})
+	h.respWriter.Success200(w, r, PathResponse{Path: bundle.Runtime.BundlePath})
 }
 
 // GetTPMSocketPath handles GET /api/v1/vtpm/bundles/{id}/tpm-socket
@@ -568,16 +565,13 @@ func (h *VTPMHandlers) GetTPMSocketPath(w http.ResponseWriter, r *http.Request) 
 	ctx, cancel := h.createContext(r)
 	defer cancel()
 
-	// The path methods answer for every id: the lookup holds the call to the
-	// caller's tenant.
-	if _, err := h.service.GetBundle(ctx, id); err != nil {
+	bundle, err := h.service.GetBundle(ctx, id)
+	if err != nil {
 		h.handleServiceError(w, r, err)
 		return
 	}
 
-	path := h.service.GetTPMSocketPath(id)
-
-	h.respWriter.Success200(w, r, PathResponse{Path: path})
+	h.respWriter.Success200(w, r, PathResponse{Path: bundle.Runtime.SocketPath})
 }
 
 // GetNVRAMPath handles GET /api/v1/vtpm/bundles/{id}/nvram
@@ -591,16 +585,13 @@ func (h *VTPMHandlers) GetNVRAMPath(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := h.createContext(r)
 	defer cancel()
 
-	// The path methods answer for every id: the lookup holds the call to the
-	// caller's tenant.
-	if _, err := h.service.GetBundle(ctx, id); err != nil {
+	bundle, err := h.service.GetBundle(ctx, id)
+	if err != nil {
 		h.handleServiceError(w, r, err)
 		return
 	}
 
-	path := h.service.GetNVRAMPath(id)
-
-	h.respWriter.Success200(w, r, PathResponse{Path: path})
+	h.respWriter.Success200(w, r, PathResponse{Path: bundle.Runtime.NVRAMPath})
 }
 
 // Conversion helpers

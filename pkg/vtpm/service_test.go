@@ -1302,7 +1302,7 @@ func TestService_Start_BundleNotFound(t *testing.T) {
 	}
 
 	ctx := tenantCtx()
-	err = service.Start(ctx, "nonexistent-bundle")
+	_, err = service.Start(ctx, "nonexistent-bundle")
 	if err == nil {
 		t.Error("Start should fail for nonexistent bundle")
 	}
@@ -1321,7 +1321,7 @@ func TestService_Stop_NotRunning(t *testing.T) {
 	writeBundleManifest(t, config, "stopped-bundle")
 
 	ctx := tenantCtx()
-	err = service.Stop(ctx, "stopped-bundle")
+	_, err = service.Stop(ctx, "stopped-bundle")
 	if err == nil {
 		t.Error("Stop should fail for non-running bundle")
 	}
@@ -2784,7 +2784,7 @@ func TestService_Start_AlreadyRunning(t *testing.T) {
 	service.mu.Unlock()
 
 	ctx := tenantCtx()
-	err = service.Start(ctx, bundleID)
+	_, err = service.Start(ctx, bundleID)
 	if err == nil {
 		t.Error("Start should fail when already running")
 	}
@@ -3962,12 +3962,12 @@ func TestService_Start_UsesEKAlgorithmFromBundle(t *testing.T) {
 	os.WriteFile(filepath.Join(bundlePath, "manifest.json"), manifestData, 0600)
 
 	ctx := tenantCtx()
-	err = service.Start(ctx, bundleID)
+	_, err = service.Start(ctx, bundleID)
 	if err == nil {
 		// Host has a working swtpm: Start succeeded, proving the bundle was
 		// found and its manifest (including the EK algorithm) was loaded.
 		// Stop the instance so the test leaves no running swtpm behind.
-		if stopErr := service.Stop(ctx, bundleID); stopErr != nil {
+		if _, stopErr := service.Stop(ctx, bundleID); stopErr != nil {
 			t.Errorf("Stop after successful Start failed: %v", stopErr)
 		}
 		return
@@ -4356,7 +4356,7 @@ func TestService_Start_BundleWithEmptyEKAlgorithm(t *testing.T) {
 	os.WriteFile(filepath.Join(bundlePath, "manifest.json"), manifestData, 0600)
 
 	ctx := tenantCtx()
-	err = service.Start(ctx, bundleID)
+	_, err = service.Start(ctx, bundleID)
 	// Will fail at some point (swtpm connection, etc.) but should have loaded manifest
 	if err == nil {
 		// If swtpm is installed, it might actually succeed up to some point

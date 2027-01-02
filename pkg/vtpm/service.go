@@ -194,6 +194,7 @@ func (s *Service) CreateBundle(ctx context.Context, opts *CreateBundleOptions) (
 		os.RemoveAll(bundlePath)
 		return nil, err
 	}
+	bundle.Runtime = s.runtimeLocked(bundleID, bundle)
 
 	return bundle, nil
 }
@@ -739,6 +740,7 @@ func (s *Service) getBundleLocked(id string) (*Bundle, error) {
 			DBCert:  filepath.Join(sbDir, "DB.crt"),
 		}
 	}
+	bundle.Runtime = s.runtimeLocked(id, bundle)
 
 	return bundle, nil
 }
@@ -1098,6 +1100,7 @@ func (s *Service) CloneTemplate(ctx context.Context, opts *CloneOptions) (*Bundl
 			DBCert:  filepath.Join(sbDir, "DB.crt"),
 		}
 	}
+	bundle.Runtime = s.runtimeLocked(bundleID, bundle)
 
 	s.logger.Info("Bundle cloned from template",
 		"bundleID", bundleID,
@@ -1341,11 +1344,12 @@ func (s *Service) GetNVRAMPath(id string) string {
 // Runtime TPM Operations
 // =============================================================================
 
-// Start starts the swtpm daemon for the specified bundle.
-func (s *Service) Start(ctx context.Context, bundleID string) error {
+// Start starts the swtpm daemon for the specified bundle and returns the
+// runtime of the bundle it started.
+func (s *Service) Start(ctx context.Context, bundleID string) (*BundleRuntime, error) {
 	release, err := s.holdOwnBundle(ctx, bundleID, 1)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer release()
 	s.mu.Lock()
@@ -1353,13 +1357,13 @@ func (s *Service) Start(ctx context.Context, bundleID string) error {
 
 	// Check if already running
 	if _, exists := s.instances[bundleID]; exists {
-		return ErrVTPMAlreadyRunning{BundleID: bundleID}
+		return nil, ErrVTPMAlreadyRunning{BundleID: bundleID}
 	}
 
 	// Verify bundle exists and get its metadata
 	bundle, err := s.getBundleLocked(bundleID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	// Get EK algorithm from bundle manifest (defaults to RSA)
@@ -1384,31 +1388,31 @@ func (s *Service) Start(ctx context.Context, bundleID string) error {
 
 	sw, err := swtpm.NewSWTPM(swtpmConfig, s.logger)
 	if err != nil {
-		return ErrVTPMStartFailed{BundleID: bundleID, Cause: err}
+		return nil, ErrVTPMStartFailed{BundleID: bundleID, Cause: err}
 	}
 
 	// Start the swtpm daemon
 	if err := sw.Start(ctx); err != nil {
-		return ErrVTPMStartFailed{BundleID: bundleID, Cause: err}
+		return nil, ErrVTPMStartFailed{BundleID: bundleID, Cause: err}
 	}
 
 	// Wait for socket to be ready
 	if err := sw.WaitForSocket(10 * time.Second); err != nil {
 		sw.Stop()
-		return ErrVTPMStartFailed{BundleID: bundleID, Cause: err}
+		return nil, ErrVTPMStartFailed{BundleID: bundleID, Cause: err}
 	}
 
 	// Send TPM2_Startup command
 	if err := sw.SendStartup(); err != nil {
 		sw.Stop()
-		return ErrVTPMStartFailed{BundleID: bundleID, Cause: err}
+		return nil, ErrVTPMStartFailed{BundleID: bundleID, Cause: err}
 	}
 
 	// Create TPM operations wrapper for runtime operations
 	tpmOps, err := NewTPMOperations(sw.SocketPath(), sealedDataDir(tpmDir), ekAlgorithm, hostname, s.logger)
 	if err != nil {
 		sw.Stop()
-		return ErrVTPMStartFailed{BundleID: bundleID, Cause: err}
+		return nil, ErrVTPMStartFailed{BundleID: bundleID, Cause: err}
 	}
 
 	// A bundle created without EK-certificate injection is provisioned on
@@ -1416,7 +1420,7 @@ func (s *Service) Start(ctx context.Context, bundleID string) error {
 	if err := tpmOps.ProvisionIfNew(); err != nil {
 		tpmOps.Close()
 		sw.Stop()
-		return ErrVTPMStartFailed{BundleID: bundleID, Cause: err}
+		return nil, ErrVTPMStartFailed{BundleID: bundleID, Cause: err}
 	}
 
 	// Track the running instance
@@ -1427,14 +1431,16 @@ func (s *Service) Start(ctx context.Context, bundleID string) error {
 	}
 
 	s.logger.Info("vTPM started", "bundleID", bundleID, "socket", sw.SocketPath())
-	return nil
+	runtime := s.runtimeLocked(bundleID, bundle)
+	return &runtime, nil
 }
 
-// Stop stops the swtpm daemon for the specified bundle.
-func (s *Service) Stop(ctx context.Context, bundleID string) error {
+// Stop stops the swtpm daemon for the specified bundle and returns the runtime
+// of the bundle it stopped.
+func (s *Service) Stop(ctx context.Context, bundleID string) (*BundleRuntime, error) {
 	release, err := s.holdOwnBundle(ctx, bundleID, 1)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer release()
 	s.mu.Lock()
@@ -1442,7 +1448,12 @@ func (s *Service) Stop(ctx context.Context, bundleID string) error {
 
 	instance, exists := s.instances[bundleID]
 	if !exists {
-		return ErrVTPMNotRunning{BundleID: bundleID}
+		return nil, ErrVTPMNotRunning{BundleID: bundleID}
+	}
+
+	bundle, err := s.getBundleLocked(bundleID)
+	if err != nil {
+		return nil, err
 	}
 
 	// Close TPM operations
@@ -1451,12 +1462,13 @@ func (s *Service) Stop(ctx context.Context, bundleID string) error {
 	}
 
 	if err := instance.swtpm.Stop(); err != nil {
-		return ErrVTPMStopFailed{BundleID: bundleID, Cause: err}
+		return nil, ErrVTPMStopFailed{BundleID: bundleID, Cause: err}
 	}
 
 	delete(s.instances, bundleID)
 	s.logger.Info("vTPM stopped", "bundleID", bundleID)
-	return nil
+	runtime := s.runtimeLocked(bundleID, bundle)
+	return &runtime, nil
 }
 
 // IsRunning checks if the vTPM for the specified bundle is running.
@@ -1480,29 +1492,33 @@ func (s *Service) HoldBundle(ctx context.Context, bundleID string) (*BundleRunti
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	runtime, err := s.runtimeLocked(bundleID)
+	bundle, err := s.getBundleLocked(bundleID)
 	if err != nil {
 		release()
 		return nil, nil, err
 	}
-	return runtime, release, nil
+	return &bundle.Runtime, release, nil
 }
 
-// runtimeLocked reads the runtime of a bundle for a caller that holds the
-// bundle and s.mu.
-func (s *Service) runtimeLocked(bundleID string) (*BundleRuntime, error) {
-	bundle, err := s.getBundleLocked(bundleID)
-	if err != nil {
-		return nil, err
+// runtimeLocked returns the runtime of the bundle read from the folder of
+// bundleID, for a caller that has held s.mu since that read.
+func (s *Service) runtimeLocked(bundleID string, bundle *Bundle) BundleRuntime {
+	runtime := idleRuntime(s.config.BundlePath(bundleID), bundle)
+	if instance := s.instances[bundleID]; instance != nil {
+		runtime.Running = instance.swtpm != nil && instance.swtpm.IsRunning()
+		runtime.SocketPath = s.socketPathLocked(bundleID)
 	}
-	instance := s.instances[bundleID]
-	return &BundleRuntime{
+	return runtime
+}
+
+// idleRuntime returns the runtime of a bundle that no vTPM runs on.
+func idleRuntime(bundlePath string, bundle *Bundle) BundleRuntime {
+	return BundleRuntime{
 		Binding:    bundle.binding(),
-		Running:    instance != nil && instance.swtpm.IsRunning(),
-		BundlePath: s.config.BundlePath(bundleID),
-		SocketPath: s.socketPathLocked(bundleID),
-		NVRAMPath:  s.GetNVRAMPath(bundleID),
-	}, nil
+		BundlePath: bundlePath,
+		SocketPath: filepath.Join(bundlePath, "tpm", "swtpm.sock"),
+		NVRAMPath:  filepath.Join(bundlePath, "ovmf", "OVMF_VARS.fd"),
+	}
 }
 
 // Quote generates a TPM quote over the specified PCRs using go-xkms.

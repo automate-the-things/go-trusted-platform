@@ -493,6 +493,8 @@ func (a *Archiver) ImportFromFile(ctx context.Context, archivePath string) (*Bun
 			DBCert:  filepath.Join(sbDir, "DB.crt"),
 		}
 	}
+	// A bundle is published only to a free ID, and no vTPM runs on one.
+	bundle.Runtime = idleRuntime(bundlePath, bundle)
 
 	return bundle, nil
 }

@@ -397,12 +397,12 @@ func (g *GeneratorService) bundleToInstance(bundle *Bundle) *VTPMInstance {
 	instance := &VTPMInstance{
 		ID:          bundle.ID,
 		Version:     g.config.Version,
-		StoragePath: g.vtpmService.GetBundlePath(bundle.ID),
+		StoragePath: bundle.Runtime.BundlePath,
 		SRKHandle:   SRKHandle,
-		SocketPath:  g.vtpmService.GetTPMSocketPath(bundle.ID),
-		NVRAMPath:   g.vtpmService.GetNVRAMPath(bundle.ID),
+		SocketPath:  bundle.Runtime.SocketPath,
+		NVRAMPath:   bundle.Runtime.NVRAMPath,
 		CreatedAt:   bundle.CreatedAt,
-		Running:     g.vtpmService.IsRunning(bundle.ID),
+		Running:     bundle.Runtime.Running,
 		Binding:     bundle.binding(),
 	}
 
@@ -495,7 +495,7 @@ func (g *GeneratorService) List(ctx context.Context) ([]*VTPMInstance, error) {
 
 // Start starts the swtpm daemon for the vTPM instance.
 func (g *GeneratorService) Start(ctx context.Context, id string) error {
-	if err := g.vtpmService.Start(ctx, id); err != nil {
+	if _, err := g.vtpmService.Start(ctx, id); err != nil {
 		return err
 	}
 	g.logger.Info("vTPM instance started", "id", id)
@@ -504,7 +504,7 @@ func (g *GeneratorService) Start(ctx context.Context, id string) error {
 
 // Stop stops the swtpm daemon for the vTPM instance.
 func (g *GeneratorService) Stop(ctx context.Context, id string) error {
-	if err := g.vtpmService.Stop(ctx, id); err != nil {
+	if _, err := g.vtpmService.Stop(ctx, id); err != nil {
 		return err
 	}
 	g.logger.Info("vTPM instance stopped", "id", id)
@@ -518,23 +518,29 @@ func (g *GeneratorService) IsRunning(id string) bool {
 
 // ExportEKCertificate exports the EK certificate for the vTPM instance.
 func (g *GeneratorService) ExportEKCertificate(ctx context.Context, id string) (*x509.Certificate, error) {
-	bundle, err := g.vtpmService.GetBundle(ctx, id)
+	// The certificate is read from disk or from the TPM after the checks, so
+	// the bundle stays in place until then.
+	_, release, err := g.vtpmService.HoldBundle(ctx, id)
 	if err != nil {
 		if _, ok := err.(ErrBundleNotFound); ok {
 			return nil, ErrVTPMNotFound{ID: id}
 		}
 		return nil, err
 	}
+	defer release()
+	bundle, err := g.vtpmService.GetBundle(ctx, id)
+	if err != nil {
+		return nil, err
+	}
 
 	// Read the EK certificate from the bundle
-	bundlePath := g.vtpmService.GetBundlePath(id)
-	ekCertPath := filepath.Join(bundlePath, "tpm", "ek.crt")
+	ekCertPath := filepath.Join(bundle.Runtime.BundlePath, "tpm", "ek.crt")
 
 	certPEM, err := os.ReadFile(ekCertPath)
 	if err != nil {
 		// If no separate cert file, try to read from NV RAM when running
-		if g.vtpmService.IsRunning(id) {
-			return g.readEKCertFromRunningTPM(ctx, id, bundle)
+		if bundle.Runtime.Running {
+			return g.readEKCertFromRunningTPM(ctx, bundle)
 		}
 		return nil, ErrEKGenerationFailed{Cause: err}
 	}
@@ -549,9 +555,7 @@ func (g *GeneratorService) ExportEKCertificate(ctx context.Context, id string) (
 }
 
 // readEKCertFromRunningTPM reads the EK certificate from a running vTPM's NV RAM.
-func (g *GeneratorService) readEKCertFromRunningTPM(ctx context.Context, id string, bundle *Bundle) (*x509.Certificate, error) {
-	socketPath := g.vtpmService.GetTPMSocketPath(id)
-
+func (g *GeneratorService) readEKCertFromRunningTPM(ctx context.Context, bundle *Bundle) (*x509.Certificate, error) {
 	// Determine algorithm from manifest
 	algorithm := EKAlgorithmRSA
 	if bundle.Manifest != nil && bundle.Manifest.EKAlgorithm != "" {
@@ -559,7 +563,7 @@ func (g *GeneratorService) readEKCertFromRunningTPM(ctx context.Context, id stri
 	}
 
 	// Use EKCertInjector to read the certificate
-	injector := NewEKCertInjector(socketPath, g.logger)
+	injector := NewEKCertInjector(bundle.Runtime.SocketPath, g.logger)
 	cert, err := injector.ReadCertificate(ctx, algorithm)
 	if err != nil {
 		return nil, ErrEKGenerationFailed{Cause: err}

@@ -393,13 +393,13 @@ func (s *VTPMServiceServer) GetBundlePath(
 		return nil, status.Error(codes.InvalidArgument, "bundle id is required")
 	}
 
-	if err := ownBundle(ctx, s.service, req.GetId()); err != nil {
+	bundle, err := s.service.GetBundle(ctx, req.GetId())
+	if err != nil {
 		return nil, s.mapError(err)
 	}
-	path := s.service.GetBundlePath(req.GetId())
 
 	return &platformv1.GetBundlePathResponse{
-		Path: path,
+		Path: bundle.Runtime.BundlePath,
 	}, nil
 }
 
@@ -413,13 +413,13 @@ func (s *VTPMServiceServer) GetTPMSocketPath(
 		return nil, status.Error(codes.InvalidArgument, "bundle id is required")
 	}
 
-	if err := ownBundle(ctx, s.service, req.GetId()); err != nil {
+	bundle, err := s.service.GetBundle(ctx, req.GetId())
+	if err != nil {
 		return nil, s.mapError(err)
 	}
-	path := s.service.GetTPMSocketPath(req.GetId())
 
 	return &platformv1.GetTPMSocketPathResponse{
-		Path: path,
+		Path: bundle.Runtime.SocketPath,
 	}, nil
 }
 
@@ -433,13 +433,13 @@ func (s *VTPMServiceServer) GetNVRAMPath(
 		return nil, status.Error(codes.InvalidArgument, "bundle id is required")
 	}
 
-	if err := ownBundle(ctx, s.service, req.GetId()); err != nil {
+	bundle, err := s.service.GetBundle(ctx, req.GetId())
+	if err != nil {
 		return nil, s.mapError(err)
 	}
-	path := s.service.GetNVRAMPath(req.GetId())
 
 	return &platformv1.GetNVRAMPathResponse{
-		Path: path,
+		Path: bundle.Runtime.NVRAMPath,
 	}, nil
 }
 
@@ -462,7 +462,8 @@ func (s *VTPMServiceServer) StartVTPM(
 		return nil, status.Error(codes.InvalidArgument, "bundle_id is required")
 	}
 
-	if err := s.service.Start(ctx, req.GetBundleId()); err != nil {
+	runtime, err := s.service.Start(ctx, req.GetBundleId())
+	if err != nil {
 		s.logger.Error("StartVTPM failed", "error", err, "bundle_id", req.GetBundleId())
 		return nil, s.mapError(err)
 	}
@@ -473,8 +474,8 @@ func (s *VTPMServiceServer) StartVTPM(
 			Message: "vTPM started successfully",
 		},
 		BundleId:   req.GetBundleId(),
-		Running:    s.service.IsRunning(req.GetBundleId()),
-		SocketPath: s.service.GetTPMSocketPath(req.GetBundleId()),
+		Running:    runtime.Running,
+		SocketPath: runtime.SocketPath,
 	}, nil
 }
 
@@ -488,7 +489,8 @@ func (s *VTPMServiceServer) StopVTPM(
 		return nil, status.Error(codes.InvalidArgument, "bundle_id is required")
 	}
 
-	if err := s.service.Stop(ctx, req.GetBundleId()); err != nil {
+	runtime, err := s.service.Stop(ctx, req.GetBundleId())
+	if err != nil {
 		s.logger.Error("StopVTPM failed", "error", err, "bundle_id", req.GetBundleId())
 		return nil, s.mapError(err)
 	}
@@ -499,7 +501,7 @@ func (s *VTPMServiceServer) StopVTPM(
 			Message: "vTPM stopped successfully",
 		},
 		BundleId: req.GetBundleId(),
-		Stopped:  !s.service.IsRunning(req.GetBundleId()),
+		Stopped:  !runtime.Running,
 	}, nil
 }
 
@@ -512,13 +514,14 @@ func (s *VTPMServiceServer) IsVTPMRunning(
 	if req.GetBundleId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "bundle_id is required")
 	}
-	if err := ownBundle(ctx, s.service, req.GetBundleId()); err != nil {
+	bundle, err := s.service.GetBundle(ctx, req.GetBundleId())
+	if err != nil {
 		return nil, s.mapError(err)
 	}
 
 	return &platformv1.IsVTPMRunningResponse{
 		BundleId: req.GetBundleId(),
-		Running:  s.service.IsRunning(req.GetBundleId()),
+		Running:  bundle.Runtime.Running,
 	}, nil
 }
 

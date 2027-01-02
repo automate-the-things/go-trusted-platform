@@ -66,12 +66,12 @@ func (m *quicMockVTPMService) CreateBundle(ctx context.Context, opts *vtpm.Creat
 		},
 	}
 	m.bundles[bundle.ID] = bundle
-	return bundle, nil
+	return withMockRuntime(m, bundle), nil
 }
 
 func (m *quicMockVTPMService) GetBundle(ctx context.Context, id string) (*vtpm.Bundle, error) {
 	if bundle, ok := m.bundles[id]; ok {
-		return bundle, nil
+		return withMockRuntime(m, bundle), nil
 	}
 	return nil, vtpm.ErrBundleNotFound{ID: id}
 }
@@ -87,7 +87,7 @@ func (m *quicMockVTPMService) DeleteBundle(ctx context.Context, id string) error
 func (m *quicMockVTPMService) ListBundles(ctx context.Context, opts *vtpm.ListOptions) ([]*vtpm.Bundle, error) {
 	bundles := make([]*vtpm.Bundle, 0, len(m.bundles))
 	for _, b := range m.bundles {
-		bundles = append(bundles, b)
+		bundles = append(bundles, withMockRuntime(m, b))
 	}
 	return bundles, nil
 }
@@ -119,7 +119,7 @@ func (m *quicMockVTPMService) CloneTemplate(ctx context.Context, opts *vtpm.Clon
 		},
 	}
 	m.bundles[bundle.ID] = bundle
-	return bundle, nil
+	return withMockRuntime(m, bundle), nil
 }
 
 func (m *quicMockVTPMService) GetTemplate(ctx context.Context, id string) (*vtpm.Template, error) {
@@ -163,7 +163,7 @@ func (m *quicMockVTPMService) ImportBundle(ctx context.Context, r io.Reader) (*v
 		},
 	}
 	m.bundles[bundle.ID] = bundle
-	return bundle, nil
+	return withMockRuntime(m, bundle), nil
 }
 
 func (m *quicMockVTPMService) ValidateBundle(ctx context.Context, id string) error {
@@ -189,26 +189,26 @@ func (m *quicMockVTPMService) HoldBundle(ctx context.Context, bundleID string) (
 	return holdMockBundle(ctx, m, bundleID)
 }
 
-func (m *quicMockVTPMService) Start(ctx context.Context, bundleID string) error {
+func (m *quicMockVTPMService) Start(ctx context.Context, bundleID string) (*vtpm.BundleRuntime, error) {
 	if _, ok := m.bundles[bundleID]; !ok {
-		return vtpm.ErrBundleNotFound{ID: bundleID}
+		return nil, vtpm.ErrBundleNotFound{ID: bundleID}
 	}
 	if m.running[bundleID] {
-		return vtpm.ErrVTPMAlreadyRunning{BundleID: bundleID}
+		return nil, vtpm.ErrVTPMAlreadyRunning{BundleID: bundleID}
 	}
 	m.running[bundleID] = true
-	return nil
+	return mockRuntime(m, bundleID), nil
 }
 
-func (m *quicMockVTPMService) Stop(ctx context.Context, bundleID string) error {
+func (m *quicMockVTPMService) Stop(ctx context.Context, bundleID string) (*vtpm.BundleRuntime, error) {
 	if _, ok := m.bundles[bundleID]; !ok {
-		return vtpm.ErrBundleNotFound{ID: bundleID}
+		return nil, vtpm.ErrBundleNotFound{ID: bundleID}
 	}
 	if !m.running[bundleID] {
-		return vtpm.ErrVTPMNotRunning{BundleID: bundleID}
+		return nil, vtpm.ErrVTPMNotRunning{BundleID: bundleID}
 	}
 	m.running[bundleID] = false
-	return nil
+	return mockRuntime(m, bundleID), nil
 }
 
 func (m *quicMockVTPMService) IsRunning(bundleID string) bool {
