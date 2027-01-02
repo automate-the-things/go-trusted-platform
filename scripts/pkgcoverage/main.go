@@ -24,7 +24,8 @@
 // -raise rewrites the floors file from the profile: a floor goes up to the
 // measured whole percent, never down; a package at -min loses its line; and a
 // package below -min without a line gets one. Review a line it adds: a new
-// package belongs at -min.
+// package belongs at -min. It writes the file when there is none yet; the check
+// refuses a missing file.
 package main
 
 import (
@@ -86,7 +87,7 @@ func run(args []string, out io.Writer) error {
 		return err
 	}
 	floors, err := readFile(*floorsFile, readFloors)
-	if err != nil {
+	if err != nil && !(*raise && errors.Is(err, os.ErrNotExist)) {
 		return err
 	}
 	if *raise {
