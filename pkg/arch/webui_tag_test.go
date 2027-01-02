@@ -180,8 +180,11 @@ func webUISourceFiles(t *testing.T, root, module, tags string) map[string]bool {
 		`{{range .XTestGoFiles}}{{$dir}}/{{.}}{{"\n"}}{{end}}`
 	// -e: without a staged console the embed pattern of the webui build
 	// matches nothing, which go list reports as an error of that package.
-	cmd := exec.Command("go", "list", "-e", "-tags", tags, "-f", names, "./...") // #nosec G204 -- fixed go arguments
+	cmd := exec.Command("go", "list", "-e", "-f", names, "./...")
 	cmd.Dir = filepath.Join(root, module)
+	// The go command reads the tags from GOFLAGS, where a comma separates them.
+	cmd.Env = append(os.Environ(),
+		"GOFLAGS="+os.Getenv("GOFLAGS")+" -tags="+strings.Join(strings.Fields(tags), ","))
 	out, err := cmd.Output()
 	require.NoError(t, err, "go list in %q with tags %q", module, tags)
 
