@@ -53,7 +53,7 @@ func newFakeOCIManager(t *testing.T, f fakeOCI, opts ...ManagerOption) *podmanMa
 func TestPodmanManager_LifecycleOverFakeOCI(t *testing.T) {
 	for _, attestErr := range []error{nil, ErrContainerNotRunning} {
 		t.Run(fmt.Sprintf("attestor error %v", attestErr), func(t *testing.T) {
-			fakeContainerRunning(t, 0)
+			fakeContainerRunning(t, 1) // for the inspect, and ended for the stop
 			fakeCgroupFS(t, 4242, map[string]string{"memory.current": "2048\n"})
 			attestor := &countingAttestor{err: attestErr}
 			m := newFakeOCIManager(t, fakeOCI{stateOut: stateRunning}, WithAttestor(attestor))

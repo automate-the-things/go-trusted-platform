@@ -173,7 +173,8 @@ func newLogsCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 
 By default, this command fetches all logs from the container.
 Use --tail to limit the output to the last N lines, and --since to start at
-a time. The logs are read in pages, which works over every transport.
+a time: an output written to since then is shown in full, as its lines have no
+times. The logs are read in pages, which works over every transport.
 The daemon refuses --until: it does not know the times of a container's lines.
 Use --follow to stream logs in real-time. It needs the gRPC or the Unix
 socket transport. A followed log is one JSON object per line of the log with

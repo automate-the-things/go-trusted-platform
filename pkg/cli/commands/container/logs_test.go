@@ -97,7 +97,7 @@ func logEntries(messages ...string) []*platformv1.LogEntry {
 
 // serveLogs serves srv on a Unix socket and gives the flags of a context that
 // uses it.
-func serveLogs(t *testing.T, srv *logServer, format cli.OutputFormat) *cli.CommonFlags {
+func serveLogs(t *testing.T, srv platformv1.ComputeServiceServer, format cli.OutputFormat) *cli.CommonFlags {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "lg")
 	require.NoError(t, err)
