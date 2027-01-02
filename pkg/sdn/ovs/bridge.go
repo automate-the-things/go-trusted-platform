@@ -145,11 +145,14 @@ func (c *Client) CreateBridgeWithOptions(ctx context.Context, name string, opts 
 }
 
 // DeleteBridge deletes an OVS bridge and closes the OpenFlow client held for
-// it. A delete that fails keeps the client.
+// it. The client of a bridge created again under the same name meanwhile stays
+// open, and a delete that fails keeps the client.
 func (c *Client) DeleteBridge(ctx context.Context, name string) error {
 	if name == "" {
 		return ErrInvalidBridgeName
 	}
+
+	ofClient := c.heldOpenFlowClient(name)
 
 	// Get bridge to ensure it exists
 	bridge, err := c.GetBridge(ctx, name)
@@ -185,7 +188,7 @@ func (c *Client) DeleteBridge(ctx context.Context, name string) error {
 		return &WrappedError{Msg: "failed to delete bridge", Err: err}
 	}
 
-	c.closeOpenFlowClient(name)
+	c.forgetOpenFlowClient(name, ofClient)
 	return nil
 }
 
@@ -202,6 +205,7 @@ func (c *Client) DeleteBridgeIfUnoccupied(ctx context.Context, name string) erro
 	if name == "" {
 		return ErrInvalidBridgeName
 	}
+	ofClient := c.heldOpenFlowClient(name)
 	bridge, err := c.GetBridge(ctx, name)
 	if err != nil {
 		return err
@@ -254,7 +258,7 @@ func (c *Client) DeleteBridgeIfUnoccupied(ctx context.Context, name string) erro
 		return &WrappedError{Msg: "failed to delete bridge", Err: err}
 	}
 
-	c.closeOpenFlowClient(name)
+	c.forgetOpenFlowClient(name, ofClient)
 	return nil
 }
 
