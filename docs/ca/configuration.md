@@ -365,7 +365,6 @@ webservices:
     acme:
       enabled: true
       directory: https://server.example.com/api/v1/acme/directory
-      terms-of-service: /tos.html
       challenges:
         - enroll-01           # TPM attestation for IDevID
         - dns-01              # DNS TXT record validation

@@ -1,6 +1,6 @@
 # Web Server — Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/webserver/`, `pkg/webservice/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/webserver/`, `pkg/webservice/` · Last verified: 2026-12-28
 > Conflicts with this document are defects. Fix them here first.
 > The console that this server can serve is built in its own repository, trusted-platform-console.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
@@ -22,13 +22,12 @@ UI for it, and the two obvious ways to do that are both wrong for this product:
 
 What the product needs is a UI that is *bytes* — no runtime, no second service
 — served by the same process, over the same TLS identity, out of the same
-binary when you want a single artifact and off disk when you want to update it
-without one.
+binary. A site that wants no UI runs a binary that has none.
 
 ## 2. The shape chosen
 
-**A statically exported console, served by the platform's own HTTP server,
-optionally compiled into the binary.** The console is built in the
+**A statically exported console, served by the platform's own HTTP server and
+compiled into the binary by one build tag, `webui`.** The console is built in the
 trusted-platform-console repository; this repository holds the server.
 
 Two pieces:
@@ -36,11 +35,17 @@ Two pieces:
 | Piece | What it is |
 |---|---|
 | `pkg/webserver/embed/` | A build-tag switch that either embeds `dist/` into the binary or leaves the FS nil |
-| `pkg/webservice/` | `WebServerV1` — HTTP/1.1 + HTTP/2 + HTTP/3 server, virtual hosts, static and SPA serving, CORS, the `/api/v1` mount and the OCI `/v2` mount |
+| `pkg/webservice/` | `WebServerV1` — HTTP/1.1 + HTTP/2 + HTTP/3 server, virtual hosts, the console under the tag, the API documentation, CORS, the `/api/v1` mount and the OCI `/v2` mount |
+
+**The tag decides, and nothing else does.** With `webui` the binary holds the
+console's files and its handler. Without it, the headless build, the binary
+holds neither, and it answers a console path as any path it does not know. No
+configuration key and no file on disk changes that. The API, the virtual hosts
+and the documentation under `/swagger/` are the same in both builds.
 
 **One server, one certificate, one port pair.** The console and the REST API
-are the same listener: `/api/v1/...` goes to the API router, everything else
-falls through to static serving. The console needs no
+are the same listener: `/api/v1/...` goes to the API router, `/swagger/` to the
+documentation, and the rest to the console. The console needs no
 CORS rule because it has the same origin as the API.
 
 ### 2.1 Static export means the URL space is a directory tree
@@ -50,10 +55,10 @@ server's fallback logic is more than "serve index.html": a static export of
 a dynamic route like `/devices/[id]` pre-renders exactly one literal segment,
 `__placeholder__`, and no directory exists for a real ID at runtime.
 
-Both serving paths therefore walk the requested path from the deepest segment
-up, looking for a sibling `__placeholder__/index.html`
-(`findPlaceholderFallback` for the embedded FS, `findPlaceholderFallbackFS` for
-disk), and serve that so the client component can hydrate and read the real ID
+The console's handler and a virtual host therefore walk the requested path from
+the deepest segment up, looking for a sibling `__placeholder__/index.html`
+(`findPlaceholderFallbackIn` for the embedded console, `findPlaceholderFallbackFS`
+for a virtual host's directory), and serve that so the client component can hydrate and read the real ID
 out of the URL. At each segment they first keep the segments after it, so
 `devices/bmc/7/users` finds `devices/bmc/__placeholder__/users/index.html`,
 and only then drop them and try `devices/bmc/__placeholder__/index.html`.
@@ -76,8 +81,8 @@ Without this a REST client would receive HTML for a mistyped endpoint.
 |---|---|
 | **A separately deployed frontend service** | Two artifacts, two TLS identities, a real CORS boundary, and an install path that cannot be a single ISO. |
 | **Server-side rendering** | A Node runtime inside the control plane: a second supply chain and a second attack surface beside the TPM and CA. A static export needs no runtime. |
-| **Embedding always** | Every UI change would need a Go rebuild and a binary redeploy. `WITH_WEBUI` is **off by default**, and the ISO installs `public_html` to disk instead, so a UI change does not need a new platform binary. |
-| **Embedding never** | An air-gapped or immutable-root deployment wants exactly one artifact. `WITH_WEBUI=1` gives it. Both modes exist because both deployments exist. |
+| **Embedding always** | A site that wants no console would still run a binary with one. `WITH_WEBUI` is **off by default**, and the headless binary has no code that serves a page. |
+| **Serving the console from disk** | A directory would decide whether a node has a console, and a measurement of the binary would not cover it. A listener serves nothing from its own `home` but the documentation. |
 | **Serving the SPA shell for every miss** | REST clients would receive HTML for a mistyped endpoint. §2.2. |
 | **Serving `/index.html` for unmatched dynamic routes** | The browser would show the start page instead of the detail page. §2.1. |
 | **Mounting the OCI distribution API under `/api/v1`** | The distribution specification mandates `/v2/` at the host root; under `/api/v1` a `docker pull` against the registry fails. It is registered on the root router before the API subrouter. |
@@ -86,7 +91,10 @@ Without this a REST client would receive HTML for a mistyped endpoint.
 
 | Piece | Package / path | Owner |
 |---|---|---|
-| HTTP/S server, virtual hosts, static + SPA serving | `pkg/webservice/webserver_v1.go` | this repo |
+| HTTP/S server, virtual hosts, route order | `pkg/webservice/webserver_v1.go` | this repo |
+| Console handler, and its headless answer | `pkg/webservice/console.go` (`webui`), `console_headless.go` | this repo |
+| API documentation under `/swagger/` | `pkg/webservice/documentation.go` | this repo |
+| Files of a virtual host | `pkg/webservice/static.go` | this repo |
 | Web service configuration schema | `pkg/webservice/v1/config.go` | this repo |
 | Built-in defaults (`DefaultConfig`, RSA/ECDSA/Ed25519 variants) | `pkg/webservice/types.go` | this repo |
 | Virtual-host round-robin | `pkg/webservice/loadbalancer.go` | this repo |
@@ -134,24 +142,26 @@ its own.
 ### 5.1 Build and delivery
 
 ```
-        console build output (trusted-platform-console)
-              │                    │                    │
-              ▼                    ▼                    ▼
-   pkg/webserver/embed/dist   public_html/     public_html.tar.gz
-   (make build WITH_WEBUI=1,  (copied by the   (platformctl iso
-    tag webui)                 operator)        create --webui)
-              │                    │                    │
-              ▼                    ▼                    ▼
-   compiled into the binary   served from disk   installed to
-   (embed.WebFS)              (webservices[].home) /var/lib/trusted-platform/public_html
+   console build output (trusted-platform-console)
+              │
+              ▼
+   pkg/webserver/embed/dist
+   (make build WITH_WEBUI=1, tag webui)
+              │
+              ▼
+   compiled into the binary (embed.WebFS)
 ```
 
 `make swagger` and `make swagger-ui` write the OpenAPI document and the Swagger
-UI to `public_html/swagger/`. The embed path does not include them.
+UI to `public_html/swagger/`. The binary does not hold them: both builds read
+them from `<home>/swagger`.
 
 A build with the `webui` tag and no `dist/index.html` does not compile, so a
 binary with the tag always has a console to serve. A build without the tag
-serves from disk.
+serves none.
+
+`platformctl iso create --webui` and the installer still copy a console to
+`/var/lib/trusted-platform/public_html`. The server does not serve that copy.
 
 ### 5.2 A request arriving at the web server
 
@@ -180,8 +190,9 @@ serves from disk.
    wildcard by one label; `hostSetMatcher`), each either the static handler
    for its directory or the unauthenticated proxy. A virtual host owns its
    Host entirely: a request for it never falls through to this server's own
-   API routes, on any surface. In a binary with an embedded console, every
-   static virtual host serves that console, not its own directory.
+   API routes, on any surface. A static virtual host serves the files of its
+   own directory below `home`, in both builds. One that names no directory of
+   its own refuses to start (`ErrVirtualHostHome`).
 5. **The surface** (`surface: full`, the default):
    - `/health`, `/health/live`, `/health/ready` — the unauthenticated health
      probes, on the root router ([`docs/health/`](../health/)).
@@ -198,7 +209,9 @@ serves from disk.
      `/api/v1/capabilities` lists what the mounted route table offers.
      The `/api/v1/quicbaas/...` routes are placeholders with no backend behind
      them, and that list reports them as blocked on integration.
-   - Everything else — the global static handler for `home` / `index`.
+   - `/swagger/...` — the API documentation from `<home>/swagger`.
+   - Everything else — the console in a `webui` build, the unknown-path answer
+     in a headless one.
 
    **`surface: edge`** mounts none of that. A public edge listener
    carries the virtual hosts above, the ACME group under `/api/v1/acme`
@@ -221,7 +234,9 @@ serves from disk.
    The listener takes the edge limits. Without a device-profile service it would mount
    nothing, and it refuses to start (`ErrProvisioningSurfaceEmpty`).
 
-Static serving resolves in this order: rewrite rules → exact file → directory
+A path that no route claims resolves in this order: rewrite rules → `/swagger/`
+→ the console. The console and a virtual host resolve a file in this order:
+exact file → directory
 index → non-SPA exclusion (JSON or plain 404) → `__placeholder__` fallback →
 SPA index → 404. The embedded console differs in one point: a directory
 without an index file answers 404 at once.
@@ -310,13 +325,12 @@ answers `401` and the client logs in again
    `421` for a host outside `servedHosts()`. Virtual-host dispatch is by
    `Host`, so a misconfigured host list is a routing question, not an
    authorization one.
-4. **Filesystem serving.** Request paths are `filepath.Clean`ed and joined onto
-   the configured root; on the embedded path the FS is a `fs.Sub` of the
-   compiled `dist/`. Directories outside the root are not reachable through
-   either path.
-5. **The embedded bundle is part of the binary.** With `WITH_WEBUI=1` a
-   measurement of the binary covers the UI. Serving from `public_html` on disk
-   leaves the UI outside that measurement.
+4. **Filesystem serving.** Start-up keeps the directory of a virtual host below
+   the listener's `home`. Its files and the documentation are read through an
+   `os.Root`, which refuses a name with `..` and a link that leaves the
+   directory. The console is a `fs.Sub` of the compiled `dist/`.
+5. **The console is part of the binary.** A measurement of a `webui` binary
+   covers its console, and no console is served from outside that measurement.
 6. **Default index generation.** `ensureDirectoryExists` creates a missing
    virtual-host directory and writes a placeholder index file where none
    exists. A typo in a virtual host's `home` produces a working "Welcome to …" page rather than an error.
@@ -328,8 +342,8 @@ answers `401` and the client logs in again
 - **It does not authenticate the virtual-host reverse proxy.** §4.1.
 - **It does not serve anything but the HTTPS redirect on the plain port** when
   a TLS port exists; `port: 0` disables the plain listener entirely.
-- **It does not hot-reload the console.** Embedded assets change with the
-  binary; disk assets change when you copy files.
+- **It does not hot-reload the console.** The console changes with the binary;
+  the pages of a virtual host and the documentation change when you copy files.
 - **It does not own the API it serves.** Route groups belong to their features.
 - **It does not offer a CLI of its own.** [cli.md](cli.md).
 - **It does not expose any of its own behavior on gRPC, QUIC, Unix, MCP or the

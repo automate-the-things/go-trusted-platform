@@ -19,7 +19,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"testing/fstest"
 	"time"
 
 	"github.com/gorilla/mux"
@@ -27,7 +26,6 @@ import (
 	trustedca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/acme"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/channelbind"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/webserver/embed"
 	v1 "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/jwt"
 	"github.com/quic-go/quic-go/http3"
@@ -199,76 +197,6 @@ func TestCoverage964_BuildTLSConfig(t *testing.T) {
 		var target errCA964
 		require.ErrorAs(t, err, &target)
 	})
-}
-
-// useWebFS964 swaps the embedded frontend for an in-memory one.
-func useWebFS964(t *testing.T) {
-	t.Helper()
-	previous := embed.WebFS
-	t.Cleanup(func() { embed.WebFS = previous })
-	embed.WebFS = fstest.MapFS{
-		"index.html":                         {Data: []byte("root-index")},
-		"app.js":                             {Data: []byte("app-js")},
-		"new.html":                           {Data: []byte("rewritten")},
-		"docs/index.html":                    {Data: []byte("docs-index")},
-		"devices/__placeholder__/index.html": {Data: []byte("device-placeholder")},
-	}
-}
-
-func TestCoverage964_ServeEmbeddedFiles(t *testing.T) {
-	useWebFS964(t)
-	server := newMinimalServer(t)
-	rules := []*v1.RewriteRule{
-		{Pattern: "(", Target: "/never.html"},
-		{Pattern: "^/old$", Target: "/new.html"},
-	}
-	handler := server.serveEmbeddedFiles("index.html", rules)
-
-	tests := []struct {
-		name   string
-		path   string
-		status int
-		body   string
-	}{
-		{name: "root serves the index", path: "/", status: http.StatusOK, body: "root-index"},
-		{name: "file", path: "/app.js", status: http.StatusOK, body: "app-js"},
-		{name: "directory serves its index", path: "/docs", status: http.StatusOK, body: "docs-index"},
-		{name: "rewrite rule", path: "/old", status: http.StatusOK, body: "rewritten"},
-		{name: "dynamic route placeholder", path: "/devices/abc123", status: http.StatusOK, body: "device-placeholder"},
-		{name: "SPA fallback", path: "/settings/profile", status: http.StatusOK, body: "root-index"},
-		{name: "missing API path is a 404", path: "/api/v1/missing", status: http.StatusNotFound},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			rec := httptest.NewRecorder()
-			handler(rec, httptest.NewRequest(http.MethodGet, tt.path, nil))
-
-			assert.Equal(t, tt.status, rec.Code)
-			if tt.body != "" {
-				assert.Equal(t, tt.body, rec.Body.String())
-			}
-			assert.NotContains(t, rec.Body.String(), "never")
-		})
-	}
-}
-
-func TestCoverage964_ServeEmbeddedFileMissingIs404(t *testing.T) {
-	useWebFS964(t)
-	server := newMinimalServer(t)
-	rec := httptest.NewRecorder()
-
-	server.serveEmbeddedFile(rec, httptest.NewRequest(http.MethodGet, "/gone", nil), "gone.html")
-
-	assert.Equal(t, http.StatusNotFound, rec.Code)
-}
-
-func TestCoverage964_FindPlaceholderFallback(t *testing.T) {
-	useWebFS964(t)
-
-	assert.Equal(t, "devices/__placeholder__/index.html", findPlaceholderFallback("devices/abc", "index.html"))
-	assert.Equal(t, "devices/__placeholder__/index.html", findPlaceholderFallback("devices/abc/", "index.html"))
-	assert.Empty(t, findPlaceholderFallback("", "index.html"))
-	assert.Empty(t, findPlaceholderFallback("zones/abc", "index.html"))
 }
 
 func TestCoverage964_EnsureDirectoryExists(t *testing.T) {
@@ -645,17 +573,6 @@ func TestCoverage964_RunBuildsRoutesUntilShutdown(t *testing.T) {
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://other.example.com/", nil))
 	assert.Equal(t, http.StatusMisdirectedRequest, rec.Code, "an edge listener refuses hosts it does not serve")
-}
-
-func TestCoverage964_ServeEmbeddedFileDirectoryServesItsIndex(t *testing.T) {
-	useWebFS964(t)
-	server := newMinimalServer(t)
-	rec := httptest.NewRecorder()
-
-	server.serveEmbeddedFile(rec, httptest.NewRequest(http.MethodGet, "/docs/", nil), "docs")
-
-	assert.Equal(t, http.StatusOK, rec.Code)
-	assert.Equal(t, "docs-index", rec.Body.String())
 }
 
 func TestCoverage964_BuildTLSConfigCrossSign(t *testing.T) {
