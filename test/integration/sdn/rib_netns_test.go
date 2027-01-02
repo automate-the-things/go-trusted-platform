@@ -59,10 +59,17 @@ type ribProcess struct {
 
 func startRIB(t *testing.T, ns netns.NsHandle, dir string) *ribProcess {
 	t.Helper()
+	return startRIBFor(t, ns, dir, "datapath", rib.Tunnels)
+}
+
+// startRIBFor starts a rib whose one producer is this test process, under the
+// name the gateway gives that producer's process.
+func startRIBFor(t *testing.T, ns netns.NsHandle, dir, process string, producer rib.Producer) *ribProcess {
+	t.Helper()
 	p := &ribProcess{served: make(chan error, 1)}
 	inNS(t, ns, func() {
 		owner, err := rib.New(rib.Config{
-			Producers:  []rib.ProducerConfig{{Producer: rib.Tunnels}},
+			Producers:  []rib.ProducerConfig{{Producer: producer}},
 			RecordPath: filepath.Join(dir, "rib.json"),
 			Logger:     slog.New(slog.NewTextHandler(os.Stderr, nil)),
 		})
@@ -79,14 +86,14 @@ func startRIB(t *testing.T, ns netns.NsHandle, dir string) *ribProcess {
 	identity, err := ipc.NewIdentity(nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = identity.Close() })
-	require.NoError(t, identity.SetPeers(map[string]peercred.PidfdIdentity{"datapath": self}))
+	require.NoError(t, identity.SetPeers(map[string]peercred.PidfdIdentity{process: self}))
 
 	node, err := gateway.NewGateway(&gateway.GatewayConfig{Enabled: true, ID: "rib-netns"})
 	require.NoError(t, err)
 	p.server = ipc.NewServer(node, ipc.Policy{
 		ControlUIDs:    []uint32{uint32(os.Getuid())},
 		Identity:       identity,
-		RouteProducers: map[string]rib.Producer{"datapath": rib.Tunnels},
+		RouteProducers: map[string]rib.Producer{process: producer},
 	})
 	p.server.SetServices(ipc.Services{Routes: func() (ipc.RouteOwner, error) { return p.owner, nil }})
 	require.NoError(t, p.server.Listen(filepath.Join(dir, "rib.sock"), 0o600, -1))
