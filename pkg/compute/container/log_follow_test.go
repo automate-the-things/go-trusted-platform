@@ -144,7 +144,8 @@ func TestLogs_FollowEnds(t *testing.T) {
 
 func TestLogs_FollowReadsAnIdleLogOnce(t *testing.T) {
 	idle := func(b *stepBackend) { b.cut = len(b.stdout) }
-	orch, b, id := newFollowed(t, idle, idle, end)
+	still := func(*stepBackend) {}
+	orch, b, id := newFollowed(t, idle, still, end)
 	b.stdout = "out 1\n"
 	assert.Equal(t, "out 1\n", follow(t, orch, id, LogOptions{Stdout: true}))
 	assert.Equal(t, 2, b.whole, "the first look and the one after the end")
