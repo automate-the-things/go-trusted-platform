@@ -159,7 +159,8 @@ func createOwnBundle(t *testing.T, ctx context.Context, cmd VTPMCommands) string
 
 // testPagesAcrossForeignBundles creates bundles of both tenants until their IDs
 // lie between each other in the order of the list, and requires small pages at
-// successive offsets to give each tenant each of its own bundles once.
+// successive offsets to give each tenant each of its own bundles once. No
+// adapter cuts a list, so each page is as the server sent it.
 func testPagesAcrossForeignBundles(t *testing.T, ctx context.Context, system, foreign VTPMCommands) {
 	t.Helper()
 	const pageSize, ownAtLeast, changesAtLeast = 2, 3, 3
@@ -181,7 +182,8 @@ func testPagesAcrossForeignBundles(t *testing.T, ctx context.Context, system, fo
 		for offset := 0; ; offset += pageSize {
 			page, err := cmd.ListBundles(ctx, ListBundlesOptions{Limit: pageSize, Offset: offset})
 			require.NoError(t, err, "%s list at offset %d", cmd.Name(), offset)
-			require.LessOrEqual(t, len(page.Bundles), pageSize, cmd.Name())
+			require.LessOrEqual(t, len(page.Bundles), pageSize, "%s page at offset %d", cmd.Name(), offset)
+			require.Equal(t, len(page.Bundles), page.Total, "%s total at offset %d", cmd.Name(), offset)
 			for _, bundle := range page.Bundles {
 				seen[bundle.ID]++
 			}

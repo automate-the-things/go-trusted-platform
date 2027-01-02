@@ -85,6 +85,9 @@ empty key, or a `device_profile_id` that is not an unsigned integer, is 400.
 Create accepts `device_profile_id`, but the manifest does not record it: a reply
 leaves the field out, and a list filtered on it is empty.
 
+The QUIC list request (`VTPMList`) takes `mode`, `limit` and `offset`. A request
+without `limit` lists every bundle.
+
 The REST create bodies are flat and snake_case (`mode`, `hostname`,
 `ek_algorithm`, `secure_boot_enabled`, `labels`, `template_id`,
 `device_profile_id`; a template takes `id`, `description`, `ek_algorithm`,

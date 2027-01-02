@@ -87,7 +87,9 @@ func (m *quicMockVTPMService) DeleteBundle(ctx context.Context, id string) error
 func (m *quicMockVTPMService) ListBundles(ctx context.Context, opts *vtpm.ListOptions) ([]*vtpm.Bundle, error) {
 	bundles := make([]*vtpm.Bundle, 0, len(m.bundles))
 	for _, b := range m.bundles {
-		bundles = append(bundles, withMockRuntime(m, b))
+		if opts == nil || opts.Mode == "" || b.Mode == opts.Mode {
+			bundles = append(bundles, withMockRuntime(m, b))
+		}
 	}
 	return bundles, nil
 }

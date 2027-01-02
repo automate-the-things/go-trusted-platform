@@ -218,7 +218,9 @@ type quicVTPMDeleteBundleResp struct {
 
 // ListBundles request matches daemon VTPMListRequest
 type quicVTPMListBundlesReq struct {
-	Mode string `codec:"mode"`
+	Mode   string `codec:"mode"`
+	Limit  int    `codec:"limit"`
+	Offset int    `codec:"offset"`
 }
 
 type quicVTPMBundleSummary struct {
@@ -849,12 +851,12 @@ func (q *QUICAdapter) DeleteBundle(ctx context.Context, opts DeleteBundleOptions
 	return &DeleteBundleResult{Success: deleteResp.Deleted}, nil
 }
 
-// ListBundles lists bundles via QUIC.
-// The server does not support pagination natively, so limit and offset
-// are applied client-side after receiving the full result set.
+// ListBundles lists bundles via QUIC. The result is the page of the server.
 func (q *QUICAdapter) ListBundles(ctx context.Context, opts ListBundlesOptions) (*ListBundlesResult, error) {
 	req := &quicVTPMListBundlesReq{
-		Mode: string(opts.Mode),
+		Mode:   string(opts.Mode),
+		Limit:  opts.Limit,
+		Offset: opts.Offset,
 	}
 
 	resp, err := q.sendRequest(ctx, quicwire.OpVTPMList, req)
@@ -882,23 +884,9 @@ func (q *QUICAdapter) ListBundles(ctx context.Context, opts ListBundlesOptions) 
 		})
 	}
 
-	total := len(allBundles)
-
-	// Apply client-side offset
-	if opts.Offset > 0 && opts.Offset < len(allBundles) {
-		allBundles = allBundles[opts.Offset:]
-	} else if opts.Offset >= len(allBundles) {
-		allBundles = nil
-	}
-
-	// Apply client-side limit
-	if opts.Limit > 0 && opts.Limit < len(allBundles) {
-		allBundles = allBundles[:opts.Limit]
-	}
-
 	return &ListBundlesResult{
 		Bundles: allBundles,
-		Total:   total,
+		Total:   listResp.Total,
 	}, nil
 }
 
