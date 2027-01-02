@@ -262,7 +262,7 @@ type mockServiceProvider struct {
 	// Container
 	containerCreateFunc func(ctx context.Context, name string, image string, config map[string]interface{}) (interface{}, error)
 	containerStartFunc  func(ctx context.Context, id string) error
-	containerStopFunc   func(ctx context.Context, id string, timeout int) error
+	containerStopFunc   func(ctx context.Context, id string, timeout uint32) error
 	containerRemoveFunc func(ctx context.Context, id string, force bool) error
 	containerGetFunc    func(ctx context.Context, id string) (interface{}, error)
 	containerListFunc   func(ctx context.Context, all bool, filters map[string][]string, limit int) ([]interface{}, error)
@@ -2090,7 +2090,7 @@ func (m *mockServiceProvider) ContainerStart(ctx context.Context, id string) err
 	return nil
 }
 
-func (m *mockServiceProvider) ContainerStop(ctx context.Context, id string, timeout int) error {
+func (m *mockServiceProvider) ContainerStop(ctx context.Context, id string, timeout uint32) error {
 	if m.containerStopFunc != nil {
 		return m.containerStopFunc(ctx, id, timeout)
 	}

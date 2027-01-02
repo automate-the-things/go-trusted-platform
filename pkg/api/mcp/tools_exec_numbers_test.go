@@ -16,7 +16,9 @@ package mcp
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"math"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -67,7 +69,7 @@ func newNumberRecordingRegistry(record func(value interface{})) *ToolRegistry {
 		record(extendDays)
 		return map[string]interface{}{}, nil
 	}
-	p.containerStopFunc = func(_ context.Context, _ string, timeout int) error {
+	p.containerStopFunc = func(_ context.Context, _ string, timeout uint32) error {
 		record(timeout)
 		return nil
 	}
@@ -95,7 +97,6 @@ func TestExecToolsNumberArguments(t *testing.T) {
 	onePCR := func(args map[string]interface{}, value interface{}) {
 		args["pcrs"] = []interface{}{float64(0), value}
 	}
-	pcrIndex := func(args map[string]interface{}, value interface{}) { args["pcr_index"] = value }
 	container := map[string]interface{}{"id": "c-7"}
 
 	runNumberArgCases(t, newNumberRecordingRegistry, []numberArgCase{
@@ -104,22 +105,57 @@ func TestExecToolsNumberArguments(t *testing.T) {
 		{tool: "vtpm_seal", arg: "pcrs", put: onePCR, above: float64(24), decimal: "[0 7]", missing: "[]"},
 		{tool: "vtpm_bundle_seal", arg: "pcrs", put: onePCR, above: float64(24), decimal: "[0 7]", missing: "[]"},
 		{tool: "vtpm_extend_pcr", arg: "pcr", above: float64(24), missing: "0"},
-		{tool: "vtpm_bundle_pcr_extend", arg: "pcr", put: pcrIndex, above: float64(24), missing: "0"},
+		{tool: "vtpm_bundle_pcr_extend", arg: "pcr_index", above: float64(24), missing: "0"},
 		{tool: "vtpm_read_pcr", arg: "pcr", above: float64(24), missing: "0"},
-		{tool: "vtpm_bundle_pcr_read", arg: "pcr", put: pcrIndex, above: float64(24), missing: "0"},
+		{tool: "vtpm_bundle_pcr_read", arg: "pcr_index", above: float64(24), missing: "0"},
 		{tool: "dns_add_record", arg: "ttl", above: aboveInt32, missing: "300"},
-		{tool: "sdn_create_vlan", arg: "vlan_id", above: float64(math.MaxUint32 + 1), missing: "0"},
-		{tool: "sdn_delete_vlan", arg: "vlan_id", above: float64(math.MaxUint32 + 1), missing: "0"},
+		{tool: "sdn_create_vlan", arg: "vlan_id", above: float64(4096), missing: "0"},
+		{tool: "sdn_delete_vlan", arg: "vlan_id", above: float64(4096), missing: "0"},
 		{tool: "ca_sign_csr", arg: "valid_days", above: aboveInt32, missing: "0"},
 		{tool: "ca_revoke", arg: "reason", above: float64(11), digits: "4", missing: "0"},
 		{tool: "ca_renew", arg: "extend_days", above: aboveInt32, missing: "365"},
-		{tool: "container_stop", arg: "timeout", args: container, above: aboveInt32, missing: "10"},
-		{tool: "container_list", arg: "limit", above: aboveInt32, missing: "50"},
+		{tool: "container_stop", arg: "timeout", args: container, above: float64(math.MaxUint32 + 1), missing: "10"},
+		{tool: "container_list", arg: "limit", above: float64(math.MaxInt), missing: "50"},
 	})
 	runNumberArgCases(t, newCAIssueRecordingRegistry(func(req *CAIssueRequest) int { return req.ValidDays }),
 		[]numberArgCase{{tool: "ca_issue", arg: "valid_days", above: aboveInt32, missing: "365"}})
 	runNumberArgCases(t, newCAIssueRecordingRegistry(func(req *CAIssueRequest) int { return req.MaxPathLen }),
 		[]numberArgCase{{tool: "ca_issue", arg: "max_path_len", above: aboveInt32, missing: "0"}})
+}
+
+// TestExecToolsTakeTheLargestNumbers checks that the upper end of each
+// service's own range reaches the service unchanged.
+func TestExecToolsTakeTheLargestNumbers(t *testing.T) {
+	for _, tc := range []struct {
+		tool, arg string
+		want      string
+	}{
+		{"sdn_create_vlan", "vlan_id", "4095"},
+		{"sdn_delete_vlan", "vlan_id", "4095"},
+		{"container_stop", "timeout", "2147483648"},
+		{"container_stop", "timeout", "4294967295"},
+		{"container_list", "limit", strconv.Itoa(math.MaxInt)},
+	} {
+		t.Run(tc.tool+"/"+tc.want, func(t *testing.T) {
+			received, rpcErr := callRaw(t, newNumberRecordingRegistry, tc.tool,
+				map[string]interface{}{"id": "c-7", tc.arg: json.Number(tc.want)})
+			require.Nil(t, rpcErr)
+			assert.Equal(t, []string{tc.want}, received)
+		})
+	}
+}
+
+// TestSDNVLANToolsRefuseVLANZero checks that a VLAN ID of 0 the caller sent is
+// refused before the service is asked.
+func TestSDNVLANToolsRefuseVLANZero(t *testing.T) {
+	for _, tool := range []string{"sdn_create_vlan", "sdn_delete_vlan"} {
+		for _, vlanID := range []interface{}{float64(0), "0", json.Number("0.0")} {
+			received, rpcErr := callRaw(t, newNumberRecordingRegistry, tool, map[string]interface{}{"vlan_id": vlanID})
+			require.NotNilf(t, rpcErr, "%s vlan_id %v", tool, vlanID)
+			assert.Contains(t, rpcErr.Message, "vlan_id must be between 1 and 4095")
+			assert.Emptyf(t, received, "%s vlan_id %v must not reach the service", tool, vlanID)
+		}
+	}
 }
 
 // TestCARevokeRefusesTheUnassignedReason checks that 7, the one value inside

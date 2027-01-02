@@ -87,9 +87,9 @@ func (r *ToolRegistry) executeVTPMStop(ctx context.Context, args map[string]inte
 	return map[string]interface{}{"success": true, "bundle_id": name, "stopped": true}, nil
 }
 
-// pcrArg reads pcr. A missing one is PCR 0.
-func pcrArg(args map[string]interface{}) (int, error) {
-	pcr, err := uintArgUpTo(args, "pcr", config.MaxPCRIndex)
+// pcrArg reads the PCR index the tool calls key. A missing one is PCR 0.
+func pcrArg(args map[string]interface{}, key string) (int, error) {
+	pcr, err := uintArgUpTo(args, key, config.MaxPCRIndex)
 	return int(pcr), err
 }
 
@@ -191,8 +191,17 @@ func (r *ToolRegistry) executeVTPMUnseal(ctx context.Context, args map[string]in
 }
 
 func (r *ToolRegistry) executeVTPMExtendPCR(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	return r.vtpmExtendPCR(ctx, args, "pcr")
+}
+
+func (r *ToolRegistry) executeVTPMBundleExtendPCR(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	return r.vtpmExtendPCR(ctx, args, "pcr_index")
+}
+
+// vtpmExtendPCR extends the PCR whose index the tool calls pcrKey.
+func (r *ToolRegistry) vtpmExtendPCR(ctx context.Context, args map[string]interface{}, pcrKey string) (interface{}, error) {
 	name := getString(args, "name")
-	pcr, err := pcrArg(args)
+	pcr, err := pcrArg(args, pcrKey)
 	if err != nil {
 		return nil, err
 	}
@@ -210,8 +219,17 @@ func (r *ToolRegistry) executeVTPMExtendPCR(ctx context.Context, args map[string
 }
 
 func (r *ToolRegistry) executeVTPMReadPCR(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	return r.vtpmReadPCR(ctx, args, "pcr")
+}
+
+func (r *ToolRegistry) executeVTPMBundleReadPCR(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	return r.vtpmReadPCR(ctx, args, "pcr_index")
+}
+
+// vtpmReadPCR reads the PCR whose index the tool calls pcrKey.
+func (r *ToolRegistry) vtpmReadPCR(ctx context.Context, args map[string]interface{}, pcrKey string) (interface{}, error) {
 	name := getString(args, "name")
-	pcr, err := pcrArg(args)
+	pcr, err := pcrArg(args, pcrKey)
 	if err != nil {
 		return nil, err
 	}
@@ -745,15 +763,31 @@ func (r *ToolRegistry) executeSDNFlushFlows(ctx context.Context, args map[string
 
 // SDN VLAN execution handlers
 
+// maxVLANID is the largest VLAN ID the SDN service takes.
+const maxVLANID = 4095
+
+// vlanIDArg reads vlan_id. One the caller sent is between 1 and maxVLANID; a
+// missing one is 0, which the service answers.
+func vlanIDArg(args map[string]interface{}) (int, error) {
+	vlanID, err := uintArgUpTo(args, "vlan_id", maxVLANID)
+	if err != nil {
+		return 0, err
+	}
+	if vlanID == 0 && args["vlan_id"] != nil {
+		return 0, ErrInvalidArgument{Msg: fmt.Sprintf("vlan_id must be between 1 and %d", maxVLANID)}
+	}
+	return int(vlanID), nil
+}
+
 func (r *ToolRegistry) executeSDNCreateVLAN(ctx context.Context, args map[string]interface{}) (interface{}, error) {
 	bridgeName := getString(args, "bridge_name")
-	vlanID, err := uintArgUpTo(args, "vlan_id", math.MaxUint32)
+	vlanID, err := vlanIDArg(args)
 	if err != nil {
 		return nil, err
 	}
 	name := getString(args, "name")
 
-	vlan, err := r.service.SDNCreateVLAN(ctx, bridgeName, int(vlanID), name)
+	vlan, err := r.service.SDNCreateVLAN(ctx, bridgeName, vlanID, name)
 	if err != nil {
 		return nil, err
 	}
@@ -762,12 +796,12 @@ func (r *ToolRegistry) executeSDNCreateVLAN(ctx context.Context, args map[string
 
 func (r *ToolRegistry) executeSDNDeleteVLAN(ctx context.Context, args map[string]interface{}) (interface{}, error) {
 	bridgeName := getString(args, "bridge_name")
-	vlanID, err := uintArgUpTo(args, "vlan_id", math.MaxUint32)
+	vlanID, err := vlanIDArg(args)
 	if err != nil {
 		return nil, err
 	}
 
-	if err := r.service.SDNDeleteVLAN(ctx, bridgeName, int(vlanID)); err != nil {
+	if err := r.service.SDNDeleteVLAN(ctx, bridgeName, vlanID); err != nil {
 		return nil, err
 	}
 	return map[string]interface{}{"success": true}, nil
@@ -1679,7 +1713,7 @@ func (r *ToolRegistry) executeContainerStop(ctx context.Context, args map[string
 		return nil, ErrContainerIDRequired
 	}
 
-	timeout, err := int32Arg(args, "timeout")
+	timeout, err := uintArgUpTo(args, "timeout", math.MaxUint32)
 	if err != nil {
 		return nil, err
 	}
@@ -1687,7 +1721,7 @@ func (r *ToolRegistry) executeContainerStop(ctx context.Context, args map[string
 		timeout = 10
 	}
 
-	if err := r.service.ContainerStop(ctx, id, int(timeout)); err != nil {
+	if err := r.service.ContainerStop(ctx, id, uint32(timeout)); err != nil {
 		return nil, err
 	}
 	return map[string]interface{}{"success": true}, nil
@@ -1722,9 +1756,12 @@ func (r *ToolRegistry) executeContainerGet(ctx context.Context, args map[string]
 
 func (r *ToolRegistry) executeContainerList(ctx context.Context, args map[string]interface{}) (interface{}, error) {
 	all := getBool(args, "all")
-	limit, err := listLimitArg(args)
+	limit, err := uintArgUpTo(args, "limit", math.MaxInt)
 	if err != nil {
 		return nil, err
+	}
+	if limit == 0 {
+		limit = 50
 	}
 
 	// Parse filters from map[string]interface{} to map[string][]string
@@ -1746,7 +1783,7 @@ func (r *ToolRegistry) executeContainerList(ctx context.Context, args map[string
 		}
 	}
 
-	containers, err := r.service.ContainerList(ctx, all, filters, limit)
+	containers, err := r.service.ContainerList(ctx, all, filters, int(limit))
 	if err != nil {
 		return nil, err
 	}

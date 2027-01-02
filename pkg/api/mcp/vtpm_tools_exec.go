@@ -55,12 +55,12 @@ var vtpmBundleAliases = map[string]vtpmBundleAlias{
 		renames: map[string]string{"bundle_id": "name"},
 	},
 	"vtpm_bundle_pcr_read": {
-		twin:    (*ToolRegistry).executeVTPMReadPCR,
-		renames: map[string]string{"bundle_id": "name", "pcr_index": "pcr"},
+		twin:    (*ToolRegistry).executeVTPMBundleReadPCR,
+		renames: map[string]string{"bundle_id": "name"},
 	},
 	"vtpm_bundle_pcr_extend": {
-		twin:    (*ToolRegistry).executeVTPMExtendPCR,
-		renames: map[string]string{"bundle_id": "name", "pcr_index": "pcr"},
+		twin:    (*ToolRegistry).executeVTPMBundleExtendPCR,
+		renames: map[string]string{"bundle_id": "name"},
 	},
 	"vtpm_bundle_seal": {
 		twin:    (*ToolRegistry).executeVTPMSeal,
