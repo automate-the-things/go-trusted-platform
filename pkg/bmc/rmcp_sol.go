@@ -592,6 +592,7 @@ func (sol *SOLSession) Deactivate(ctx context.Context) error {
 	// swallowed by the loop as a non-SOL datagram.
 	close(sol.done)
 	sol.waitLoop()
+	sol.waitWriter()
 
 	// Best-effort deactivate: skip if the underlying connection is gone.
 	if sol.session.conn != nil && !sol.session.closed.Load() {
@@ -685,6 +686,16 @@ func (sol *SOLSession) waitLoop() {
 		case <-wake.C:
 		}
 	}
+}
+
+// waitWriter returns once no write runs. The BMC drops a packet that arrives
+// after its successor, so the last packet of a write has to leave before
+// Deactivate Payload gets its number. The caller has closed done, which ends a
+// write that waits, and has cleared active, which refuses a later one.
+func (sol *SOLSession) waitWriter() {
+	sol.logger.Debug("bmc: SOL close waits for the writer")
+	sol.writeMu.Lock()
+	defer sol.writeMu.Unlock()
 }
 
 // Close deactivates the SOL payload and cleans up resources.
