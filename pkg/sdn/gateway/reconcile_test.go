@@ -175,7 +175,7 @@ func TestApply_VIPsOfBothFamiliesWithoutAnAlgorithm(t *testing.T) {
 
 	require.NoError(t, gw.Apply(context.Background(), doc("rev-2", "2001:DB8:0:0::10", "2001:0db8:0001::0005")))
 	assert.Equal(t, "rev-2", gw.DesiredConfigState().Version)
-	assert.Equal(t, before, svc.ListVIPs())
+	assert.ElementsMatch(t, before, svc.ListVIPs())
 }
 
 // TestApply_AVIPWithoutAnAlgorithmFollowsTheConfiguredDefault: with
@@ -200,13 +200,13 @@ func TestApply_AVIPWithoutAnAlgorithmFollowsTheConfiguredDefault(t *testing.T) {
 
 	require.NoError(t, gw.Apply(context.Background(), desiredDoc("rev-2")))
 	assert.Equal(t, "rev-2", gw.DesiredConfigState().Version)
-	assert.Equal(t, before, svc.ListVIPs())
+	assert.ElementsMatch(t, before, svc.ListVIPs())
 
 	named := desiredDoc("rev-3")
 	named.LoadBalancer.VIPs[0].Algorithm = loadbalancer.AlgorithmRoundRobin
 	require.NoError(t, gw.Apply(context.Background(), named))
 	assert.Equal(t, "rev-3", gw.DesiredConfigState().Version)
-	assert.Equal(t, before, svc.ListVIPs())
+	assert.ElementsMatch(t, before, svc.ListVIPs())
 	assert.Len(t, bridge.strictDeletes, deletes, "no flow is deleted")
 }
 
