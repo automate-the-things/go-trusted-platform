@@ -43,8 +43,6 @@ import (
 // the reason. A key is a path or a path.Match pattern. An entry no such suite
 // matches is stale and fails the check.
 var suitesOutside = map[string]string{
-	"cmd/yamlchk_test.go": "holds no test: a hand tool that prints the network section of a configuration file",
-
 	"pkg/api/daemon/iam_*_stub_test.go":              "needs a build without the iam tag, which no shipped binary uses",
 	"pkg/app/backends/luks_integration_test.go":      "needs root and a loop device",
 	"pkg/cli/commands/kms/key_extended_test.go":      "does not compile: it tests parsers the KMS commands no longer have and the commands of the key_safety tag",
@@ -418,6 +416,7 @@ func loadSuitePlaces(t *testing.T) (suitePlaces, string) {
 			{target: "test-fips", recipe: "$(MAKE) --no-print-directory test WITH_FIPS=1", tags: printBuildTags(t, "WITH_FIPS=1"), holds: unit},
 			{target: "test-tagged", recipe: "$(TAGGED_PKGS)", tags: with(list("TAGGED_TAGS")...), holds: inDirs(list("TAGGED_PKGS"))},
 			{target: "test-kube-reader", recipe: "cd kubernetes && ", holds: inDirs([]string{"./kubernetes/..."})},
+			{target: "test-kube-csi", recipe: "-tags kubernetes ./...", tags: []string{"kubernetes"}, holds: inDirs([]string{"./kubernetes/..."})},
 			{target: "test-sdk-go", recipe: "cd sdk/go && ", tags: base, holds: inDirs([]string{"./sdk/go/..."})},
 			{target: "integration-test-leg", tags: integration, holds: inDirs(legPackages)},
 			{target: "integration-test-diskimage-only", recipe: "$(call run-integration-suite,diskimage,", tags: integration, holds: inDirs(table["diskimage"])},

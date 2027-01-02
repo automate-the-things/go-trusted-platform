@@ -703,9 +703,9 @@ manual dispatch and on a weekly schedule.
 | `image` | docs | `make build build-no-web rpi-binaries` |
 | `build-go` | docs | `go build ./...`, the `sdk/go` build, `make sdk-consumer-check` and `make test-sdk-go` |
 | `sdkjs` | docs | `make test-sdk-js lint-sdk-js typecheck-sdk-js` |
-| `race` | docs | `make test-race`, then `make test-noopa test-nokubernetes test-nonbd test-tagged`, in 4 shards; shard 0 adds `make check-insecure-tls check-go-build-tags test-kube-reader test-webui` |
+| `race` | docs | `make test-race SHARD=n SHARDS=4`, in 4 shards |
 | `coverage` | docs | `make coverage-report`, which holds each package at its minimum (see [Coverage Requirements](#coverage-requirements)) |
-| `template-harness` | docs | Tests of the workflow itself, and `make test-scripts` |
+| `template-harness` | docs | Tests of the workflow itself |
 | `integration-image` | full | Provides the integration image, built with `make docker-build-it` when no image of the same content exists |
 | `integration-distribute` | full | Hands that image to the legs |
 | `integration` | full | One job per leg: `make integration-test-leg LEG=<n> IT_PREBUILT=1 IT_FOREIGN_BASELINE=1` (see [Legs](#legs)) |
@@ -714,8 +714,8 @@ manual dispatch and on a weekly schedule.
 | `reproducible-compare` | off a PR | `scripts/repro-compare.sh` on both legs' files: fails when one differs or names a builder's path, home, user or host |
 | `soak` | schedule, dispatch | `make integration-test` in a loop for `SOAK_MINUTES` (30) |
 
-Each test suite runs in the merge queue, runs in the nightly workflow
-(`.github/workflows/nightly.yml`), or is on a list with its reason. The lists are
+Each test suite has to run in the merge queue, run in the nightly workflow
+(`.github/workflows/nightly.yml`), or be on a list with its reason. The lists are
 `OUTSIDE_LEGS` in the integration runner, `OUTSIDE` in
 `scripts/template-suites.sh`, and `suitesOutside` in
 `pkg/arch/suiteplaces_test.go`, which fails `make test` on a suite in none of the
