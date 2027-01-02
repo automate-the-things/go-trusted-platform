@@ -413,7 +413,7 @@ true.
 - [Workload measurement reference](workload-attestation.md)
 - [The result a device receives](device-result.md) — a requirement
 - [TPM architecture](../tpm/architecture.md) and [PCR reference](../tpm/engineering.md#pcr-assignments)
-- [Attestation bundle for auditors](../attestation-api/README.md) — a requirement
+- [Attestation bundle for auditors](../attestation-api/architecture.md) — a requirement
 - [Platform anchor](../trust/architecture.md#21-platform-anchor)
 - [CA architecture](../ca/architecture.md)
 - [Security architecture](../security/architecture.md)

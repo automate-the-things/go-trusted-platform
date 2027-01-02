@@ -6,6 +6,10 @@
 The row is in progress ([SPEC](../SPEC.md)). What exists today is the policy input
 contract below; launch, appraisal and the runtime register are not built.
 
+## Scope
+
+A confidential-VM hardware class beside SEV-SNP (`sev-snp`, also planned), to be accepted on a confidential VM of the class, which may be a cloud instance. Design: [architecture](../kubernetes/architecture.md#45-isolation-per-node-confidential-vms-by-default).
+
 ## Roles
 
 | Role | Owner |
@@ -14,7 +18,9 @@ contract below; launch, appraisal and the runtime register are not built.
 | Extend the TDX runtime register | go-quicbaas `measurement-register` |
 | Launch the guest, label the node, evaluate the evidence policy | this repository |
 
-This repository never verifies a TD quote itself.
+This repository never verifies a TD quote itself: a test
+(`pkg/arch/layerguard_test.go`) refuses a direct import of the TD quote
+verification packages.
 
 ## The confidential-VM decision
 
@@ -38,3 +44,7 @@ confidential only from the platform class the verifier appraised.
 
 No code in this repository builds this input yet, so no running service
 evaluates the requirement.
+
+## Acceptance
+
+See the row `tdx` in the [feature table of the SPEC](../SPEC.md#features).

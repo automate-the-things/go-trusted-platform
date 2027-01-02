@@ -495,7 +495,7 @@ func testMACForgetNotFound(t *testing.T, ctx context.Context, adapter OverlayCom
 // platformd holds no gateway runtime and no BGP speaker: the gateway runs in
 // gatewayd, and SetGateway / SetBGPSpeaker have no production caller (#65).
 // Every gateway and BGP verb therefore answers the typed "not configured"
-// refusal on every transport (docs/bgp/api.md §2, docs/gateway/engineering.md
+// refusal on every transport (docs/sdn/bgp/api.md §2, docs/gateway/engineering.md
 // "BGP operator verbs in platformd"). These subtests pin that contract: a
 // verb that succeeded, or failed any other way, is a regression.
 
@@ -588,7 +588,7 @@ func testBGPAnnounceWithdraw(t *testing.T, ctx context.Context, adapter OverlayC
 
 func testBGPAnnounceInvalidPrefix(t *testing.T, ctx context.Context, adapter OverlayCommands) {
 	// The write verbs validate their arguments before they look for a
-	// speaker (docs/bgp/api.md §2), so a malformed prefix is refused as
+	// speaker (docs/sdn/bgp/api.md §2), so a malformed prefix is refused as
 	// invalid, never as "not configured".
 	result, err := adapter.BGPAnnounce(ctx, BGPAnnounceOptions{
 		Prefix:  "invalid-prefix",
@@ -1094,7 +1094,7 @@ func isNotConfiguredOnPlatformd(err error) bool {
 
 // requireNotConfiguredOnPlatformd fails unless the gateway or BGP verb op was
 // refused as not configured, the documented answer of platformd
-// (docs/bgp/api.md §2).
+// (docs/sdn/bgp/api.md §2).
 func requireNotConfiguredOnPlatformd(t *testing.T, op string, result any, err error) {
 	t.Helper()
 	if err == nil {

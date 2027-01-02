@@ -322,13 +322,13 @@ Five gRPC RPCs stream and have **no non-streaming equivalent**:
 - `AttachContainer` → `stream ConsoleOutput`
 - `GetContainerLogs` → `stream LogEntry`
 
-The QUIC layer's own comment records the consequence: *"interactive console and
-log-follow remain streaming-only and daemon-native"*
+The QUIC layer's own comment records the consequence: *"The interactive console
+and the log follow remain streaming-only and daemon-native"*
 (`sdk/go/wire/quicwire/vm_ops_opcodes.go`). A console session is not available over
 REST or MCP, and will not be — it is not a gap to close by adding a route.
 
-A VM's log can be read in pages inside the package: `VMLogReader.ReadVMLogs`
-([§8](#8-observability)). No RPC or route serves it yet.
+A VM's log can be read in pages: `VMLogReader.ReadVMLogs` ([§8](#8-observability)).
+Every transport serves it; see [api.md](api.md) §5.
 
 ## 7. Test strategy
 
@@ -1579,7 +1579,7 @@ message VMMigrationSpec {
   string network_mode = 8;
   string mac_address  = 9;
   string arch         = 10;  // source guest arch: "x86_64" | "aarch64"; empty = x86_64
-  repeated VMMigrationInterface interfaces = 11;  // every interface, the management interface first
+  repeated VMMigrationInterface interfaces = 11;  // every interface, the management interface first; empty = the one interface of network_mode and mac_address
 }
 
 message VMMigrationInterface {
@@ -1896,7 +1896,10 @@ launches swtpm whenever the instance holds one, so setting `instance.Config.TPME
 #### VM Exit
 
 A background goroutine waits for the QEMU process. When it exits, the goroutine
-stops swtpm and records the exit on the instance.
+stops swtpm and then records the exit on the instance. QEMU ends its swtpm when it
+quits, so the goroutine calls `Stop` on an swtpm that no longer runs too: that
+copies the TPM state back, and the VM can start again. Delete and `Close` do the
+same.
 
 #### Error Handling
 
@@ -1992,7 +1995,12 @@ When it does not fit, `Start` creates a private run directory with a short name
 
 - The state files are copied into it, and swtpm runs there with its socket
   (`s.sock`) and log
-- `Stop` copies the `tpm2-*` and `.lock` files back and removes the run directory
+- `Stop` copies the `tpm2-*` and `.lock` files back and removes the run
+  directory. After an swtpm that ended by itself, the next `Start` does the same
+- When the copy fails, `Stop` and `Start` return the error. The run directory
+  stays, because it holds the only copy of the newest state, and no swtpm starts
+  until the copy succeeds. The VM stays stopped meanwhile: its start and its
+  delete return the error, remove nothing, and work once the copy succeeds
 
 If that path is still too long, `Start` fails with `ErrSocketPathTooLong`; use a
 shorter compute work directory. swtpm never uses the system temporary directory.
@@ -2110,6 +2118,104 @@ Azure (build tag `azurecompute`):
 | `compute.azure.vm_size` | string | required | The VM size. It must support Trusted Launch. |
 | `compute.azure.image_reference` | string | required | The source image, as `publisher:offer:sku:version` or as a resource ID. |
 | `compute.azure.tenant_id` | string | none | The tenant that the default Azure credential chain signs in to. |
+
+## GPU assignment
+
+`VMSpec.GPUs` assigns whole GPUs to a VM by PCI address. No API, CLI verb or
+SDK call sets it today; it is a library field of `pkg/compute`.
+
+**Admission.** The create is refused when `DisableTPM` is set, when an address
+repeats, or when a device:
+
+- has a malformed address, does not exist (`ErrGPUNotFound`), is not a display controller (PCI class
+  `0x03`), or is not bound to `vfio-pci`;
+- is assigned to another VM (`ErrGPUAssigned`);
+- has an option ROM that cannot be disabled again after it is read.
+
+**Manifest.** `Instance.GPUs` holds one `AssignedGPU` per device: its address,
+vendor, device and subsystem ids, class, revision, driver, IOMMU group and,
+when the ROM is readable, the SHA-256 of the option ROM. `report_status` is
+`collected` or `unsupported`.
+
+**Report.** A `GPUAttestor` collects the device's signed report. The default,
+`PCIGPUAttestor` (`gpu_spdm.go`), finds the PCI DOE mailboxes, speaks SPDM 1.1
+or 1.2, and asks for signed measurements over a fresh 32-byte nonce;
+`SetGPUAttestor` replaces it. Before it returns a report it checks the
+certificate chain length, the root hash when the chain starts with a
+self-signed certificate, that each certificate is signed by the one before it,
+that the leaf's key fits the selected algorithm, and the leaf's signature over
+the measurement exchange (at SPDM 1.2 also over the negotiation, `vca`). It does
+not judge the vendor root: that is for whoever verifies the report.
+
+The report format is `spdm-measurements+json`: `version`, `slot`,
+`base_asym_algo`, `base_hash_algo`, `measurement_hash_algo`, and in base64
+`vca`, `measurements_request`, `measurements_response` and
+`certificate_chain`. The nonce is in `measurements_request`.
+
+`unsupported` means the device has no DOE mailbox, no SPDM on any mailbox, or
+no signed measurements on any mailbox. Every other failure refuses the GPU, so
+a report that does not verify is never recorded as `unsupported`. The error is
+`ErrGPUReportUnavailable` when a mailbox cannot be opened, no common SPDM version
+is offered, or the device serves no certificate. Writing to PCI configuration space needs `CAP_SYS_ADMIN`.
+
+**Launch register.** Before anything is provisioned, the inventories (not the
+reports) are measured into a register the orchestrator keeps in memory
+(`launch_register.go`). It starts as 32 zero bytes and is extended with
+`SHA-256(value || digest)` under the event `gpu-inventory`; the digest covers
+the canonical JSON of the inventories in address order. `LaunchRecord(ctx, id)`
+returns it. It is released when the create fails, when the VM is deleted and
+after a migration. `AttestVM` returns the vTPM quote only, not this register.
+
+---
+
+## QEMU package
+
+`pkg/qemu` builds the QEMU command line and runs the process.
+
+**Architecture profiles** (`arch.go`). `Config.Arch` selects one. The machine,
+CPU and firmware of the VMs `pkg/compute` starts are in
+[Configuration](#4-configuration); compute always uses `qcow2` disks. The
+package's own defaults are:
+
+| | x86-64 | aarch64 |
+|---|--------|---------|
+| Firmware | OVMF, as pflash | `Firmware` (U-Boot) as `-bios`, with no NVRAM file; AAVMF as pflash when `Firmware` is empty and `OVMFCode` is set |
+| Disk | AHCI `ide-hd`, `qcow2` | `virtio-blk-pci`, `raw` |
+| Boot modes | install, boot, PXE | boot, PXE; install is refused with `ErrUnsupportedBootMode` |
+
+`Config.DiskFormat` and `Config.TPMDevice` override the profile's defaults.
+`TestBuildQEMUCommand_X86Golden` pins the x86-64 command line, so a change to
+it must be deliberate.
+
+**Acceleration.** KVM is used when `EnableKVM` is set, the guest architecture
+is the host's, and `/dev/kvm` opens for reading and writing. Otherwise QEMU
+runs under TCG, and one warning names the reason when the device is unusable.
+Tests replace the probe through `Config.KVMProbe`.
+
+**UEFI variables.** With `NVRAMFormat` `qcow2`, an existing
+`nvram/OVMF_VARS.qcow2` is reused; else an existing raw `nvram/OVMF_VARS.fd` is
+converted and kept in place; only a new VM starts from the template. A failed
+conversion is an error, and its partial file is removed.
+
+**TPM and PCI devices.** The TPM arguments are added only when the swtpm socket
+exists. `Config.VFIODevices` adds one `vfio-pci` device per entry; a malformed
+or repeated address or id is refused.
+
+**Secure Boot keys.** `NewSecureBootEnroller` takes a
+`SecureBootEnrollerConfig` and needs `PK.crt`, `KEK.crt` and `DB.crt` in
+`KeysDir`. `EnrollKeys` writes them to the VM's variables, `ValidateEnrollment`
+checks them, and `IsEnrolled` and `GetEnrollmentStatus` report them.
+
+**Test harness.** `pkg/qemu/harness` holds what the callers that boot a VM
+share: `StartTPM` and `StopTPM` (state under `<WorkDir>/tpm`, initialised only
+when it is empty), `WaitForSerial` and `WaitForSerialAfter` (wait for text in
+the serial log), and `DialConsole` with `Expect`, `Send` and `SendLine`. The
+`iso` commands, `pkg/diskimage` and the integration suites use it.
+
+The unit tests need neither QEMU nor `qemu-img`; the image steps are replaced
+through the `createImage` and `convertImage` seams.
+
+---
 
 ## 10. Related
 

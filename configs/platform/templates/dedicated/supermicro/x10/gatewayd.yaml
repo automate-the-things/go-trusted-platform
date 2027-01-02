@@ -7,7 +7,7 @@
 # pkg/sdn/gateway/commands/assembly.go LoadServeConfig — `gateway:`, `sdn:`,
 # `control-plane:`, `proxy:`, `trust:` — and nothing else.
 #
-# The shape is the bring-up described in docs/operations/gateway-bringup.md:
+# The shape is the bring-up described in docs/gateway/user.md:
 # two WAN uplinks, one tunnel per uplink to an upstream relay, iBGP over the
 # tunnels, announcing nothing until the operator adds prefixes. The gateway
 # holds node address .2 on the zones it routes and answers for each zone's

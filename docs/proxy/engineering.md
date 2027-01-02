@@ -177,8 +177,10 @@ element and no `Subject=` / `URI=` elements.
    (`prevMetrics[rc.ID]`).
 6. **Listener changes take effect on the next `Start`.** `Reload` does not
    rebind; running listeners are not restarted.
-7. **`Start` is once.** `started.CompareAndSwap(false, true)`; a second call
-   returns `ErrEngineStarted`. Listeners bind **synchronously**, so
+7. **`Start` is once per run.** `started.CompareAndSwap(false, true)`; a second
+   call while the engine is started returns `ErrEngineStarted`. After a `Start`
+   that fails to bind, or after `Stop`, `started` is false again. Listeners bind
+   **synchronously**, so
    `Status().Listeners[i].BoundAddress` is valid as soon as `Start` returns
    (this is how `:0` ports are resolved).
 8. **`Stop` is idempotent and never leaks a server.** It is a no-op when not
@@ -393,13 +395,13 @@ keys, parsed by viper (`LoadServeConfig`).
 | `proxy.listeners[].tenant` | string | empty ⇒ unmetered | Names the one tenant whose traffic the listener carries: every accepted connection is metered (bytes in and out on the wire, TLS records included; connections opened and active) in that tenant's counters at point `gateway`/`<listener id>`. Leading or trailing spaces → `ErrListenerTenantInvalid`. Read with `proxysvc.Handler.TrafficCounters(tenant)` as sdk/go `metering.TrafficCounters`; the counters equal a recorded session within `metering.ByteTolerancePerConnection` per connection and direction (the closing TLS alert) |
 | `proxy.routes[]` | list | — | Static base layer; see the route keys below |
 | `proxy.pools[]` | list | — | Static base layer |
-| `proxy.defaults.attestation-max-age` | duration | — | Applied when a route sets `require-attestation` with no max age |
+| `proxy.defaults.attestation-max-age` | duration | — | Applied when a route sets `require-attestation` with no max age. When this is unset too, the gate uses 24h (`DefaultAttestationMaxAge`) |
 | `proxy.defaults.backend-zone` | string | — | Applied when a route leaves `backend-zone` empty |
 | `proxy.sync.enabled` | bool | `false` | Off ⇒ static configuration only |
 | `proxy.sync.interval` | duration | `15s` (`DefaultSyncInterval`) | Zero normalises to the default |
 | `proxy.platformd.protocol` | `unix` \| `grpc` | `unix` | Anything else → `ErrConfigInvalid` |
 | `proxy.platformd.socket` | path | `/run/platformd.sock` (`DefaultPlatformdSocket`) | `unix` protocol |
-| `proxy.platformd.grpc-addr` | host:port | — | **Required** for `grpc`; also requires `platform-ca-file:`, the platform anchor (`ErrPlatformAnchorRequiredForGRPC`) |
+| `proxy.platformd.grpc-addr` | host:port | — | **Required** for `grpc`. Every `grpc` connection to platformd also needs `platform-ca-file:`, the platform anchor (`ErrPlatformAnchorRequiredForGRPC`). With `proxy.sync.enabled` the proxy is refused at start without it; with sync off, the attestation gate's connection fails |
 | `proxy.platformd.cert-file` / `key-file` | paths | — | `grpc`: the client certificate presented to an mTLS platformd; set together. `grpc` needs this pair or `token-file` (`ErrConfigInvalid`); unloadable → `ErrPlatformdIdentityLoadFailed` |
 | `proxy.platformd.token-file` | path | — | `grpc`: the platform bearer token presented to a token platformd, re-read on every dial; empty or unreadable → `ErrPlatformdIdentityLoadFailed` |
 | `proxy.attestation.enabled` | bool | `false` | Enables the gate |

@@ -96,6 +96,12 @@ refused every call. The proto keeps a comment where they were.
 **Streaming:** `StreamEvents`, `StreamLogs`, `StreamMetrics`,
 `DumpEntityType`.
 
+`Service.PublishEvent`, `PublishLog` and `PublishMetric` feed the three live
+streams. Each subscriber has a buffer of 100 messages. Publishing never blocks:
+a message for a subscriber whose buffer is full is dropped for that subscriber.
+`EnableEvents` and `EnableMetrics` set to false refuse the matching stream and
+make its publish call do nothing.
+
 `ListEntityTypes` and `DumpEntityType` are a debugging surface — enumerate the
 stored entity types and stream a dump of one. `DumpEntityType` streams because a
 dump is unbounded. Both read every page of the entity type listing, and refuse a

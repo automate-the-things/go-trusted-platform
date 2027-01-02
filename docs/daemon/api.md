@@ -37,8 +37,8 @@ them with a typed error; none drops them silently:
 | Unix | Refuses all three with `ErrUnsupportedOption`; the daemon authenticates by `SO_PEERCRED`. |
 | Embedded | Refuses all three with `ErrUnsupportedOption`; calls never leave the process. |
 
-The SDK's floor is `Options.ClientTLSConfig`. Every TCP listener
-of the daemon (REST, gRPC and MCP, `newServerTLSConfig`) and its QUIC listener
+The SDK's floor is `Options.ClientTLSConfig`. Every TCP listener of the daemon
+(REST, gRPC and MCP, `newServerTLSConfig`) and its QUIC listener
 accept TLS 1.3 only.
 
 Connecting also proves the endpoint answers: REST probes `GET /health/live` and
@@ -99,7 +99,7 @@ init` does not use it.
 ### MCP tool results
 
 A successful `tools/call` answers an MCP 2024-11-05 `CallToolResult`. The
-tool's output, the JSON object each feature's `api-reference-mcp.md` lists, is
+tool's output, the JSON object each feature's API page describes, is
 encoded as the text of the one `text` content block
 (`mcpwire.NewCallToolResult`, `pkg/api/mcp/server.go`):
 
@@ -361,12 +361,12 @@ routes them to a dedicated handler (`pkg/api/daemon/quic_service.go`):
 | `0x6A` | `OpSDNGetTopology` | The network topology of every host (`SDNService.GetNetworkTopology`), scope `sdn:read`; the other SDN opcodes fill `0x40`–`0x4F` |
 | `0x90` | `OpClusterCategory` | Cluster; sub-opcodes `ClusterSub*` `0x01`–`0x05`, one per `ClusterService` RPC, scopes `cluster:read`/`cluster:write` ([`docs/cluster/api.md`](../cluster/api.md)) |
 | `0x99` | `OpTPM2Category` | Physical TPM |
-| `0x9A` | `OpCeremonyCategory` | Bootstrap ceremony; per-sub-opcode scopes in [`docs/cli/cli.md`](../barrier/cli.md#platformctl-ceremony) |
-| `0x9B` | `OpPIVCategory` | PIV smartcards; scopes in [`docs/cli/cli.md`](../auth/cli.md#platformctl-piv) |
+| `0x9A` | `OpCeremonyCategory` | Bootstrap ceremony; per-sub-opcode scopes in [`docs/barrier/cli.md`](../barrier/cli.md#platformctl-ceremony) |
+| `0x9B` | `OpPIVCategory` | PIV smartcards; scopes in [`docs/auth/cli.md`](../auth/cli.md#platformctl-piv) |
 | `0x9C` | `OpLUKSCategory` | LUKS volumes |
-| `0x9D` | `OpFIDO2Category` | FIDO2 tokens; scopes in [`docs/cli/cli.md`](../auth/cli.md#platformctl-fido2) |
+| `0x9D` | `OpFIDO2Category` | FIDO2 tokens; scopes in [`docs/auth/cli.md`](../auth/cli.md#platformctl-fido2) |
 | `0x9E` | `OpTenantBarrierCategory` | Per-tenant barrier |
-| `0x9F` | `OpBMCCategory` | BMC; sub-opcodes `0x01`–`0x17`, one per `BMCService` RPC ([`docs/bmc/api.md`](../bmc/api.md)) |
+| `0x9F` | `OpBMCCategory` | BMC; sub-opcodes `0x01`–`0x19`, one per `BMCService` RPC ([`docs/bmc/api.md`](../bmc/api.md)) |
 | `0xCC` | `OpSwitchCategory` | Physical switch; sub-opcodes `SwitchSub*` `0x01`–`0x05` |
 | `0xCD` | `OpKMSExtendedCategory` | KMS key-lifecycle verbs; `KMSSubSignCSR` (`0x07`) is CA Sign CSR, which requires `ca:sign-csr` (`docs/ca/api.md` §4); subs `0x08`–`0x0D` are the `DEKManagement` calls (`docs/kms/api.md` §4) |
 | `0xCE` | `OpSecretsCategory` | Secrets; sub-opcodes `SecretsSub*` `0x01`–`0x0B`: store, get, list, delete, rotation-policy set/get (`0x01`–`0x06`), then version get, version list, rotate, rollback, status (`0x07`–`0x0B`), scopes `secrets:read`/`secrets:list`/`secrets:write`/`secrets:delete` ([`docs/kms/api.md`](../kms/api.md) §4) |

@@ -918,7 +918,7 @@ func (m *MCPAdapter) PortGetStats(ctx context.Context, bridgeID, portID string) 
 func (m *MCPAdapter) FlowAdd(ctx context.Context, opts FlowAddOptions) (*FlowAddResult, error) {
 	// sdn_add_flow takes the gRPC FlowConfig fields under their proto names,
 	// with the bridge as bridge_name, and decodes them strictly
-	// (docs/sdn/api-reference-mcp.md, Flows): the flow is built exactly as the
+	// (docs/sdn/api.md, Flows): the flow is built exactly as the
 	// gRPC adapter builds it.
 	actions := make([]*platformv1.FlowAction, 0, len(opts.Actions))
 	for _, a := range opts.Actions {

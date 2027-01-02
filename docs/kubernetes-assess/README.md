@@ -26,4 +26,4 @@ The command is part of builds with the `kubernetes` tag, which is on by default.
 
 - Every object of the input has a class, and every finding that is not `native` names its field and reason.
 - An input that cannot be read in full is an error, not a partial report.
-- The classes come from one rule table, `pkg/kubemap`.
+- Today the classes come from one rule table, `pkg/kubemap`. The row is done when plugin `quicbaas.kube` serves the command and the rule table, the engine and the cluster reader (`kubernetes/`) have left this repository; see row `kubernetes-assess` of [SPEC.md](../SPEC.md).

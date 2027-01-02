@@ -28,7 +28,7 @@ const envPlatformCTL = "PLATFORMCTL_PATH"
 // testBackend is the object store backend the scenario writes to: the local
 // backend platformd configures (pkg/storage/quicbaas/config.go). The pinned
 // go-quicbaas object store has no primary backend, so every put and copy names
-// one (docs/objectstorage/api-reference.md#limits-of-the-pinned-sdk).
+// one (docs/objectstorage/api.md#10-limits-of-the-pinned-sdk).
 const testBackend = "default"
 
 // platformCTLPath returns the platformctl binary under test.

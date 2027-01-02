@@ -1,78 +1,74 @@
 # Metrics Package
 
-The `metrics` package provides comprehensive Prometheus metrics collection for the Trusted Platform daemon and API services.
-
-## Overview
-
-This package implements production-grade metrics collection with support for:
-
-- SDN operations (port state changes, flow installations)
-- Certificate operations (enrollments, revocations, validations)
-- API requests (HTTP/gRPC latency, error rates)
-- System health (daemon uptime, goroutines, memory usage)
-- TPM operations (sealing, unsealing, quote verification)
-- Storage operations (key-value and object store metrics)
+The `metrics` package defines Prometheus metrics for the SDN, certificates, the
+HTTP and gRPC APIs, the daemon, the TPM and storage, and a collector that
+serves them over HTTP. It is a library: `platformd` does not start the
+collector.
 
 ## Quick Start
 
-### Basic Usage
-
 ```go
-import "github.com/jeremyhahn/go-trusted-platform/pkg/metrics"
+package main
 
-// Create metrics configuration
-config := metrics.DefaultConfig()
-config.Port = 9090
-config.Namespace = "trusted_platform"
+import (
+	"context"
+	"log"
 
-// Create metrics collector
-collector, err := metrics.NewCollector(config)
-if err != nil {
-    log.Fatal(err)
+	"github.com/jeremyhahn/go-trusted-platform/pkg/metrics"
+)
+
+func main() {
+	config := metrics.DefaultConfig()
+	config.Port = 9090
+
+	collector, err := metrics.NewCollector(config)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	ctx := context.Background()
+	if err := collector.Start(ctx); err != nil {
+		log.Fatal(err)
+	}
+	defer func() { _ = collector.Stop(ctx) }()
+
+	m := collector.Metrics()
+
+	// Labels: port_id, from_state, to_state, bridge
+	m.SDNPortStateChanges.WithLabelValues("port1", "unauthorized", "authorized", "br0").Inc()
+	// Labels: bridge, table, priority, status
+	m.SDNFlowInstallations.WithLabelValues("br0", "0", "100", "success").Inc()
+	// Labels: ca, type, status
+	m.CertEnrollments.WithLabelValues("root-ca", "tls-server", "success").Inc()
+	// Labels: operation, ca
+	m.CertOperationDuration.WithLabelValues("enroll", "root-ca").Observe(2.5)
+	// Labels: method, path, status
+	m.HTTPRequests.WithLabelValues("GET", "/api/v1/status", "200").Inc()
+	// Labels: method, path
+	m.HTTPRequestDuration.WithLabelValues("GET", "/api/v1/status").Observe(0.025)
 }
-
-// Start metrics server
-ctx := context.Background()
-if err := collector.Start(ctx); err != nil {
-    log.Fatal(err)
-}
-defer collector.Stop(ctx)
-
-// Access metrics
-m := collector.Metrics()
-
-// Record SDN metrics
-m.SDNPortStateChanges.WithLabelValues("port1", "unauthorized", "authorized", "br0").Inc()
-m.SDNFlowInstallations.WithLabelValues("br0", "0", "100", "success").Inc()
-
-// Record certificate metrics
-m.CertEnrollments.WithLabelValues("root-ca", "tls-server", "success").Inc()
-m.CertOperationDuration.WithLabelValues("enroll", "root-ca").Observe(2.5)
-
-// Record API metrics
-m.HTTPRequests.WithLabelValues("GET", "/api/v1/status", "200").Inc()
-m.HTTPRequestDuration.WithLabelValues("GET", "/api/v1/status").Observe(0.025)
 ```
 
-### Configuration
+The collector serves the metrics at `Config.Path` and a health check at
+`/health`. `Collector.Handler` returns the metrics handler for use in another
+HTTP server.
 
-```go
-config := &metrics.Config{
-    Enabled:              true,
-    Namespace:            "trusted_platform",
-    Subsystem:            "api", // Optional subsystem
-    Path:                 "/metrics",
-    Port:                 9090,
-    Host:                 "localhost",
-    CollectInterval:      15 * time.Second,
-    EnableRuntimeMetrics: true,
-    EnableProcessMetrics: true,
-    Labels: map[string]string{
-        "environment": "production",
-        "region":      "us-west-2",
-    },
-}
-```
+## Configuration
+
+Start from `DefaultConfig()` and change the fields you need: it also sets the
+histogram buckets.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `Enabled` | `true` | When false, `New` and `NewCollector` return `ErrMetricsNotEnabled` |
+| `Namespace` | `trusted_platform` | Prefix of every metric name |
+| `Host`, `Port` | `localhost`, `9090` | Listen address |
+| `Path` | `/metrics` | Metrics endpoint |
+| `CollectInterval` | 15 s | How often the system metrics are refreshed; at least 1 s |
+| `EnableRuntimeMetrics` | `true` | Go runtime metrics |
+| `EnableProcessMetrics` | `true` | Process metrics |
+| `BucketDefaults` | `DefaultHistogramBuckets()` | Histogram buckets for latency, size and duration |
+| `Labels` | none | Constant labels on every metric |
 
 ## Metrics Categories
 
@@ -129,8 +125,8 @@ Daemon health and resource usage:
 - `trusted_platform_system_service_status` - Service running status (1=running, 0=stopped)
 - `trusted_platform_system_goroutines` - Goroutine count
 - `trusted_platform_system_memory_bytes` - Memory usage by type
-- `trusted_platform_system_cpu_usage_percent` - CPU usage
-- `trusted_platform_system_open_fds` - Open file descriptors
+- `trusted_platform_system_cpu_usage_percent` - CPU usage (the collector does not set it)
+- `trusted_platform_system_open_fds` - Open file descriptors (always 0; use `process_open_fds`)
 - `trusted_platform_system_database_connections` - Database connection pool stats
 - `trusted_platform_system_cache_operations_total` - Cache hit/miss count
 - `trusted_platform_system_errors_total` - System errors by component
@@ -322,48 +318,26 @@ histogram_quantile(0.95,
 trusted_platform_system_memory_bytes{type="heap_alloc"}
 ```
 
-## Architecture
-
-The metrics package follows best practices:
-
-- **Zero allocation** metric recording in hot paths
-- **Lock-free** counters and gauges using atomic operations
-- **Histogram buckets** optimized for different metric types
-- **Constant labels** for environment/region tagging
-- **Automatic collection** of Go runtime metrics
-- **Process metrics** for system-level monitoring
-- **HTTP server** with health check endpoint
-
 ## Error Handling
 
-All errors are typed for proper handling:
+The errors are typed. A disabled configuration is reported when the collector
+is created, not when it starts:
 
 ```go
-if err := collector.Start(ctx); err != nil {
-    var metricsErr metrics.ErrMetricsNotEnabled
-    if errors.As(err, &metricsErr) {
-        // Metrics disabled in config
-        log.Info("Metrics collection disabled")
-        return nil
-    }
-    return err
+collector, err := metrics.NewCollector(config)
+var disabled metrics.ErrMetricsNotEnabled
+if errors.As(err, &disabled) {
+	return nil // metrics are switched off
+}
+if err != nil {
+	return err
 }
 ```
 
-## Testing
+`Start` returns an error when the listen address cannot be bound.
 
-Run tests with coverage:
+## Testing
 
 ```bash
 make test-pkg PKG=./pkg/metrics/ TESTFLAGS='-cover'
 ```
-
-## Performance
-
-The metrics package is designed for production use:
-
-- Sub-microsecond metric recording
-- Minimal memory overhead
-- Background collection for runtime metrics
-- Efficient Prometheus exposition format
-- HTTP/2 support for scraping

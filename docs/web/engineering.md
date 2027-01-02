@@ -325,15 +325,17 @@ whatever `WITH_WEBUI` is.
 A binary without an embedded console serves the directory in `home`. Put the
 built console there, or give it to the ISO builder.
 
-`platformctl iso create` looks for the console in this order
-(`resolveWebUIPath`, `pkg/cli/commands/iso/iso_builder.go`):
+`platformctl iso create` (`pkg/cli/commands/iso/create.go`) and
+`iso test client-server` (`resolveWebUIPath`, `pkg/cli/commands/iso/iso_builder.go`)
+look for the console in this order:
 
 1. the path given with `--webui`, a directory or a tarball; a missing path stops
    the build
 2. `public_html.tar.gz` in the current directory
 3. `public_html/` in the current directory, when it is not empty
 
-With none of the three the ISO build stops, and the message names `--webui`.
+With none of them, `iso create` builds an ISO without a console and prints no
+message, and `iso test client-server` stops with an error that names `--webui`.
 
 ### 8.3 Make targets
 
@@ -449,7 +451,7 @@ The full list of method and path pairs is generated from the built router:
 | Devices | `/api/v1/platform/devices`, `/api/v1/device/*` | `device.DeviceService` + `DeviceProfileService` | `admin` for device management and the provisioning session views; `/device/{profile,activate,heartbeat}` verify mTLS instead, and `/provisioning/{config,config/nonce,sign}` authenticate by EAB (+EK) |
 | DNS | `/api/v1/dns` | `dns.DNSService` | `admin` |
 | EAB | `/api/v1/eab` | `platformv1.EABServiceServer` | `admin` |
-| Gateway | `/api/v1/gateway` | `platformv1.GatewayServiceServer` | `admin` for the operator half; `/gateway/{telemetry,desired-config/{id},vpn-leases/**}` authenticate by verified mTLS client certificate instead |
+| Gateway | `/api/v1/gateway` | `platformv1.GatewayServiceServer` | `admin` of the system tenant with the `sdn` scope of the RPC for the operator half, `/api/v1/sdn/gateway/{ipam,overlay}` included ([`docs/gateway/api.md`](../gateway/api.md) §4, §10); `/gateway/{telemetry,desired-config/{id},vpn-leases/**}` authenticate by verified mTLS client certificate instead |
 | IAM | `/api/v1/iam` | `restiam.IAMClient` | `admin` (+ tenant guards) |
 | IDevID | `/api/v1/idevid` | `platformv1.IDevIDServiceServer` | `admin` |
 | Invitations | `/api/v1/invitations` | `platformv1.InvitationServiceServer` | `admin`; `/invitations/{accept,token/{token}}` stay open — the invitation token is the credential |
@@ -500,8 +502,7 @@ them:
 | `/api/v1/piv` | `SetPIVService` |
 | `/api/v1/services` | `registerRoutes` |
 | `/api/v1/version` | `registerRoutes` |
-| `/api/v1/sdn/gateway/{lb,nat64,overlay,perf}` | `SetGatewayIPAMService` (this router serves `/api/v1/sdn/gateway/ipam`) |
-| `/api/v1/kms/{batch-encrypt,batch-decrypt,rewrap}`, `/api/v1/kms/keys/{id}/export` | `SetKMSHandlers` (this router serves the rest of `/api/v1/kms`) |
+| `/api/v1/kms/{batch-encrypt,batch-decrypt}`, `/api/v1/kms/keys/{id}/export` | `SetKMSHandlers` (this router serves the rest of `/api/v1/kms`) |
 
 The list is `DaemonOnlyPrefixes` in `pkg/testutil/routeclaims.go`; a
 placeholder segment in an entry matches any one path segment. Two tests
@@ -636,6 +637,8 @@ justification, route by route.
 ## 11. Related
 
 - [architecture.md](architecture.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md)
+- [`docs/api/rest-routers.md`](../api/rest-routers.md) — the former page of the
+  REST router section above; it points back here
 - [`docs/iam/`](../iam/) — WebAuthn, users, the middleware this server applies
 - [`docs/registry/`](../registry/) — the `/v2` surface mounted at the root
 - [`docs/daemon/api.md`](../daemon/api.md) — where the other five transports live

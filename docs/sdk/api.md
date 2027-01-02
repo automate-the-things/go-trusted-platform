@@ -307,7 +307,7 @@ configuration are described in [../ca/acme.md](../ca/acme.md).
 ObjectStorage (objects group: put, get, delete, head, list, copy, list by tag,
 list by tenant) follows the same service-layer, REST, QUIC (`0x60`), MCP and
 scope rules as the three below; its routes, sub-opcodes, tools and
-pin-specific limits are in [../objectstorage/api-reference.md](../objectstorage/api-reference.md).
+pin-specific limits are in [../objectstorage/api.md](../objectstorage/api.md).
 Unlike the three, the embedded transport serves it. A put or copy must name
 `target_backend`, because the pinned SDK's object store has no primary
 backend to choose.

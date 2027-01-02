@@ -142,7 +142,7 @@ announce to a peer that has no `export-allow` of its own. It is an allowlist:
 the speaker does not originate these prefixes. A route for one of them must
 reach the speaker from another source before a peer sees it. The neighbors are
 `BGPConfig.Neighbors`, under the `peers:` key; the [BGP user
-guide](../../bgp/user.md) covers the other `bgp:` keys.
+guide](../bgp/user.md) covers the other `bgp:` keys.
 
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|

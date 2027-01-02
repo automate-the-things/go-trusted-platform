@@ -373,7 +373,7 @@ type PutObjectRequest struct {
 	RetentionPolicy   *ObjectRetentionPolicy   `protobuf:"bytes,9,opt,name=retention_policy,json=retentionPolicy,proto3" json:"retention_policy,omitempty"`
 	// target_backend names the backend. Required: the pinned go-quicbaas
 	// object store has no primary backend to choose, so platformd refuses an
-	// empty one with InvalidArgument (docs/objectstorage/api-reference.md).
+	// empty one with InvalidArgument (docs/objectstorage/api.md).
 	TargetBackend string `protobuf:"bytes,10,opt,name=target_backend,json=targetBackend,proto3" json:"target_backend,omitempty"`
 	// checksum is the caller's checksum of value, verified on store.
 	Checksum      []byte `protobuf:"bytes,11,opt,name=checksum,proto3" json:"checksum,omitempty"`

@@ -23,7 +23,8 @@ that; a lost laptop's lease dies on its own.
 Two ways to carry the traffic: **WireGuard** (fast, kernel-native, available on
 non-FIPS builds) and **MASQUE** (an HTTP/3 tunnel using the same TLS the
 platform uses everywhere; the only option on FIPS builds). The gateway says
-which it offers; `--data-plane wireguard|masque` asks for one.
+which it offers; `--data-plane wireguard|masque` asks for one. A FIPS build of
+the gateway service starts no VPN data plane yet, so it carries no VPN traffic.
 
 A WireGuard tunnel (`vpn-wg0`) stays up after `connect` returns. A MASQUE
 tunnel (`vpn-masque0`) lives inside the `connect` command, so it needs
@@ -155,5 +156,5 @@ dialog open with the reason in a toast.
 
 ## What it does not do
 
-It is not a site-to-site tunnel between gateways, it does not decide what you
-may do once inside: roles and the zone matrix do.
+It is not a site-to-site tunnel between gateways, and it does not decide what
+you may do once inside: roles and the zone matrix do.

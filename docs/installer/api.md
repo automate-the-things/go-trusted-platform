@@ -141,7 +141,8 @@ point of measuring the boot chain.
 | Enrol Secure Boot keys into OVMF NVRAM | `qemu.NewSecureBootEnroller(*SecureBootEnrollerConfig, logger)` → `EnrollKeys`, `IsEnrolled`, `ValidateEnrollment`, `GetEnrollmentStatus`, `InitializeNVRAM` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
 | Run a software TPM | `swtpm.NewSWTPM(*Config, logger)` → `Initialize`, `Start`, `Stop`, `WaitForSocket`, `IsInitialized`, `SocketPath`, `PID`; `swtpm.StopExisting(dir)` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
 
-`qemu.BootMode` is `BootModeInstall` (`install`), `BootModeBoot` (`boot`) and
+`Start` takes the mode as a `string` and accepts the `qemu.BootMode` values:
+`BootModeInstall` (`install`), `BootModeBoot` (`boot`) and
 `BootModePXE` (`pxe`). The vTPM *product* surface — bundles, templates and
 runtime TPM ops over all six transports — is a different feature
 ([`docs/vtpm/api.md`](../vtpm/api.md)); `pkg/qemu` + `pkg/swtpm` here are the

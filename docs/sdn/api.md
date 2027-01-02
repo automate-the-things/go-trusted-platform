@@ -27,8 +27,8 @@ Two REST servers serve `/api/v1/sdn`: the webservice
 (`pkg/webservice/v1/rest/sdn/`) and the daemon's standalone REST server
 (`pkg/api/rest/sdn_handlers.go`, `serve --enable-rest`). Both call the same
 `SDNService` as gRPC. A REST cell names one server only where the other does not
-have the route. [api-reference-rest.md](api-reference-rest.md) has the bodies,
-scopes and error statuses.
+have the route. [§12](#12-rest-reference) has the bodies, scopes and error
+statuses, and [§13](#13-mcp-reference) the MCP arguments.
 
 Where `platformd` listens by default:
 
@@ -90,6 +90,11 @@ the port's name; for `PORT_TYPE_TAP` the device is created first.
 not recorded, or a port without an interface of its own name (a bond), is
 `PORT_STATUS_UNSPECIFIED`. A failed read is `Internal`.
 
+**Delete port knows only the ports this daemon process added.** `DeletePort`
+answers `NotFound` for a port that was added outside the API or before the daemon
+last started, even when `ListPorts` shows it. Remove such a port with
+`ovs-vsctl del-port`.
+
 **A bridge that still has ports is deleted only with `force`.** Without it the
 delete is refused (`FailedPrecondition` / `409`).
 
@@ -102,10 +107,12 @@ platform envelope's `payload`; the daemon sends it bare. The REST handlers hold
 no SDN logic of their own. The zone routes (§5) use a REST document instead.
 
 **A flow's ID is its cookie, on every transport.** Adding a flow stamps it with
-a fresh cookie under the `0xA9F1` owner prefix (or the cookie the request names)
-and returns `flow-0x<cookie>`; listing reports the same ID; delete and flow
-stats act on exactly the flow carrying that cookie (`ovs.ParseFlowID`,
-`ovs.FlowID`). Anything else is refused as an invalid flow ID (`400` /
+a fresh cookie under the `0xA9F1` owner prefix and returns `flow-0x<cookie>`;
+listing reports the same ID; delete and flow stats act on the flow carrying that
+cookie (`ovs.ParseFlowID`, `ovs.FlowID`). When several flows share a cookie, flow
+stats refuses the request (`FailedPrecondition`), and a delete removes all of them.
+`StreamFlowLogs` reports the bare cookie (`0x<cookie>`), without the `flow-`
+prefix. Anything else is refused as an invalid flow ID (`400` /
 `InvalidArgument`). A flow that a policy installed cannot be deleted on its own
 (`FailedPrecondition` / `409`).
 
@@ -126,6 +133,9 @@ the state of a port going up, after the state of a port going down.
   refused before anything changes (`400` / `InvalidArgument`,
   `ovs.ErrInvalidShaping`).
 
+An authenticated caller outside the system tenant is refused
+(`PermissionDenied` / `403`).
+
 ### 2.1 What the SDK's transports map
 
 The SDK does not map every method on QUIC and MCP. A method it does not map
@@ -133,10 +143,10 @@ answers `Unimplemented` and sends nothing.
 
 - **QUIC** maps `CreateBridge`, `DeleteBridge`, `GetBridge`, `ListBridges`,
   `AddPort`, `DeletePort`, `GetPort`, `ListPorts`, `SetPortState`, `AddFlow`,
-  `DeleteFlow` and `ListFlows`. The other opcodes in this document are for a
+  `DeleteFlow`, `ListFlows` and `GetNetworkTopology`. The other opcodes in this document are for a
   client that speaks the QUIC protocol itself.
 - **MCP** (`sdk/go/transport/mcp/sdn.go`, `sdn_policy.go`, `sdn_zone.go`) maps
-  23 methods. It does not map `ListPorts`, `GetFlowStats`, `StreamFlowLogs`,
+  24 methods. It does not map `ListPorts`, `GetFlowStats`, `StreamFlowLogs`,
   `CreatePolicy`, `DeletePolicy`, `AuthenticatePort` or `RevokePortAuth`.
 
 The SDK's MCP transport builds each tool's own arguments: `bridge_name`,
@@ -146,13 +156,15 @@ document for the policy tools and the zone fields for the zone tools.
 `sdn_set_port_state` answers with the refreshed port. `sdn_add_port` refuses a
 `port_type` it does not know. `AddFlow` sends the whole `FlowConfig` under its
 proto field names, which `sdn_add_flow` decodes as strictly as gRPC does.
+`GetNetworkTopology` sends the gRPC request and reads the gRPC response, both in
+protojson form.
 
 A request field the tool cannot carry is refused before the call
 (`InvalidArgument`, `ErrFieldNotSupported` naming the field), never dropped. On
 MCP, `CreateBridge` takes only the name and type `ovs`, `DeleteBridge` no
 `force`, `AddPort` no VLAN, trunk, MAC, MTU, promiscuous flag, options or zone,
 `CreateVLAN` no ports, `FlushFlows` no table, and the list calls no selector or
-pagination. Labels pass, since the daemon ignores them on every transport.
+pagination; `GetNetworkTopology` carries its pagination. Labels pass, since the daemon ignores them on every transport.
 
 The SDK's REST transport (`sdk/go/transport/rest/sdn.go`) puts every bridge and
 port ID in the path and refuses an empty one before the call
@@ -216,6 +228,10 @@ depends on the caller's tenant (`topology.Filter` in `pkg/sdn/topology`):
 the asked host, or when that host cannot read the cluster's members or their
 records.
 
+The REST parameters and an example answer are in
+[§12.3](#123-request-and-response-messages), and the MCP arguments in
+[§13](#13-mcp-reference).
+
 ---
 
 ## 3. VLANs
@@ -261,16 +277,24 @@ policy without an ID the ID `policy-<uuid>`.
 A policy applied on one transport is read, listed and deleted on the others
 under the same rules:
 
-- a name is required, and an unknown `type`, rule `action` or target `type` is
-  refused (`400` / `InvalidArgument`);
-- a policy's priority plus a rule's priority must be in 0–65535 (`400` /
+- a name is required, and an unknown `type` or rule `action` is refused (`400` /
   `InvalidArgument`);
+- a target must be of type `bridge`; any other type is refused (`400` /
+  `InvalidArgument`);
+- a rule is installed at its own priority, or at the policy's when the rule's is
+  0. The priority must be in 0–65535 (`400` / `InvalidArgument`);
 - a second policy with the same name conflicts (`409` / `AlreadyExists`), and
-  so does a flow that another policy already owns (`409` /
-  `FailedPrecondition`);
+  so does a flow whose place on the switch (bridge, table, priority, match)
+  another policy or a flow added by hand already holds (`409` /
+  `FailedPrecondition`); nothing on the switch changes in either case;
 - a target bridge that does not exist is `404` / `NotFound`;
-- a failed install is rolled back and answers `500` / `Internal`;
-- a caller outside the system tenant is refused (`403` / `PermissionDenied`).
+- a failed install is rolled back, also when the caller has gone, and answers
+  `500` / `Internal`. If the rollback fails too, the policy is kept with status
+  `error`: delete it or apply it again. A `500` after the flows were installed
+  (the replaced flows could not be removed, or the record could not be saved)
+  leaves the new flows in place;
+- a caller without the `sdn:*` scope the call needs is refused (`403` /
+  `PermissionDenied`).
 
 Get and delete take the policy's ID or its name; an unknown one is `404` /
 `NotFound`. `DELETE ...?match=id` matches the ID only.
@@ -289,7 +313,7 @@ On QUIC the SDN requests and responses are msgpack, keyed by Go field name
 | `OpSDNListPolicies` (`0x49`) | `Type`, `TargetID`; an empty field does not filter | `SDNPolicyListResponse` |
 | `OpSDNDeletePolicy` (`0xB4`) | `PolicyID` | `SDNActionResponse` |
 
-**This is IDevID-certificate authentication, not EAP/RADIUS.** `AuthenticatePort`
+**The request is defined for certificates, not EAP/RADIUS.** `AuthenticatePort`
 takes a device certificate (`certificate`, PEM or DER, and its `format`); there
 is no RADIUS exchange behind it.
 
@@ -399,12 +423,15 @@ The overlay is served on every transport: every capability is present on all
 six, each answering from the one overlay controller. The routes above are the
 webservice's. The daemon's standalone REST server has its overlay routes under
 `/api/v1/sdn/overlay`; see
-[REST reference](overlay/api.md#rest-reference).
+[REST reference](overlay/api.md#rest-reference). They differ in two points:
+Forget MAC takes the MAC in the path
+(`DELETE /api/v1/sdn/overlay/macs/{mac}?vni=<vni>`), and there is no route for
+tunnel statistics (`pkg/api/rest/overlay_handlers.go`).
 
 `{vni:[0-9]+}` is numerically constrained in the route; a non-numeric VNI 404s
 rather than reaching the handler.
 
-Forget MAC reads the MAC and VNI from the query only; a `DELETE` body is
+On the webservice, Forget MAC reads the MAC and VNI from the query only; a `DELETE` body is
 ignored. A missing MAC, a zero VNI or a malformed MAC is refused with 400 and
 the same reason gRPC returns.
 
@@ -452,7 +479,7 @@ daemon routes them to a dedicated handler
 |---|---|
 | `0x2E` (`OpOverlayCategory`) | Overlay handler (§6) |
 | `0x2F` (`OpGatewayCategory`) | Gateway handler, zones included (§5); sub-opcodes `0x20`–`0x2D` are further routed to the **proxy** handler |
-| `0x3F` (`OpIPAMCategory`) | IPAM handler ([ipam/api-reference-quic.md](ipam/api-reference-quic.md)) |
+| `0x3F` (`OpIPAMCategory`) | IPAM handler ([IPAM over QUIC](ipam/api-reference.md#quic)) |
 | `0xCC` (`OpSwitchCategory`) | Switch; sub-opcodes `0x01`–`0x05`, one per `SwitchService` RPC (§7) |
 
 **This is why opcode values collide.** `OpOverlayStatus`, `OpGatewayStatus` and
@@ -484,7 +511,8 @@ sub-opcodes need `sdn:*` and switch sub-opcodes `switch:read` / `switch:write`.
 ### REST
 
 On the webservice, every `/api/v1/sdn` route, read or write, requires an
-authenticated caller holding `admin`. On the daemon's standalone REST server
+authenticated caller holding `admin`, except `GET /api/v1/sdn/topology`: it needs
+the scope `sdn:read` and no role. On the daemon's standalone REST server
 each route needs the `sdn:*` scope of its gRPC method (`sdnRouteScope`).
 
 Flow rules **are** the network policy this platform enforces. An anonymous
@@ -507,9 +535,18 @@ caller able to add one could route around every other control on the node. See
 | `0x09` | `StatusInvalidArgument` | 400 | An invalid field value; a zone mutation that fails zone or numbering validation (`ErrGatewayZoneInvalid`) |
 | `0x0A` | `StatusUnavailable` | 503 | SDN subsystem not wired into the daemon |
 
-Configuration errors (`ErrInvalidTCPolicy`, `ErrDPDKRequiresNetdev`,
-`ErrIPAMBackendUnknown`, …) are raised at **load**, not per request — a
-misconfigured SDN subsystem does not start.
+On QUIC, only the policy opcodes, `OpSDNSetPortState` and `OpSDNGetTopology` keep the service's own
+error class. The other top-level SDN opcodes check that the required fields are
+present (`StatusInvalidArgument`) and then answer `StatusInternalError` for any
+refusal by the service, or `StatusNotFound` where the opcode reads one bridge or
+port. A flow or VLAN refused for a conflict or an invalid value is therefore
+`0x04` on QUIC, with the reason in the message.
+
+Configuration errors are found when the daemon starts, not per request. An IPAM
+backend `platformd` does not build (`ErrIPAMBackendUnknown`) stops the start. Any
+other SDN configuration error (`ErrInvalidTCPolicy`, `ErrDPDKRequiresNetdev`, …)
+is logged as `SDN initialization deferred`, and the daemon starts without its SDN
+setup (`pkg/app/sdn.go`).
 
 ---
 
@@ -517,3 +554,352 @@ misconfigured SDN subsystem does not start.
 
 REST under `/api/v1`; gRPC package `platform.v1`. Nothing in the SDN, overlay
 or switch surface is deprecated.
+
+---
+
+## 12. REST reference
+
+Base URL: `https://localhost:8443/api/v1/sdn`. The routes are in §2–§5; this
+section has the bodies, the scopes and the error statuses.
+
+### 12.1 The two REST stacks
+
+| Property | Webservice | Daemon only (`serve --enable-rest`) |
+|---|---|---|
+| Handlers | `pkg/webservice/v1/rest/sdn/` | `pkg/api/rest/sdn_handlers.go` |
+| Authentication | platform session, `admin` role on every route but `GET /topology`, which needs the scope `sdn:read` (`pkg/webservice/v1/router.go`) | mTLS, then the REST scope guard: a `Bearer` platform token or the operator certificate, holding the route's `sdn` scope |
+| Response body | the platform envelope (`{code, error, success, payload}`) with the response message as `payload` | the response message itself |
+| Unknown body fields and query parameters | ignored, but an unknown query parameter of `GET /topology` is `400` | `400` |
+
+The overlay has the same split: see [REST reference](overlay/api.md#rest-reference).
+
+The daemon's scope is the one the gRPC catalog gives the route's `SDNService`
+method. No credential answers `401`; a credential without the scope answers
+`403`.
+
+| Routes | Scope |
+|---|---|
+| every `GET` | `sdn:read` |
+| every `POST` and `PUT`, and `DELETE /bridges/{bridge_id}/ports/{port_id}/auth` | `sdn:write` |
+| every other `DELETE` | `sdn:delete` |
+
+### 12.2 Wire shape
+
+- snake_case field names are read as well as lowerCamelCase ones. A body that is
+  not JSON or carries a wrong type is `400`, and the service is not called.
+- Path and query values fill the request fields of the same name (`bridge_id`,
+  `port_id`, `vlan_id`, `policy_id`) and override the body's.
+- On the daemon a dotted query name reaches into a message field, and a label
+  key follows the map name: a list request pages and selects with
+  `pagination.page`, `pagination.pageSize` and `selector.matchLabels.<key>`. The
+  JavaScript SDK sends exactly these.
+- The Go SDK's REST transport works against either stack.
+- A success is `200`, except `POST /zones` and `POST /policies/create`, which
+  answer `201` on both stacks, and `POST /policies`, which answers `201` on the
+  webservice.
+
+### 12.3 Request and response messages
+
+A `GET` list body is optional, and so is the topology's. The other `GET` and `DELETE` routes without a
+request message here take none.
+
+| Capability | Request body | Response |
+|---|---|---|
+| Create bridge | `CreateBridgeRequest` | `CreateBridgeResponse` |
+| List bridges | `ListBridgesRequest` | `ListBridgesResponse` |
+| Get bridge | — | `GetBridgeResponse` |
+| Delete bridge | — | `DeleteBridgeResponse` |
+| Add port | `AddPortRequest` | `AddPortResponse` |
+| List ports | `ListPortsRequest` | `ListPortsResponse` |
+| Get port | — | `GetPortResponse` |
+| Set port state | `SetPortStateRequest` | `SetPortStateResponse` |
+| Delete port | — | `DeletePortResponse` |
+| Port statistics | — | `GetPortStatsResponse` |
+| Authenticate port | `AuthenticatePortRequest` | refused (§4) |
+| Revoke port auth | — | refused (§4) |
+| Add flow | `AddFlowRequest` | `AddFlowResponse` |
+| List flows | `ListFlowsRequest` | `ListFlowsResponse` |
+| Delete flow | `DeleteFlowRequest` | `DeleteFlowResponse` |
+| Create VLAN | `CreateVLANRequest` | `CreateVLANResponse` |
+| List VLANs | `ListVLANsRequest` | `ListVLANsResponse` |
+| Delete VLAN | — | `DeleteVLANResponse` |
+| Get network topology | `GetNetworkTopologyRequest` | `GetNetworkTopologyResponse` |
+| Apply policy | `ApplyPolicyRequest` | `ApplyPolicyResponse` |
+| Create policy | `CreatePolicyRequest` | `CreatePolicyResponse` |
+| List policies | `ListPoliciesRequest` | `ListPoliciesResponse` |
+| Get policy | — | `GetPolicyResponse` |
+| Delete policy | — | `DeletePolicyResponse` |
+
+A flow or VLAN created through the webservice's `/bridges/{name}/flows` or
+`/bridges/{bridge_id}/vlans` must still carry its `config`. The path fills in the
+config's bridge, never the rest of the request.
+
+**Bridges.** `config` carries `name` (required), `type`, `stpEnabled`, `mtu`,
+`controllers`, `options` and `labels`. The fail mode is written in the
+transaction that creates the bridge, so a `secure` bridge never runs as a
+standalone learning switch. A bridge is addressed by name or UUID.
+
+**Ports.** `config` carries `name` (required) and an optional `type`, written in
+the transaction that creates the port. `PORT_TYPE_UNSPECIFIED` attaches the
+existing kernel device of the port's name; a type Open vSwitch does not implement
+adds nothing. The state and stats routes read the port's Open vSwitch interface
+row.
+
+**Port state.** The body carries `adminState` (`up` or `down`), `ingressRate`,
+`ingressBurst`, `egressRate` and `egressBurst`; §2 has their rules. In addition:
+
+- An unknown port is `404`, and is checked before the admin state. So is a port
+  that disappears before policing or shaping is applied.
+- Policing is stored in kbps and kb (`ingress_policing_rate`,
+  `ingress_policing_burst`).
+- An egress burst of `0` lets Open vSwitch pick it.
+- Shaping set by an earlier request is replaced and its rows are deleted. A QoS
+  that something else attached is detached and left in the database.
+
+**Flows.** `config` carries `bridgeId`, `table`, `priority`, `match` and
+`actions`. Every `match` field and action is written into the Open vSwitch flow
+(`pkg/api/daemon/sdn_flow_codec.go`):
+
+- An IP match adds the `dl_type` its address family needs. A TCP or UDP port
+  implies its `ipProto`.
+- The actions are `OUTPUT` (no port means `NORMAL`), `DROP`, `SET_VLAN`,
+  `STRIP_VLAN`, `SET_FIELD`, `GOTO_TABLE` (to a later table only) and
+  `CONTROLLER`.
+- A flow that Open vSwitch cannot install exactly is `400` and nothing is
+  installed: for example `metadata`, a value out of range, TCP and UDP ports
+  together, or an unspecified action.
+- A listed flow carries its table, priority, match, actions, timeouts and packet,
+  byte and duration counters. A match term with no proto field is returned in
+  `match.metadata`.
+
+`DELETE /flows` takes `{"bridgeId": ..., "flowId": ...}`.
+
+**VLANs.** `config` carries `vlanId` (1–4095), `bridgeId` (bridge name or ID),
+optional `name`, `ports` (tagged with the VLAN) and `labels`. A non-numeric
+`vlan_id` is `400`.
+
+**Network topology.** `GET /topology` reads its page from the query, all of it
+optional:
+
+- `pagination.page`: from 1
+- `pagination.pageSize`: hosts on a page; without it every host is answered
+- `pagination.sortBy`: `id` (the default) or `name`
+- `pagination.ascending`: `true` or `false`; read when `pagination.sortBy` is
+  set, and descending without it
+
+The same fields are read from an optional JSON body
+(`{"pagination": {"page": 2, "pageSize": 50}}`) of at most 64 KiB. The query
+wins. An answer, shortened to one port and one link (the daemon's body; the
+webservice puts it in `payload`):
+
+```json
+{
+  "topology": {
+    "hosts": [
+      {
+        "id": "1",
+        "name": "node-a",
+        "state": "TOPOLOGY_HOST_STATE_ANSWERING",
+        "readAt": "2026-10-01T00:00:00Z",
+        "bridges": [
+          {
+            "id": "5f1c1f0e-6a0e-4c55-9d0b-0d4f6d1f2a10",
+            "name": "br-int",
+            "ports": [
+              {
+                "id": "0b8f8a3c-2f0c-4a53-8a44-6b1c2f5f7e21",
+                "name": "vnet0",
+                "type": "system",
+                "status": "PORT_STATUS_UP",
+                "vlan": 120,
+                "instanceId": "vm-1",
+                "instanceKind": "vm",
+                "tenantId": "tenant-a"
+              }
+            ],
+            "portCount": 2,
+            "flowCount": 12
+          }
+        ]
+      }
+    ],
+    "links": [
+      {
+        "kind": "TOPOLOGY_LINK_KIND_PATCH",
+        "segment": 0,
+        "state": "TOPOLOGY_LINK_STATE_UP",
+        "a": {"hostId": "1", "bridge": "br-fabric", "port": "to-int", "address": ""},
+        "b": {"hostId": "1", "bridge": "br-int", "port": "to-fabric", "address": ""}
+      }
+    ],
+    "pagination": {"page": 1, "pageSize": 1, "totalPages": 1, "totalItems": "1"}
+  }
+}
+```
+
+`readAt` is `null` for a host that was never read. `portCount` and `flowCount` are
+absent for a caller outside the system tenant. The refusals are `400` (unknown
+`sortBy`, malformed query or body), `401`, `403` (no `sdn:read`) and `503` (Open
+vSwitch is not configured or not reachable, or the cluster's members or records
+cannot be read).
+
+**Policies.** The body carries an optional `policyId` and the `config`: `name`
+(required), `description`, `type` (`POLICY_TYPE_ACL`, `POLICY_TYPE_QOS`, …),
+`priority`, `enabled`, `rules`, `targets` and `schedule`:
+
+```json
+{
+  "config": {
+    "name": "web",
+    "type": "POLICY_TYPE_ACL",
+    "priority": 10,
+    "enabled": true,
+    "rules": [
+      {"ruleId": "r1", "priority": 1,
+       "match": {"sourceIp": "198.18.0.0/24", "destinationPort": 22, "protocol": "tcp"},
+       "action": "POLICY_RULE_ACTION_DENY", "log": true}
+    ],
+    "targets": [{"type": "POLICY_TARGET_TYPE_BRIDGE", "id": "br0", "direction": "ingress"}]
+  }
+}
+```
+
+The list route's `type` is the short name (`acl`, `qos`, …). A policy ID that
+contains `/` is sent percent-encoded (`%2F`). Any `match` value other than `id`
+on the delete is `400`.
+
+### 12.4 Zones
+
+The zone routes use a REST document: `pkg/sdn/gateway.ZoneSpec` in requests,
+`pkg/sdn/gateway.ZoneView` in responses. §5 has the rules a mutation must
+satisfy.
+
+| Field | Type | Notes |
+|---|---|---|
+| `name` | string | Lowercase DNS label |
+| `offset` | integer | 0–8 for the built-ins (fixed); 9–99 for an owner-defined zone |
+| `port_classes` | string[] | Fixed for built-ins; `gateway` and/or `hypervisor` for owner-defined zones |
+| `internet_ingress` | bool | Accepts inbound internet traffic |
+| `isolate_from` | string[] | Zones this zone never sends to |
+| `allow_to` | `{zone, services}`[] | Directed paths; empty `services` allows all |
+| `services` | string[] | Services permitted inside the zone |
+| `isolate` | bool | Deny everything except `allow_to` paths |
+| `oob` | bool | Built-in `management` only |
+| `lifecycle_role` | string | Built-in `provisioning` and `quarantine` only |
+| `privileged_access` | `{reason, approved_by}` | See §5 |
+| `numbering` | `{vlan, subnet4, subnet6, gateway}` | Response only; present when the node has an `sdn.environment` |
+| `restart_required` | bool | Response only; true after every accepted mutation |
+| `created_at`, `updated_at` | RFC 3339 | Response only |
+
+A create request:
+
+```json
+{
+  "name": "lab",
+  "offset": 9,
+  "port_classes": ["hypervisor"],
+  "isolate": true,
+  "allow_to": [{"zone": "control-plane", "services": ["dns"]}],
+  "privileged_access": {"reason": "lab resolver", "approved_by": "owner"}
+}
+```
+
+| Route | Answer | Refusals |
+|---|---|---|
+| `POST /zones` | `201` and the zone with its response-only fields | `400`: missing name, malformed body, or failed zone or numbering validation (the message names the rule). `409`: the zone exists; the built-ins always do |
+| `GET /zones` | `200` and `{"zones": [...], "count": 1, "timestamp": "..."}`, in offset order. `?lifecycle_role=` takes `provisioning` or `quarantine`; empty returns all | |
+| `PUT /zones/{name}` | `200` and the zone. The body replaces the zone's policy as a whole | `400`: a changed fixed field of a built-in; on the webservice also a body `name` that differs from the path. `404`: no such zone |
+| `DELETE /zones/{name}` | `200` and `{"deleted": true, "restart_required": true}` | `400`: a zone that cannot be deleted |
+
+### 12.5 Error statuses
+
+| Status | gRPC class |
+|---|---|
+| `400` | `InvalidArgument`; on the webservice also `OutOfRange` |
+| `401` | `Unauthenticated` |
+| `403` | `PermissionDenied` (missing role or scope) |
+| `404` | `NotFound` |
+| `409` | `AlreadyExists`, `FailedPrecondition`, `Aborted` |
+| `429` | `ResourceExhausted`, on the webservice only |
+| `501` | `Unimplemented` |
+| `503` | `Unavailable`, or no SDN service |
+| `504` | `DeadlineExceeded` |
+| `500` | anything else |
+
+The daemon's error body is `{error, code, timestamp}`.
+
+---
+
+## 13. MCP reference
+
+Transport: MCP over stdio or HTTPS, port `9445`. A tool's result is a
+`CallToolResult` whose text block holds the tool's JSON output
+([daemon API](../daemon/api.md) §1, "MCP tool results").
+
+Each tool declares a JSON schema for its arguments in `pkg/api/mcp/tools.go`. Its
+scope is in `pkg/api/mcp/tool_permissions.go` and is the scope of its gRPC twin.
+A tool with no mapping is refused before it runs (`AuthErrorToolNotClassified`);
+every SDN tool has one. The `get` and `list` tools need `sdn:read`, the `delete`
+tools `sdn:delete`, and the others `sdn:write`, `sdn_flush_flows` and
+`sdn_revoke_port_auth` included.
+
+Objects are addressed by name: `bridge_name`, `port_name`, `flow_id`, `vlan_id`
+and `policy_id`. SDN objects carry no tenant on any transport: every caller
+holding the scope sees and changes every bridge's flows and VLANs. Only the
+network topology is cut to the caller's tenant (§2, "Network topology").
+
+The tools call the same `SDNService` as gRPC, so they answer what gRPC answers and
+fail with its error class: `NotFound` for an unknown bridge, port or VLAN, and
+`InvalidArgument` for a missing bridge or a VLAN ID that is no whole number
+from 1 to 4095.
+
+| Tool | Arguments and answer |
+|---|---|
+| `sdn_set_port_state` | `state` (`up` or `down`); optional `ingress_rate` and `egress_rate` in bps, `ingress_burst` and `egress_burst` in bits |
+| `sdn_add_flow` | the `FlowConfig` fields, below; answers `{"success": true, "flow": <Flow>}` |
+| `sdn_flush_flows` | `bridge_name`; answers `deleted_count` |
+| `sdn_get_flow_stats` | `bridge_name`, `flow_id` |
+| `sdn_get_topology` | the `GetNetworkTopologyRequest`, below; answers `{"topology": {"hosts": [...], "links": [...], "pagination": {...}}}` |
+| `sdn_create_vlan` | answers `{"success": true, "vlan": <VLAN>}` |
+| `sdn_apply_policy` | `name` (required), `id`, `description`, `type`, `priority`, `enabled`, `rules`, `targets`, `schedule`; replaces the policy `id` names |
+| `sdn_get_policy`, `sdn_delete_policy` | `policy_id`: an ID or a name |
+| `sdn_list_policies` | optional `type` and `target_id`; answers `{"policies": [...]}` |
+
+`sdn_add_flow` takes the gRPC `FlowConfig` fields under their proto names:
+`table`, `priority`, `match`, `actions`, `idle_timeout`, `hard_timeout` and
+`metadata`, with the bridge as `bridge_name`. Enums are given by name
+(`FLOW_TABLE_0`, `FLOW_ACTION_OUTPUT`) or number. Decoding is strict: an unknown
+field, a wrong type, an unknown enum name, or an argument outside `FlowConfig`
+other than `bridge_name` and the token is refused with `InvalidArgument` before
+anything reaches the switch.
+
+`sdn_get_topology` takes the gRPC `GetNetworkTopologyRequest` under its proto
+field names: an optional `pagination` with `page`, `page_size`, `sort_by` (`id`
+or `name`) and `ascending`. The page is of hosts, and without `page_size` the
+tool answers every host. The result is the gRPC `GetNetworkTopologyResponse` in
+the same form.
+
+The policy tools take and return a flat snake_case document (`id`, `name`,
+`type`, `priority`, `status`, `rules`, `targets`, …) with short enum names
+(`acl`, `bridge`, `deny`), not the proto JSON shape of the REST routes.
+
+Related tool families: the zone tools (§5), the
+[overlay tools](overlay/api.md#mcp-reference), the load balancer
+(`gateway_lb_status`, `gateway_lb_vip_add`, `gateway_lb_vip_remove`,
+`gateway_lb_vip_get`, `gateway_lb_vip_list`, `gateway_lb_vip_set_backends`) and
+performance (`gateway_perf_flows`, `gateway_perf_datapath`,
+`gateway_perf_conntrack`).
+
+A failed tool answers a JSON-RPC error whose code is the gRPC error class:
+
+| Class | Code |
+|---|---|
+| `InvalidArgument` | `-32602` |
+| `PermissionDenied` | `-32003` |
+| `Unavailable` (no SDN service) | `-32004` |
+| `NotFound` | `-32005` |
+| `AlreadyExists` | `-32006` |
+| `FailedPrecondition` | `-32007` |
+
+The full table is in the [daemon API](../daemon/api.md) §1, "Error classes on
+MCP".

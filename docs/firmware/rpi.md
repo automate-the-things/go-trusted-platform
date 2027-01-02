@@ -9,7 +9,7 @@
 |---|---|---|
 | Factory image | Alpine aarch64 on an SD card. The Pi firmware loads U-Boot as `kernel8.img`; U-Boot starts a signed UKI at `EFI/BOOT/BOOTAA64.EFI`. | `make image-rpi`, `pkg/diskimage/rpi`, [docs/factory-image/](../factory-image/) |
 | TPM | Infineon SLB9670 on SPI0 CE1. U-Boot measures the boot into it. | `build/docker/uboot-builder/` |
-| Signed HTTP boot | `boot.img` and `boot.sig`, signed by a fleet key in the KMS and served to the EEPROM. | [Provision a fleet: signed HTTP boot](../factory-image/user.md#provision-a-fleet-signed-http-boot) |
+| Signed HTTP boot | `boot.img` and `boot.sig`, signed by a fleet key in the KMS and served to the EEPROM. The 3 Model B+ has no EEPROM and is refused. | [Provision a fleet: signed HTTP boot](../factory-image/user.md#provision-a-fleet-signed-http-boot) |
 | Probe | Checks `boot.sig`, the public key and its hash as the EEPROM does. | `platformctl bootstrap probe rpi-http` |
 | Reference values | A signed CoRIM of the PCR values the image determines, written beside the image as `<image>.corim`. | [docs/factory-image/user.md](../factory-image/user.md#what-this-is) |
 

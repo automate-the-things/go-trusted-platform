@@ -28,15 +28,16 @@ the experimental dedicated compute and control-plane templates.
 ## Hardware prerequisites
 
 - Raspberry Pi 4 Model B, 2 GB RAM or more, booting from the SD card.
-- Infineon SLB9670 TPM 2.0 on SPI0 chip-select 1 with reset on GPIO 24
-  (Infineon Iridium 9670, LetsTrust TPM and compatibles). U-Boot and Linux
+- Infineon SLB9670 TPM 2.0 on SPI0 chip-select 1 (Infineon Iridium 9670,
+  LetsTrust TPM and compatibles). Reset on GPIO 24 is optional: the Iridium
+  9670 connects it, the LetsTrust TPM does not. U-Boot and Linux
   both drive it as a GPIO bit-banged bus (`dtoverlay=tpm-soft-spi`), so the
   HAT must be on SPI0's pins (SCLK 11, MOSI 10, MISO 9, CE1 7).
 - An HDMI display and a serial console on GPIO 14/15 at 115200 8N1 (a
   USB-TTL adapter). Bluetooth is moved off the PL011 so the serial console
   is `ttyAMA0` (`console=ttyAMA0,115200`); it carries the firmware log,
-  U-Boot and the kernel log. The kernel command line ends in
-  `console=tty1`, so HDMI is `/dev/console`: `platform-initrd`, firstboot
+  U-Boot and the kernel log. The last `console=` on the kernel command line
+  is `console=tty1`, so HDMI is `/dev/console`: `platform-initrd`, firstboot
   and `platformd` print to the display, not to the serial line.
 - Ethernet on `eth0` (DHCP by default).
 
@@ -50,7 +51,7 @@ the experimental dedicated compute and control-plane templates.
 | `disk.partition-table` | `mbr` | the Pi firmware reads only an MBR; p1 is FAT32 (type `0x0c`, boot flag) |
 | `install-target` | `image` | Phase A runs on the build host; host-only steps are skipped |
 | `boot.firmware` | `uboot` | the firmware files go onto the boot partition; Secure Boot keys are preseeded in U-Boot |
-| `hardware-manufacturer` / `hardware-model` | `Raspberry Pi` / `Raspberry Pi 4 Model B` | the `pkg/quirks` entry: `console=ttyAMA0,115200 console=tty1 rootwait` |
+| `hardware-manufacturer` / `hardware-model` | `Raspberry Pi` / `Raspberry Pi 4 Model B` | the `pkg/quirks` entry: `console=ttyAMA0,115200 console=tty1 rootwait loglevel=7` |
 | `seal-pcrs` | `[0, 4, 7, 9]` | U-Boot's TCG2 measures PCR 0 (U-Boot version), 4 (the UKI), 7 (Secure Boot state); the EFI stub measures 9 |
 | `uki.kernel-path` / `initramfs-path` | `/boot/vmlinuz-rpi` / `/boot/initramfs-rpi` | the `linux-rpi` file names |
 | `trust.bmc.strategies` | `[dane, spki, ca-file]` | the x86 template also lists `tofu`; a Raspberry Pi has no BMC |

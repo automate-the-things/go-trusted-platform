@@ -2,7 +2,7 @@
 
 > **Status: NORMATIVE** · Scope: `pkg/diskimage/` (`rpi`, `qemuvirt`, `uboot`, `runner`, `virtkernel`, `netboot`, `artifacts`, `fatimage`, `diskimagetest`), `pkg/disklessroot/`, `pkg/cli/commands/diskimage/`, `build/docker/uboot-builder/`, `build/docker/diskimage-builder/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
-> The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
+> The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md) · [hardware-validation.md](hardware-validation.md).
 
 ---
 

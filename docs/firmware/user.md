@@ -352,7 +352,8 @@ newly signed image.
 
 ## What is not here
 
-The platform does not flash AVR microcontrollers, program Raspberry Pi OTP
+The platform does not flash microcontrollers (see
+[trusted-firmware](https://github.com/automate-the-things/trusted-firmware)), program Raspberry Pi OTP
 keys, flash Android devices or deliver firmware updates, and there is no
 `platformctl firmware` command. [architecture.md](architecture.md) §8 lists what
 this feature does not do.

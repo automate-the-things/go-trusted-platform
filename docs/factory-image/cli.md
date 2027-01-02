@@ -2,7 +2,7 @@
 
 > **Status: NORMATIVE** · Scope: `platformctl diskimage` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
-> The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
+> The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md) · [hardware-validation.md](hardware-validation.md).
 >
 > The verbs and flags are defined in `pkg/cli/commands/diskimage/`.
 
@@ -125,7 +125,7 @@ keys onto the media and names that copy in the baked platform config
 (`seed-trust-key: /media/cdrom/configs/seed-trust.pem`), in place of a path the
 config names itself. The installer signs the keys' digests into the kernel
 command line, where they are measured
-([seed-trust-measurement](../seed-trust-measurement/README.md)).
+([seed-trust-measurement](../seed-trust-measurement/architecture.md)).
 
 Refused before the build starts:
 

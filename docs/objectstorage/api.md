@@ -2,7 +2,7 @@
 
 > **Status: NORMATIVE** · Scope: the object storage service on every transport · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
-> The feature folder is: [api.md](api.md) · [cli.md](cli.md).
+> The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 >
 > One row per operation across all six transports. An operation a transport
 > does not carry is written `MISSING — docs/13 G<n>`, never omitted. There is
@@ -65,6 +65,8 @@ Rules that hold on every transport:
 
 - `limit` 0 uses the store's default. A negative `limit` is refused.
 - To page, send the reply's `next_cursor` as `cursor` while `has_more` is true.
+  `ListObjects` on the embedded data plane returns no `next_cursor`
+  ([§10](#10-limits-of-the-pinned-sdk)).
 - `replication_policy.mode` is empty, `sync`, `async` or `quorum`.
 - A `replication_policy`, `archive_policy` or `retention_policy` carries its
   own `enabled` field.
@@ -200,6 +202,18 @@ platformd does not work around them.
 - **A missing object is `INTERNAL` on the embedded data plane.** The embedded
   SDK transport returns the data plane's own error type, which
   `barrier.SDKCode` cannot classify.
+- **`ListObjects` cannot be paged on the embedded data plane.** It sets
+  `has_more`, leaves `next_cursor` empty and ignores `cursor`.
+  `ListObjectsByTag` and `ListTenantObjects` page.
+- **A list on the embedded data plane returns at most 1000 objects**, and 100
+  when `limit` is 0.
+- **Most policy fields are stored and not acted on.** On the embedded data plane
+  `retention_days`, `max_versions`, `archive_policy` and `replication_policy`
+  have no effect. `retention_policy.delete_after` works: the node looks for
+  objects to remove at start and then every hour.
+- **An empty `value` is refused**, with `INTERNAL` on the embedded data plane.
+- **A put replaces the object.** `version` is always 1. The content of the
+  replaced object is not removed from the backend.
 - **Only the objects group is served.** There are no bucket or multipart-upload
   calls. Replication, migration, archive, restore, verification, object policy,
   backend, tenant usage and quota, batch and streaming calls are not served.

@@ -406,4 +406,4 @@ range. A deployment sets its own plan in its own configuration files.
 - [Deployment Reference](deployment-reference.md): topologies, node roles, bootstrap
 - [Gateway](../gateway/architecture.md): gateway services, HA, overlay status
 - [Security Model](../security/architecture.md): trust boundaries and threat model
-- [SDN](../sdn/README.md): bridges, ports, flows, port authentication
+- [SDN](../sdn/INDEX.md): bridges, ports, flows, port authentication
