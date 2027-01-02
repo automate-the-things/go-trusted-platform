@@ -22,16 +22,16 @@ import (
 )
 
 // NewContextCommand creates the context management command
-func NewContextCommand(getConfig func() (*cli.Config, error)) *cobra.Command {
+func NewContextCommand(getConfig func() (*cli.Config, error), getFlags func() *cli.CommonFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "context",
 		Short: "Manage connection contexts",
 		Long:  "Manage connection contexts for local and remote platform connections",
 	}
 
-	cmd.AddCommand(newContextListCommand(getConfig))
+	cmd.AddCommand(newContextListCommand(getConfig, getFlags))
 	cmd.AddCommand(newContextUseCommand(getConfig))
-	cmd.AddCommand(newContextCurrentCommand(getConfig))
+	cmd.AddCommand(newContextCurrentCommand(getConfig, getFlags))
 	cmd.AddCommand(newContextAddCommand(getConfig))
 	cmd.AddCommand(newContextDeleteCommand(getConfig))
 
@@ -39,13 +39,13 @@ func NewContextCommand(getConfig func() (*cli.Config, error)) *cobra.Command {
 }
 
 // newContextListCommand creates the context list subcommand
-func newContextListCommand(getConfig func() (*cli.Config, error)) *cobra.Command {
+func newContextListCommand(getConfig func() (*cli.Config, error), getFlags func() *cli.CommonFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "list",
 		Short: "List all contexts",
 		Long:  "Display a list of all configured connection contexts",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runContextList(getConfig)
+			return runContextList(getConfig, getFlags())
 		},
 	}
 }
@@ -64,13 +64,13 @@ func newContextUseCommand(getConfig func() (*cli.Config, error)) *cobra.Command 
 }
 
 // newContextCurrentCommand creates the context current subcommand
-func newContextCurrentCommand(getConfig func() (*cli.Config, error)) *cobra.Command {
+func newContextCurrentCommand(getConfig func() (*cli.Config, error), getFlags func() *cli.CommonFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "current",
 		Short: "Show current context",
 		Long:  "Display the currently active connection context",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runContextCurrent(getConfig)
+			return runContextCurrent(getConfig, getFlags())
 		},
 	}
 }
@@ -132,34 +132,69 @@ func newContextDeleteCommand(getConfig func() (*cli.Config, error)) *cobra.Comma
 	}
 }
 
-func runContextList(getConfig func() (*cli.Config, error)) error {
+// contextResult is what the context verbs print of one context with --output
+// json or yaml. It says whether a bearer token is set and never carries it.
+type contextResult struct {
+	Name     string `json:"name"`
+	Type     string `json:"type"`
+	Protocol string `json:"protocol"`
+	Current  bool   `json:"current"`
+	// Target is the socket path, the server, or "in-process".
+	Target     string `json:"target"`
+	CACert     string `json:"ca_cert,omitempty"`
+	ClientCert string `json:"client_cert,omitempty"`
+	TokenSet   bool   `json:"token_set"`
+}
+
+func newContextResult(ctx *cli.Context, current bool) contextResult {
+	result := contextResult{
+		Name:     ctx.Name,
+		Type:     string(ctx.Type),
+		Protocol: ctx.ResolveProtocol(),
+		Current:  current,
+	}
+	switch {
+	case ctx.Type == cli.ContextTypeLocal && ctx.Local != nil:
+		result.Target = ctx.Local.SocketPath
+	case ctx.Type == cli.ContextTypeRemote && ctx.Remote != nil:
+		result.Target = ctx.Remote.Server
+		result.CACert = ctx.Remote.CACert
+		result.ClientCert = ctx.Remote.ClientCert
+		result.TokenSet = ctx.Remote.Token != ""
+	case ctx.Type == cli.ContextTypeEmbedded:
+		result.Target = "in-process"
+	}
+	return result
+}
+
+// isStructuredOutput reports whether the caller asked for JSON or YAML.
+func isStructuredOutput(flags *cli.CommonFlags) bool {
+	return flags.OutputFormat == cli.OutputFormatJSON || flags.OutputFormat == cli.OutputFormatYAML
+}
+
+func runContextList(getConfig func() (*cli.Config, error), flags *cli.CommonFlags) error {
 	cfg, err := getConfig()
 	if err != nil {
 		return err
 	}
 
-	printer := cli.NewPrinter(cli.OutputFormatTable, false)
+	contexts := make([]contextResult, 0, len(cfg.Contexts))
+	for _, ctx := range cfg.Contexts {
+		contexts = append(contexts, newContextResult(ctx, ctx.Name == cfg.CurrentContext))
+	}
+
+	printer := cli.NewPrinter(flags.OutputFormat, flags.NoColor)
+	if isStructuredOutput(flags) {
+		return printer.Print(contexts)
+	}
 
 	table := cli.NewTableData("Current", "Name", "Type", "Protocol", "Target")
-	for _, ctx := range cfg.Contexts {
+	for _, ctx := range contexts {
 		current := ""
-		if ctx.Name == cfg.CurrentContext {
+		if ctx.Current {
 			current = "*"
 		}
-
-		protocol := ctx.ResolveProtocol()
-
-		target := ""
-		switch {
-		case ctx.Type == cli.ContextTypeLocal && ctx.Local != nil:
-			target = ctx.Local.SocketPath
-		case ctx.Type == cli.ContextTypeRemote && ctx.Remote != nil:
-			target = ctx.Remote.Server
-		case ctx.Type == cli.ContextTypeEmbedded:
-			target = "in-process"
-		}
-
-		table.AddRow(current, ctx.Name, string(ctx.Type), protocol, target)
+		table.AddRow(current, ctx.Name, ctx.Type, ctx.Protocol, ctx.Target)
 	}
 
 	return printer.Print(*table)
@@ -185,7 +220,7 @@ func runContextUse(getConfig func() (*cli.Config, error), name string) error {
 	return nil
 }
 
-func runContextCurrent(getConfig func() (*cli.Config, error)) error {
+func runContextCurrent(getConfig func() (*cli.Config, error), flags *cli.CommonFlags) error {
 	cfg, err := getConfig()
 	if err != nil {
 		return err
@@ -200,7 +235,11 @@ func runContextCurrent(getConfig func() (*cli.Config, error)) error {
 		return err
 	}
 
-	printer := cli.NewPrinter(cli.OutputFormatTable, false)
+	printer := cli.NewPrinter(flags.OutputFormat, flags.NoColor)
+	if isStructuredOutput(flags) {
+		return printer.Print(newContextResult(ctx, true))
+	}
+
 	printer.PrintKeyValue("Name", ctx.Name)
 	printer.PrintKeyValue("Type", string(ctx.Type))
 	printer.PrintKeyValue("Protocol", ctx.ResolveProtocol())

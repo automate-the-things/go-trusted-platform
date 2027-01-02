@@ -48,11 +48,8 @@ the go-quicbaas SDK.
            │ trusted-firmware (device-side verification, secure-world signing)
 ```
 
-The platform embeds go-quicbaas as a library. go-quicbaas reaches go-xkms (every
-operation: keys, the CA, signing, sealing, attestation) and go-qrdb each through
-one client, embedded in its process or as a dedicated cluster over a remote
-transport; the remote form is scheduled after go-quicbaas's current
-dev-complete set. The network's roles
+The platform embeds go-quicbaas as a library, and go-quicbaas embeds go-xkms
+(keys, the CA, signing, sealing, attestation) and go-qrdb. The network's roles
 (cell host, CA issuer, log node, co-signer, gateway) are assigned per node by
 [roles-and-score.md](roles-and-score.md), whichever way a node runs them.
 
@@ -227,9 +224,12 @@ forms.
 - Reconfiguration is logged and gated on attestation, one member at a time.
 - Moving a cell between hosted and self-run nodes is replica replacement. For a
   self-managed tenant each new replica needs the tenant's share quorum.
-- A cell shares a node's one engine and one custody boundary with other cells
-  on that node. Isolation between cells on a node, and resource limits between
-  them, are designed in go-qrdb's page before stage 2.
+- A confidential machine or a confidential unit serves one tenant, on the
+  network too (the project owner's decision, company ruling 2389), so a cell
+  shares its custody boundary with no cell of another tenant. On any other node
+  the cells of several tenants may share the node's one engine. Isolation
+  between cells on such a node, and resource limits between them, are designed
+  in go-qrdb's page before stage 2.
 - A feature marked governed activates only when the log carries the vote and
   the named epoch is reached, beside go-qrdb's automatic per-cluster gate.
 

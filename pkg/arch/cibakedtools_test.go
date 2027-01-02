@@ -147,6 +147,7 @@ func staleBakedToolKeeps(kept map[string]string, installed map[string]bool) []Ba
 
 // TestCIWorkflowsDoNotInstallBakedTools is the ratchet on the real workflows.
 func TestCIWorkflowsDoNotInstallBakedTools(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	files, err := filepath.Glob(filepath.Join(root, workflowsDir, "*.yml"))
 	require.NoError(t, err)

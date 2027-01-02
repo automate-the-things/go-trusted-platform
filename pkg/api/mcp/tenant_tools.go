@@ -18,6 +18,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"maps"
+	"math"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
@@ -32,8 +33,8 @@ import (
 // TenantService server the gRPC, QUIC, REST and Unix transports serve, so a
 // tool answers what its RPC answers: the same validation, the same error
 // class and the same tenant isolation (docs/tenant/api.md §7). Nothing here
-// validates or decides; the tools translate arguments to a request and a
-// response to a result.
+// decides; the tools translate arguments to a request and a response to a
+// result, and refuse a number the request cannot carry.
 
 // TenantError represents a tenant operation error.
 type TenantError struct {
@@ -61,6 +62,13 @@ var (
 	ErrTenantBarrierUnsealKeyDecode = &TenantError{
 		Code:    "TENANT_BARRIER_UNSEAL_KEY_DECODE",
 		Message: "failed to base64-decode barrier unseal key",
+	}
+
+	// ErrTenantBarrierPassphraseDecode is returned when the barrier init
+	// passphrase is not valid base64. It does not quote the argument.
+	ErrTenantBarrierPassphraseDecode = &TenantError{
+		Code:    "TENANT_BARRIER_PASSPHRASE_DECODE",
+		Message: "failed to base64-decode barrier passphrase",
 	}
 )
 
@@ -464,7 +472,7 @@ func (r *ToolRegistry) registerTenantTools() {
 	// platform_tenant_barrier_init - Explicitly initialize a per-tenant barrier
 	r.addTool(mcpwire.ToolDefinition{
 		Name:        "platform_tenant_barrier_init",
-		Description: "Explicitly initialize the per-tenant cryptographic barrier for a tenant. Useful when automatic initialization during tenant creation was skipped or failed.",
+		Description: "Initialize the per-tenant cryptographic barrier for a tenant with a passphrase. The same passphrase unseals the barrier; the platform does not store it and cannot recover it. Creating a tenant initializes no barrier.",
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
@@ -472,16 +480,20 @@ func (r *ToolRegistry) registerTenantTools() {
 					"type":        "string",
 					"description": "Tenant ID (required)",
 				},
+				"passphrase": map[string]interface{}{
+					"type":        "string",
+					"description": "Base64-encoded passphrase bytes (required)",
+				},
 				"threshold": map[string]interface{}{
 					"type":        "integer",
-					"description": "Shamir share threshold; must be 0: the per-tenant barrier initializes deterministically and a Shamir request is refused",
+					"description": "Shamir share threshold; must be 0: the per-tenant barrier initializes with one passphrase and a Shamir request is refused",
 				},
 				"shares": map[string]interface{}{
 					"type":        "integer",
-					"description": "Shamir share count; must be 0: the per-tenant barrier initializes deterministically and a Shamir request is refused",
+					"description": "Shamir share count; must be 0: the per-tenant barrier initializes with one passphrase and a Shamir request is refused",
 				},
 			},
-			"required": []string{"tenant_id"},
+			"required": []string{"tenant_id", "passphrase"},
 		},
 	})
 
@@ -568,9 +580,18 @@ func (r *ToolRegistry) executeTenantList(ctx context.Context, args map[string]in
 		return nil, err
 	}
 
+	limit, err := uintArgUpTo(args, "limit", math.MaxInt32)
+	if err != nil {
+		return nil, err
+	}
+	offset, err := uintArgUpTo(args, "offset", math.MaxInt32)
+	if err != nil {
+		return nil, err
+	}
+
 	resp, err := server.ListTenants(ctx, &platformv1.ListTenantsRequest{
-		Limit:  int32(getInt(args, "limit")),
-		Offset: int32(getInt(args, "offset")),
+		Limit:  int32(limit),
+		Offset: int32(offset),
 	})
 	if err != nil {
 		return nil, err
@@ -629,14 +650,19 @@ func (r *ToolRegistry) executeTenantCreate(ctx context.Context, args map[string]
 		return nil, err
 	}
 
+	limits, err := quotaLimitsFromArgs(args)
+	if err != nil {
+		return nil, err
+	}
+
 	resp, err := server.CreateTenant(ctx, &platformv1.CreateTenantRequest{
 		Name:           getString(args, "name"),
 		DisplayName:    getString(args, "display_name"),
 		Labels:         getStringMap(args, "labels"),
 		Annotations:    getStringMap(args, "annotations"),
-		ComputeQuota:   computeQuotaFromArgs(args),
-		NetworkQuota:   networkQuotaFromArgs(args),
-		StorageQuota:   storageQuotaFromArgs(args),
+		ComputeQuota:   computeQuotaFromLimits(limits),
+		NetworkQuota:   networkQuotaFromLimits(limits),
+		StorageQuota:   storageQuotaFromLimits(limits),
 		IsolationClass: class,
 	})
 	if err != nil {
@@ -749,6 +775,11 @@ func (r *ToolRegistry) executeTenantUpdateQuotas(ctx context.Context, args map[s
 		return nil, err
 	}
 
+	limits, err := quotaLimitsFromArgs(args)
+	if err != nil {
+		return nil, err
+	}
+
 	tenantID := getString(args, "tenant_id")
 	current, err := server.GetQuotas(ctx, &platformv1.GetQuotasRequest{TenantId: tenantID})
 	if err != nil {
@@ -758,19 +789,19 @@ func (r *ToolRegistry) executeTenantUpdateQuotas(ctx context.Context, args map[s
 	req := &platformv1.UpdateQuotasRequest{
 		TenantId: tenantID,
 		Compute: &platformv1.ComputeQuota{
-			MaxVms:        quotaArg(args, "max_vms", current.GetCompute().GetMaxVms()),
-			MaxContainers: quotaArg(args, "max_containers", current.GetCompute().GetMaxContainers()),
-			MaxVcpus:      quotaArg(args, "max_vcpus", current.GetCompute().GetMaxVcpus()),
-			MaxMemoryMb:   quotaArg(args, "max_memory_mb", current.GetCompute().GetMaxMemoryMb()),
+			MaxVms:        limits.or("max_vms", current.GetCompute().GetMaxVms()),
+			MaxContainers: limits.or("max_containers", current.GetCompute().GetMaxContainers()),
+			MaxVcpus:      limits.or("max_vcpus", current.GetCompute().GetMaxVcpus()),
+			MaxMemoryMb:   limits.or("max_memory_mb", current.GetCompute().GetMaxMemoryMb()),
 		},
 		Network: &platformv1.NetworkQuota{
-			MaxBridges:       quotaArg(args, "max_bridges", current.GetNetwork().GetMaxBridges()),
-			MaxPorts:         quotaArg(args, "max_ports", current.GetNetwork().GetMaxPorts()),
-			MaxBandwidthMbps: quotaArg(args, "max_bandwidth_mbps", current.GetNetwork().GetMaxBandwidthMbps()),
+			MaxBridges:       limits.or("max_bridges", current.GetNetwork().GetMaxBridges()),
+			MaxPorts:         limits.or("max_ports", current.GetNetwork().GetMaxPorts()),
+			MaxBandwidthMbps: limits.or("max_bandwidth_mbps", current.GetNetwork().GetMaxBandwidthMbps()),
 		},
 		Storage: &platformv1.StorageQuota{
-			MaxVolumesGb: quotaArg(args, "max_volumes_gb", current.GetStorage().GetMaxVolumesGb()),
-			MaxSnapshots: quotaArg(args, "max_snapshots", current.GetStorage().GetMaxSnapshots()),
+			MaxVolumesGb: limits.or("max_volumes_gb", current.GetStorage().GetMaxVolumesGb()),
+			MaxSnapshots: limits.or("max_snapshots", current.GetStorage().GetMaxSnapshots()),
 		},
 	}
 	resp, err := server.UpdateQuotas(ctx, req)
@@ -827,10 +858,15 @@ func (r *ToolRegistry) executeTenantCheckQuota(ctx context.Context, args map[str
 		return nil, err
 	}
 
+	amount, err := uintArgUpTo(args, "amount", math.MaxInt64)
+	if err != nil {
+		return nil, err
+	}
+
 	resp, err := server.CheckQuota(ctx, &platformv1.CheckQuotaRequest{
 		TenantId: getString(args, "tenant_id"),
 		Resource: getString(args, "resource_type"),
-		Amount:   getInt64(args, "amount"),
+		Amount:   int64(amount),
 	})
 	if err != nil {
 		return nil, err
@@ -935,18 +971,35 @@ func (r *ToolRegistry) executeTenantGetDEKStatus(ctx context.Context, args map[s
 }
 
 // executeTenantBarrierInit handles the platform_tenant_barrier_init tool
-// (InitTenantBarrier).
+// (InitTenantBarrier). The "passphrase" argument is base64-encoded; an absent
+// one goes to the service empty, which refuses it.
 func (r *ToolRegistry) executeTenantBarrierInit(ctx context.Context, args map[string]interface{}) (interface{}, error) {
 	server, err := r.tenantServer(ctx)
 	if err != nil {
 		return nil, err
 	}
 
+	passphrase, err := base64.StdEncoding.DecodeString(getString(args, "passphrase"))
+	defer clear(passphrase)
+	if err != nil {
+		return nil, ErrTenantBarrierPassphraseDecode
+	}
+
+	threshold, err := uintArgUpTo(args, "threshold", math.MaxInt32)
+	if err != nil {
+		return nil, err
+	}
+	shares, err := uintArgUpTo(args, "shares", math.MaxInt32)
+	if err != nil {
+		return nil, err
+	}
+
 	tenantID := getString(args, "tenant_id")
 	resp, err := server.InitTenantBarrier(ctx, &platformv1.InitTenantBarrierRequest{
-		TenantId:  tenantID,
-		Threshold: int32(getInt(args, "threshold")),
-		Shares:    int32(getInt(args, "shares")),
+		TenantId:   tenantID,
+		Passphrase: passphrase,
+		Threshold:  int32(threshold),
+		Shares:     int32(shares),
 	})
 	if err != nil {
 		return nil, err
@@ -964,6 +1017,7 @@ func (r *ToolRegistry) executeTenantBarrierUnseal(ctx context.Context, args map[
 	}
 
 	key, err := base64.StdEncoding.DecodeString(getString(args, "key"))
+	defer clear(key)
 	if err != nil {
 		return nil, ErrTenantBarrierUnsealKeyDecode
 	}
@@ -1077,7 +1131,7 @@ func isolationClassFromArgs(args map[string]interface{}) (platformv1.TenantIsola
 }
 
 // formatTenant renders a Tenant as a tool result. A tenant with no isolation
-// class has no isolation_class entry.
+// class has no isolation_class entry, and one with no VRF has no vrf entry.
 func formatTenant(t *platformv1.Tenant) map[string]interface{} {
 	if t == nil {
 		return nil
@@ -1106,6 +1160,9 @@ func formatTenant(t *platformv1.Tenant) map[string]interface{} {
 	}
 	if class, ok := isolationClassNames[t.GetIsolationClass()]; ok {
 		result["isolation_class"] = class
+	}
+	if vrf := t.GetVrf(); vrf != nil {
+		result["vrf"] = map[string]interface{}{"name": vrf.GetName(), "l3vni": vrf.GetL3Vni()}
 	}
 
 	return result
@@ -1152,73 +1209,88 @@ func formatTimestamp(ts *timestamppb.Timestamp) string {
 	return ts.AsTime().Format(time.RFC3339)
 }
 
-// quotaArg is the limit the caller gave under key, or current when the
-// caller gave none. A limit is positive, so 0 keeps the current value.
-func quotaArg(args map[string]interface{}, key string, current int64) int64 {
-	if v := getInt64(args, key); v > 0 {
-		return v
+// Quota arguments of tenant_create and tenant_update_quotas, by section.
+var (
+	computeQuotaKeys = []string{"max_vms", "max_containers", "max_vcpus", "max_memory_mb"}
+	networkQuotaKeys = []string{"max_bridges", "max_ports", "max_bandwidth_mbps"}
+	storageQuotaKeys = []string{"max_volumes_gb", "max_snapshots"}
+)
+
+// quotaLimits holds the quota limits the caller gave, by argument name.
+type quotaLimits map[string]int64
+
+// quotaLimitsFromArgs reads every quota argument the caller gave. A limit is
+// a whole number from 0 to the largest int64; any other value is refused by an
+// error that names the argument.
+func quotaLimitsFromArgs(args map[string]interface{}) (quotaLimits, error) {
+	limits := make(quotaLimits)
+	for _, section := range [][]string{computeQuotaKeys, networkQuotaKeys, storageQuotaKeys} {
+		for _, key := range section {
+			if _, given := args[key]; !given {
+				continue
+			}
+			limit, err := uintArgUpTo(args, key, math.MaxInt64)
+			if err != nil {
+				return nil, err
+			}
+			limits[key] = int64(limit)
+		}
+	}
+	return limits, nil
+}
+
+// or is the limit the caller gave under key, or current when the caller gave
+// none. A limit of 0 keeps the current value.
+func (l quotaLimits) or(key string, current int64) int64 {
+	if limit := l[key]; limit > 0 {
+		return limit
 	}
 	return current
 }
 
-// computeQuotaFromArgs is the compute quota the caller gave, or nil (the
-// tenant default) when the caller gave no compute limit.
-func computeQuotaFromArgs(args map[string]interface{}) *platformv1.ComputeQuota {
-	if !hasComputeQuotaArgs(args) {
-		return nil
-	}
-	return &platformv1.ComputeQuota{
-		MaxVms:        getInt64(args, "max_vms"),
-		MaxContainers: getInt64(args, "max_containers"),
-		MaxVcpus:      getInt64(args, "max_vcpus"),
-		MaxMemoryMb:   getInt64(args, "max_memory_mb"),
-	}
-}
-
-// networkQuotaFromArgs is the network quota the caller gave, or nil.
-func networkQuotaFromArgs(args map[string]interface{}) *platformv1.NetworkQuota {
-	if !hasNetworkQuotaArgs(args) {
-		return nil
-	}
-	return &platformv1.NetworkQuota{
-		MaxBridges:       getInt64(args, "max_bridges"),
-		MaxPorts:         getInt64(args, "max_ports"),
-		MaxBandwidthMbps: getInt64(args, "max_bandwidth_mbps"),
-	}
-}
-
-// storageQuotaFromArgs is the storage quota the caller gave, or nil.
-func storageQuotaFromArgs(args map[string]interface{}) *platformv1.StorageQuota {
-	if !hasStorageQuotaArgs(args) {
-		return nil
-	}
-	return &platformv1.StorageQuota{
-		MaxVolumesGb: getInt64(args, "max_volumes_gb"),
-		MaxSnapshots: getInt64(args, "max_snapshots"),
-	}
-}
-
-// hasComputeQuotaArgs checks if any compute quota arguments were provided.
-func hasComputeQuotaArgs(args map[string]interface{}) bool {
-	return hasAnyArg(args, "max_vms", "max_containers", "max_vcpus", "max_memory_mb")
-}
-
-// hasNetworkQuotaArgs checks if any network quota arguments were provided.
-func hasNetworkQuotaArgs(args map[string]interface{}) bool {
-	return hasAnyArg(args, "max_bridges", "max_ports", "max_bandwidth_mbps")
-}
-
-// hasStorageQuotaArgs checks if any storage quota arguments were provided.
-func hasStorageQuotaArgs(args map[string]interface{}) bool {
-	return hasAnyArg(args, "max_volumes_gb", "max_snapshots")
-}
-
-// hasAnyArg reports whether args holds any of keys.
-func hasAnyArg(args map[string]interface{}, keys ...string) bool {
+// hasAny reports whether the caller gave any of keys.
+func (l quotaLimits) hasAny(keys []string) bool {
 	for _, key := range keys {
-		if _, ok := args[key]; ok {
+		if _, given := l[key]; given {
 			return true
 		}
 	}
 	return false
+}
+
+// computeQuotaFromLimits is the compute quota the caller gave, or nil (the
+// tenant default) when the caller gave no compute limit.
+func computeQuotaFromLimits(limits quotaLimits) *platformv1.ComputeQuota {
+	if !limits.hasAny(computeQuotaKeys) {
+		return nil
+	}
+	return &platformv1.ComputeQuota{
+		MaxVms:        limits["max_vms"],
+		MaxContainers: limits["max_containers"],
+		MaxVcpus:      limits["max_vcpus"],
+		MaxMemoryMb:   limits["max_memory_mb"],
+	}
+}
+
+// networkQuotaFromLimits is the network quota the caller gave, or nil.
+func networkQuotaFromLimits(limits quotaLimits) *platformv1.NetworkQuota {
+	if !limits.hasAny(networkQuotaKeys) {
+		return nil
+	}
+	return &platformv1.NetworkQuota{
+		MaxBridges:       limits["max_bridges"],
+		MaxPorts:         limits["max_ports"],
+		MaxBandwidthMbps: limits["max_bandwidth_mbps"],
+	}
+}
+
+// storageQuotaFromLimits is the storage quota the caller gave, or nil.
+func storageQuotaFromLimits(limits quotaLimits) *platformv1.StorageQuota {
+	if !limits.hasAny(storageQuotaKeys) {
+		return nil
+	}
+	return &platformv1.StorageQuota{
+		MaxVolumesGb: limits["max_volumes_gb"],
+		MaxSnapshots: limits["max_snapshots"],
+	}
 }

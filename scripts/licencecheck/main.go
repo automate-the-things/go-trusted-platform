@@ -2,15 +2,16 @@
 // JavaScript dependency's licence is unknown or not on the allowed list in
 // docs/licence-allowlist.json (SPEC row sbom, licence check part).
 //
-// Which Go modules it checks: for each module directory it reads the build
-// list with `go list -m -json all`, then keeps only the modules that give a
-// package to the build, as `go list -deps -json ./... tool` names them under
-// the -tags given. A module `go list -m all` names that nothing builds from
-// (a test-only or pruned requirement, never compiled into anything) is not
-// checked. The licence is read from the LICENSE, LICENCE or COPYING files at
-// the top of the module's directory in the module cache; a built module with
-// no directory there is an error telling to run `go mod download`, never a
-// pass.
+// Which Go modules it checks: for each module directory, every module of the
+// build list `go list -m -json all` names. The packages `go list -deps -json
+// ./... tool` names under the -tags given only say how a module is used: one
+// that gives no package to the build (a test-only or pruned requirement) is
+// checked and marked "not in the build". The licence is read from the
+// LICENSE, LICENCE or COPYING files at the top of the module's directory in
+// the module cache; a module with no directory there is an error telling to
+// run `go mod download` (`go mod download all` for one not in the build),
+// never a pass. The same name and version from two sources with different
+// licences is judged once for each licence.
 //
 // JavaScript packages are read from a package-lock.json: the license field of
 // each installed package, an SPDX expression. A dev package is build only.
@@ -126,29 +127,30 @@ func withOutput(code int, w *reportWriter) int {
 	return code
 }
 
-// collect gathers the dependencies of every source, one entry per name and
-// version: a dependency both shipped and build only is shipped.
+// collect gathers the dependencies of every source, one entry per name,
+// version and licence: two sources of one name and version with different
+// licences are judged each by its own. Of the uses of one entry the strongest
+// holds: shipped, then build only.
 func collect(src moduleSource, o options) ([]dependency, []error) {
+	type entry struct{ name, version, licence string }
 	var deps []dependency
 	var errs []error
-	index := make(map[string]int)
+	index := make(map[entry]int)
 	add := func(d dependency) {
-		key := d.Name + "@" + d.Version
+		key := entry{d.Name, d.Version, d.Licence}
 		if i, ok := index[key]; ok {
-			if !d.BuildOnly {
-				deps[i].BuildOnly = false
-			}
+			deps[i].Use = min(deps[i].Use, d.Use)
 			return
 		}
 		index[key] = len(deps)
 		deps = append(deps, d)
 	}
 	for _, set := range []struct {
-		dirs      []string
-		buildOnly bool
-	}{{o.shipped, false}, {o.build, true}} {
+		dirs []string
+		use  use
+	}{{o.shipped, useShipped}, {o.build, useBuildOnly}} {
 		for _, dir := range set.dirs {
-			found, err := goDependencies(src, dir, o.firstParty, set.buildOnly)
+			found, err := goDependencies(src, dir, o.firstParty, set.use)
 			errs = append(errs, err...)
 			for _, d := range found {
 				add(d)
@@ -166,16 +168,21 @@ func collect(src moduleSource, o options) ([]dependency, []error) {
 			if lic == "" {
 				lic = licenceUnknown
 			}
-			add(dependency{Name: p.Name, Version: p.Version, Licence: lic, Source: file + " (" + p.Key + ")", BuildOnly: p.Dev})
+			u := useShipped
+			if p.Dev {
+				u = useBuildOnly
+			}
+			add(dependency{Name: p.Name, Version: p.Version, Licence: lic, Source: file + " (" + p.Key + ")", Use: u})
 		}
 	}
 	return deps, errs
 }
 
-// goDependencies returns the built modules of one module directory with the
-// licence of each.
-func goDependencies(src moduleSource, dir, firstParty string, buildOnly bool) ([]dependency, []error) {
-	mods, missing, err := builtModules(src, dir)
+// goDependencies returns the modules of the build list of one module
+// directory with the licence of each. A module that gives a package to the
+// build has the use built.
+func goDependencies(src moduleSource, dir, firstParty string, built use) ([]dependency, []error) {
+	mods, missing, err := resolvedModules(src, dir)
 	if err != nil {
 		return nil, []error{err}
 	}
@@ -191,9 +198,13 @@ func goDependencies(src moduleSource, dir, firstParty string, buildOnly bool) ([
 		if len(files) > 0 {
 			source = strings.Join(files, ", ")
 		}
+		u := built
+		if m.Unbuilt {
+			u = useUnbuilt
+		}
 		deps = append(deps, dependency{
 			Name: m.Path, Version: m.Version, Licence: strings.Join(ids, " AND "),
-			Source: filepath.Clean(source), BuildOnly: buildOnly,
+			Source: filepath.Clean(source), Use: u,
 			FirstParty: firstParty != "" && strings.HasPrefix(m.Path, firstParty),
 		})
 	}
@@ -217,7 +228,7 @@ func writeReport(deps []dependency, sourceErrs []error, list allowlist, out, err
 	problems := 0
 	for _, d := range deps {
 		if d.FirstParty {
-			out.printf("licence-check: first-party: %s %s: licence %s, from %s, %s: not checked\n", d.Name, d.Version, d.Licence, d.Source, d.use())
+			out.printf("licence-check: first-party: %s %s: licence %s, from %s, %s: not checked\n", d.Name, d.Version, d.Licence, d.Source, d.Use)
 			continue
 		}
 		v, i := decide(d, list)
@@ -225,12 +236,12 @@ func writeReport(deps []dependency, sourceErrs []error, list allowlist, out, err
 		case verdictAllowed:
 		case verdictExcepted:
 			used[i] = true
-			out.printf("licence-check: excepted: %s %s: licence %s, from %s, %s, linked in %s: %s\n", d.Name, d.Version, d.Licence, d.Source, d.use(), list.Exceptions[i].Linked, list.Exceptions[i].Reason)
+			out.printf("licence-check: excepted: %s %s: licence %s, from %s, %s, linked in %s: %s\n", d.Name, d.Version, d.Licence, d.Source, d.Use, list.Exceptions[i].Linked, list.Exceptions[i].Reason)
 		case verdictUnknown:
-			errOut.printf("licence-check: %s %s: licence unknown, from %s, %s\n", d.Name, d.Version, d.Source, d.use())
+			errOut.printf("licence-check: %s %s: licence unknown, from %s, %s\n", d.Name, d.Version, d.Source, d.Use)
 			problems++
 		case verdictNotAllowed:
-			errOut.printf("licence-check: %s %s: licence %s is not allowed, from %s, %s\n", d.Name, d.Version, d.Licence, d.Source, d.use())
+			errOut.printf("licence-check: %s %s: licence %s is not allowed, from %s, %s\n", d.Name, d.Version, d.Licence, d.Source, d.Use)
 			problems++
 		}
 	}

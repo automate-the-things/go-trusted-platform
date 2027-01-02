@@ -417,6 +417,51 @@ func TestUKIRebuild_MissingKernelImage(t *testing.T) {
 	}
 }
 
+// TestUKIRebuild_KernelOfTheConfiguredPackage verifies the rebuild finds the
+// kernel Alpine names after the package flavour (linux-rpi -> vmlinuz-rpi), as
+// the install did, and prefers it over a leftover vmlinuz-lts.
+func TestUKIRebuild_KernelOfTheConfiguredPackage(t *testing.T) {
+	f := newRebuildFixture(t)
+	if err := os.Remove(filepath.Join(f.bootDir, "vmlinuz-"+f.kver)); err != nil {
+		t.Fatalf("remove kernel: %v", err)
+	}
+	for _, name := range []string{"vmlinuz-rpi", "vmlinuz-lts"} {
+		if err := os.WriteFile(filepath.Join(f.bootDir, name), []byte(name), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	f.rebuilder.config.OS = &OSConfig{KernelPackage: "linux-rpi"}
+
+	if err := f.rebuilder.Rebuild(context.Background(), f.kver); err != nil {
+		t.Fatalf("Rebuild returned error: %v", err)
+	}
+	if want := filepath.Join(f.bootDir, "vmlinuz-rpi"); f.builder.gotKernelPath != want {
+		t.Errorf("builder kernel path = %q, want %q", f.builder.gotKernelPath, want)
+	}
+}
+
+// TestUKIRebuild_NeverPacksAnotherPackagesKernel verifies a leftover
+// vmlinuz-lts is not packed when the configured package's kernel is missing.
+func TestUKIRebuild_NeverPacksAnotherPackagesKernel(t *testing.T) {
+	f := newRebuildFixture(t)
+	if err := os.Remove(filepath.Join(f.bootDir, "vmlinuz-"+f.kver)); err != nil {
+		t.Fatalf("remove kernel: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(f.bootDir, "vmlinuz-lts"), []byte("lts"), 0o600); err != nil {
+		t.Fatalf("write vmlinuz-lts: %v", err)
+	}
+	f.rebuilder.config.OS = &OSConfig{KernelPackage: "linux-rpi"}
+
+	err := f.rebuilder.Rebuild(context.Background(), f.kver)
+	var kErr *ErrKernelImageNotFound
+	if !errors.As(err, &kErr) {
+		t.Fatalf("expected *ErrKernelImageNotFound, got %T: %v", err, err)
+	}
+	if kErr.Flavor != "rpi" {
+		t.Errorf("error names flavor %q, want rpi", kErr.Flavor)
+	}
+}
+
 // TestUKIRebuild_RemoteSeam verifies resign-mode remote routes through the
 // injected RemoteSignerResolver seam and completes the swap.
 func TestUKIRebuild_RemoteSeam(t *testing.T) {

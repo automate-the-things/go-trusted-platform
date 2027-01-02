@@ -884,94 +884,47 @@ func TestInMemoryQuoteStore_Clear(t *testing.T) {
 }
 
 // =============================================================================
-// bytesEqual Tests
+// Quote Nonce Comparison Tests
 // =============================================================================
 
-func TestBytesEqual(t *testing.T) {
-	t.Run("equal slices", func(t *testing.T) {
-		a := []byte{1, 2, 3, 4, 5}
-		b := []byte{1, 2, 3, 4, 5}
+// A stored quote is returned only for the nonce it was made over: a nonce that
+// differs in length or in any one byte is refused.
+func TestInMemoryQuoteStore_GetQuote_NonceComparison(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		stored    []byte
+		requested []byte
+		match     bool
+	}{
+		{"equal", []byte{1, 2, 3, 4, 5}, []byte{1, 2, 3, 4, 5}, true},
+		{"not equal", []byte{1, 2, 3}, []byte{4, 5, 6}, false},
+		{"stored longer", []byte{1, 2, 3, 4}, []byte{1, 2, 3}, false},
+		{"requested longer", []byte{1, 2, 3}, []byte{1, 2, 3, 4}, false},
+		{"both empty", []byte{}, []byte{}, true},
+		{"both nil", nil, nil, true},
+		{"nil and empty", nil, []byte{}, true},
+		{"single byte equal", []byte{42}, []byte{42}, true},
+		{"single byte not equal", []byte{42}, []byte{43}, false},
+		{"first byte different", []byte{0, 2, 3, 4}, []byte{1, 2, 3, 4}, false},
+		{"last byte different", []byte{1, 2, 3, 4}, []byte{1, 2, 3, 5}, false},
+		{"middle byte different", []byte{1, 2, 3, 4, 5}, []byte{1, 2, 0, 4, 5}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := NewInMemoryQuoteStore()
+			store.StoreQuote("device-1", createTestQuote(), createTestIdentity(), tc.stored)
 
-		assert.True(t, bytesEqual(a, b))
-	})
-
-	t.Run("not equal slices", func(t *testing.T) {
-		a := []byte{1, 2, 3, 4, 5}
-		b := []byte{1, 2, 3, 4, 6}
-
-		assert.False(t, bytesEqual(a, b))
-	})
-
-	t.Run("different lengths", func(t *testing.T) {
-		a := []byte{1, 2, 3, 4, 5}
-		b := []byte{1, 2, 3}
-
-		assert.False(t, bytesEqual(a, b))
-	})
-
-	t.Run("empty slices", func(t *testing.T) {
-		a := []byte{}
-		b := []byte{}
-
-		assert.True(t, bytesEqual(a, b))
-	})
-
-	t.Run("nil slices", func(t *testing.T) {
-		var a []byte
-		var b []byte
-
-		assert.True(t, bytesEqual(a, b))
-	})
-
-	t.Run("one nil one empty", func(t *testing.T) {
-		var a []byte
-		b := []byte{}
-
-		// Both have length 0, so they are equal
-		assert.True(t, bytesEqual(a, b))
-	})
-
-	t.Run("one nil one non-empty", func(t *testing.T) {
-		var a []byte
-		b := []byte{1, 2, 3}
-
-		assert.False(t, bytesEqual(a, b))
-	})
-
-	t.Run("single byte equal", func(t *testing.T) {
-		a := []byte{42}
-		b := []byte{42}
-
-		assert.True(t, bytesEqual(a, b))
-	})
-
-	t.Run("single byte not equal", func(t *testing.T) {
-		a := []byte{42}
-		b := []byte{43}
-
-		assert.False(t, bytesEqual(a, b))
-	})
-
-	t.Run("first byte different", func(t *testing.T) {
-		a := []byte{1, 2, 3, 4, 5}
-		b := []byte{0, 2, 3, 4, 5}
-
-		assert.False(t, bytesEqual(a, b))
-	})
-
-	t.Run("last byte different", func(t *testing.T) {
-		a := []byte{1, 2, 3, 4, 5}
-		b := []byte{1, 2, 3, 4, 0}
-
-		assert.False(t, bytesEqual(a, b))
-	})
-
-	t.Run("middle byte different", func(t *testing.T) {
-		a := []byte{1, 2, 3, 4, 5}
-		b := []byte{1, 2, 0, 4, 5}
-
-		assert.False(t, bytesEqual(a, b))
-	})
+			quote, _, err := store.GetQuote(context.Background(), "device-1", tc.requested)
+			if tc.match {
+				require.NoError(t, err)
+				assert.NotNil(t, quote)
+				return
+			}
+			var attestErr ErrAttestFailed
+			require.ErrorAs(t, err, &attestErr)
+			assert.Contains(t, attestErr.Reason, "nonce mismatch")
+			assert.Nil(t, quote)
+		})
+	}
 }
 
 // =============================================================================

@@ -115,3 +115,59 @@ func TestRunStart_EmptyContainerID(t *testing.T) {
 		t.Errorf("expected ErrInvalidContainerConfig, got %T", err)
 	}
 }
+
+// Tests for newStartCommand edge cases
+func TestNewStartCommand_RunEHandler(t *testing.T) {
+	getFlags := func() *cli.CommonFlags {
+		return &cli.CommonFlags{
+			OutputFormat: cli.OutputFormatJSON,
+		}
+	}
+
+	cmd := newStartCommand(getFlags)
+
+	// Verify RunE is set
+	if cmd.RunE == nil {
+		t.Error("RunE should be set on start command")
+	}
+}
+
+func TestNewStartCommand_ValidateArgs(t *testing.T) {
+	getFlags := func() *cli.CommonFlags {
+		return &cli.CommonFlags{}
+	}
+
+	cmd := newStartCommand(getFlags)
+
+	// Test exact args validation
+	err := cmd.Args(cmd, []string{"container-id"})
+	if err != nil {
+		t.Errorf("Args should accept exactly one arg: %v", err)
+	}
+
+	err = cmd.Args(cmd, []string{})
+	if err == nil {
+		t.Error("Args should reject zero arguments")
+	}
+
+	err = cmd.Args(cmd, []string{"id1", "id2"})
+	if err == nil {
+		t.Error("Args should reject more than one argument")
+	}
+}
+
+// Test for runStart with missing container ID validation
+func TestRunStart_MissingContainerID(t *testing.T) {
+	flags := &cli.CommonFlags{
+		OutputFormat: cli.OutputFormatTable,
+	}
+
+	err := runStart(flags, "")
+	if err == nil {
+		t.Error("expected error for missing container ID")
+	}
+
+	if _, ok := err.(ErrInvalidContainerConfig); !ok {
+		t.Errorf("expected ErrInvalidContainerConfig, got %T", err)
+	}
+}

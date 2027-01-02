@@ -556,7 +556,7 @@ message ListAllocationsResponse {
 
 // VIPBackend is one load-balanced endpoint behind a VIP.
 message VIPBackend {
-  // Backend IPv4 address.
+  // Backend IPv4 or IPv6 address, of the IP version of the VIP.
   string address = 1;
   // Backend L4 port (1-65535).
   uint32 port = 2;
@@ -566,7 +566,7 @@ message VIPBackend {
 
 // VIPConfig defines a load-balanced virtual IP.
 message VIPConfig {
-  // Virtual IPv4 address.
+  // Virtual IPv4 or IPv6 address.
   string address = 1;
   // Virtual L4 port (1-65535).
   uint32 port = 2;
@@ -618,7 +618,7 @@ message AddVIPResponse {
 message RemoveVIPRequest {
   // "tcp" or "udp".
   string protocol = 1;
-  // Virtual IPv4 address.
+  // Virtual IPv4 or IPv6 address.
   string address = 2;
   // Virtual L4 port.
   uint32 port = 3;

@@ -158,3 +158,18 @@ func TestLoadSecureWipePassesFromConfig(t *testing.T) {
 	// so the default is what a fresh initrd gets.
 	assert.Equal(t, securewipe.PassesNIST, loadSecureWipePassesFromConfig())
 }
+
+func TestLoadSecureWipePassesFromConfig_Seams(t *testing.T) {
+	t.Run("the root config sets the passes", func(t *testing.T) {
+		withHostSeams(t)
+		writeTestFile(t, filepath.Join(installerMountPoint, "etc", "trusted-platform", "config.yaml"), "secure-wipe-passes: [bad\n")
+		writeTestFile(t, rootConfigPath, "secure-wipe-passes: 3\n")
+		assert.Equal(t, 3, loadSecureWipePassesFromConfig())
+	})
+
+	t.Run("no passes configured is the NIST default", func(t *testing.T) {
+		withHostSeams(t)
+		writeTestFile(t, rootConfigPath, "seal-pcrs: [7]\n")
+		assert.Equal(t, securewipe.PassesNIST, loadSecureWipePassesFromConfig())
+	})
+}

@@ -107,8 +107,9 @@ envelope (`WebServiceResponse`, `sdk/go/wire/restwire/envelope.go`): `code`,
 ([`docs/daemon/api.md`](../daemon/api.md) §1). Field names use the `key_id`
 spelling, ids are decimal strings, statuses are `active`, `revoked`, `expired`
 or `used`, and times are RFC 3339. An id argument may be a JSON number or a
-decimal string; use a string beyond 2^53. An id that does not parse is read as
-`0` and refused as missing.
+decimal string; use a string beyond 2^53. A number argument that is
+negative, has a fraction, is too large for its field or is not a number is refused
+with `InvalidArgument`, and the message names the argument.
 
 ### MCP tool arguments
 
@@ -146,10 +147,9 @@ decimal string; use a string beyond 2^53. An id that does not parse is read as
 `expires_in_seconds` (`int64`, 0 = no expiry, negative = `InvalidArgument`),
 `hmac_key_length` (`int32`, 0 = 32, 1–31 = `InvalidArgument`).
 
-An omitted `tenant_id` becomes the caller's own tenant (§5). When the caller has
-none to use (the system tenant, a local socket operator), the request is refused
-with `InvalidArgument` (`ErrInvalidTenantID`). The MCP tool requires
-`tenant_id` and refuses a call without it (`ErrEABTenantIDRequired`).
+An omitted `tenant_id` becomes the caller's own tenant, or the system tenant for a
+local socket operator (§5). The MCP tool requires `tenant_id` and refuses a call
+without it (`ErrEABTenantIDRequired`).
 
 `CreateEABCredentialResponse`: `credential` (with `hmac_key`), `timestamp`.
 REST returns **201 Created**.
@@ -218,8 +218,8 @@ The URL is built from the configured base
 `CleanupExpiredEABCredentialsRequest`: `tenant_id` (optional, see §5; REST reads
 it from the body or the query).
 `CleanupExpiredEABCredentialsResponse`: `deleted_count` (`int32`),
-`status`, `timestamp`. A named tenant deletes only that tenant's expired
-credentials (`cleanupExpiredEABCredentials`) on every transport.
+`status`, `timestamp`. A cleanup deletes the expired credentials of one tenant,
+the caller's own (`cleanupExpiredEABCredentials`), on every transport.
 
 ---
 
@@ -282,8 +282,9 @@ Every transport applies one tenant decision, `scopeEABTenant`
 | Caller | `tenant_id` left out (create, list, cleanup) | Another tenant named, or another tenant's credential |
 |---|---|---|
 | A caller of a tenant | Its own tenant is used | `PermissionDenied` |
-| A caller of the system tenant | List and cleanup cover every tenant; create is refused | Allowed |
-| A local operator on the Unix socket, root or the daemon's own user | List and cleanup cover every tenant; create is refused | Allowed |
+| A caller of the system tenant | The system tenant is used | `PermissionDenied` |
+| A local operator on the Unix socket, root or the daemon's own user | The system tenant is used | `PermissionDenied` |
+| A local operator of a daemon with no system tenant configured | `PermissionDenied` | `PermissionDenied` |
 | A token without a tenant, or any other caller | `PermissionDenied` | `PermissionDenied` |
 
 ---
@@ -295,9 +296,9 @@ and returns `PaginationResponse` plus `total`. The server applies the tenant
 decision of §5, collects and filters the credentials, sorts them, and then cuts
 the page. A request with no pagination returns the full filtered result.
 
-A list with a tenant or a profile reads that tenant's or profile's credentials in
-one slice (`ListByTenant`, `ListByProfile`). Only when both are empty does the
-server read the whole store, in pages of 100 (`eabPageCollectSize`).
+A list reads the credentials of the caller's tenant in one slice
+(`ListByTenant`). A list with a profile reads that profile's credentials
+(`ListByProfile`) and keeps those of the caller's tenant.
 
 `ListByProfile` and `ListByTenant` on the Go `Service` interface are
 **unpaginated** and return a full slice. They are backed by full store scans

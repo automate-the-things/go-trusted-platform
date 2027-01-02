@@ -46,10 +46,11 @@ const (
 	npmRegistryArg = "NPM_CONFIG_REGISTRY"
 
 	// minAptDockerfiles is the Dockerfiles that run apt-get today (Infra's
-	// count in #2859); fewer means the walk missed them. There is no npm
+	// count in #2859, without the two of a removed copy of the localhost
+	// example); fewer means the walk missed them. There is no npm
 	// floor: the Dockerfiles that ran npm were the web console's, deleted
 	// with it, and any Dockerfile that runs npm still has to take the registry.
-	minAptDockerfiles = 12
+	minAptDockerfiles = 10
 )
 
 var (

@@ -68,7 +68,7 @@ func (c *ipmiClient) HostMACAddress(ctx context.Context) (string, error) {
 
 // hostMACAddressOnce is one attempt of HostMACAddress.
 func (c *ipmiClient) hostMACAddressOnce(ctx context.Context) (string, error) {
-	release, acqErr := c.acquire()
+	release, acqErr := c.acquire(ctx)
 	if acqErr != nil {
 		return "", acqErr
 	}

@@ -14,6 +14,7 @@
 package platform
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -63,5 +64,24 @@ func TestErrDaemonConfigNotConfigured(t *testing.T) {
 	}
 	if !strings.Contains(msg, "not configured") {
 		t.Errorf("expected error message to contain 'not configured', got: %s", msg)
+	}
+}
+
+// errStoreBroken is the typed failure the in-memory snapshot store
+// returns when a test asks it to fail with something other than
+// "not found".
+type errStoreBroken struct{}
+
+func (errStoreBroken) Error() string { return "snapshot store broken" }
+
+func TestWrappedError_UnwrapReachesCause(t *testing.T) {
+	cause := errStoreBroken{}
+	err := error(&WrappedError{Msg: "invalid since", Err: cause})
+	var target errStoreBroken
+	if !errors.As(err, &target) {
+		t.Fatal("errors.As did not reach the wrapped cause")
+	}
+	if !errors.Is(err, cause) {
+		t.Error("errors.Is did not match the wrapped cause")
 	}
 }

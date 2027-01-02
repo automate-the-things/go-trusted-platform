@@ -20,8 +20,13 @@ import (
 	"errors"
 	"io"
 	"net"
+	"runtime"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc/internal/rmcpwire"
 )
 
 // solTestTimeout bounds every socket read in these tests. The receive loop
@@ -47,14 +52,21 @@ func solReadPayload(t *testing.T, conn *net.UDPConn, payloadType byte) ([]byte, 
 	return append([]byte(nil), payload...), from
 }
 
-// solIPMIResponse builds an App netFn response the session's Send accepts:
-// the command echo, a completion code and the response data.
+// solTestSequence numbers the packets of the fake controllers.
+var solTestSequence atomic.Uint32
+
+// solIPMIResponse builds an App netFn response the session's Send accepts.
 func solIPMIResponse(cmd, completion byte, data []byte) []byte {
+	return buildRMCPPlusUnauthPacket(payloadTypeIPMI, testSOLSessionID, solTestSequence.Add(1), solIPMIMessage(cmd, completion, data))
+}
+
+// solIPMIMessage is an App netFn answer: the command echo, a completion code
+// and the response data.
+func solIPMIMessage(cmd, completion byte, data []byte) []byte {
 	msg := []byte{0x81, (netFnApp + 1) << 2, 0x00, 0x20, 0x00, cmd, completion}
 	msg[2] = ipmiChecksum(msg[0:2])
 	msg = append(msg, data...)
-	msg = append(msg, ipmiChecksum(msg[3:]))
-	return buildRMCPPlusUnauthPacket(payloadTypeIPMI, 0x12345678, 1, msg)
+	return append(msg, ipmiChecksum(msg[3:]))
 }
 
 // solActivateData is an Activate Payload response body (IPMI 2.0 Table
@@ -71,7 +83,12 @@ func solActivateData(port uint16) []byte {
 // solDataPacket is a BMC-to-console SOL packet carrying chars.
 func solDataPacket(seq byte, chars []byte) []byte {
 	payload := append([]byte{seq, 0x00, 0x00, 0x00}, chars...)
-	return buildRMCPPlusUnauthPacket(payloadTypeSOL, 0x12345678, uint32(seq), payload)
+	return buildRMCPPlusUnauthPacket(payloadTypeSOL, testSOLSessionID, solTestSequence.Add(1), payload)
+}
+
+// solAnswerPacket is a BMC packet that only answers the console's packet seq.
+func solAnswerPacket(seq, accepted, status byte) []byte {
+	return buildRMCPPlusUnauthPacket(payloadTypeSOL, testSOLSessionID, solTestSequence.Add(1), []byte{0, seq, accepted, status})
 }
 
 // activateOverLoopback activates SOL on s, answering the Activate Payload
@@ -154,20 +171,31 @@ func TestActivateSOL_FullConsoleExchange(t *testing.T) {
 	}
 
 	// Console data carries its own sequence and the last BMC ACK state.
-	if n, err := sol.Write([]byte("ok")); err != nil || n != 2 {
-		t.Fatalf("Write = %d, %v; want 2, nil", n, err)
-	}
+	wrote := make(chan error, 1)
+	go func() {
+		n, err := sol.Write([]byte("ok"))
+		if err == nil && n != 2 {
+			err = io.ErrShortWrite
+		}
+		wrote <- err
+	}()
 	expectSOL([]byte{0x01, 0x01, 0x02, 0x00, 'o', 'k'})
-	if err := sol.SendBreak(); err != nil {
+	send(solAnswerPacket(1, 2, 0))
+	if err := <-wrote; err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	go func() { wrote <- sol.SendBreak() }()
+	expectSOL([]byte{0x02, 0x01, 0x02, 0x10})
+	send(solAnswerPacket(2, 0, 0))
+	if err := <-wrote; err != nil {
 		t.Fatalf("SendBreak: %v", err)
 	}
-	expectSOL([]byte{0x02, 0x01, 0x02, 0x10})
 
 	// Non-SOL and truncated packets are dropped; an ACK-only packet is
 	// ACKed but produces no output; a sequence-0 packet is delivered
 	// without an ACK.
-	send(buildRMCPPlusUnauthPacket(payloadTypeIPMI, 0x12345678, 9, []byte{1, 2, 3, 4, 5}))
-	send(buildRMCPPlusUnauthPacket(payloadTypeSOL, 0x12345678, 9, []byte{1, 2, 3}))
+	send(buildRMCPPlusUnauthPacket(payloadTypeIPMI, testSOLSessionID, solTestSequence.Add(1), []byte{1, 2, 3, 4, 5}))
+	send(buildRMCPPlusUnauthPacket(payloadTypeSOL, testSOLSessionID, solTestSequence.Add(1), []byte{1, 2, 3}))
 	send(solDataPacket(3, nil))
 	expectSOL([]byte{0x00, 0x03, 0x00, 0x00})
 	send(solDataPacket(0, []byte("z")))
@@ -270,6 +298,104 @@ func TestActivateSOL_Errors(t *testing.T) {
 	}
 }
 
+// A payload the BMC has already ended needs no more teardown.
+func TestSOLSession_DeactivateOfAnEndedPayloadSucceeds(t *testing.T) {
+	s, listener := loopbackSession(t, solTestTimeout)
+	sol := &SOLSession{
+		session:         s,
+		logger:          s.logger,
+		output:          make(chan []byte, 1),
+		done:            make(chan struct{}),
+		payloadInstance: solPayloadInstanceDefault,
+	}
+	sol.active.Store(true)
+	errc := make(chan error, 1)
+	go func() { errc <- sol.Deactivate(context.Background()) }()
+	_, from := solReadPayload(t, listener, payloadTypeIPMI)
+	if _, err := listener.WriteToUDP(solIPMIResponse(cmdDeactivatePayload, ccPayloadAlreadyDeactivated, nil), from); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-errc; err != nil {
+		t.Errorf("Deactivate = %v, want nil", err)
+	}
+}
+
+// A packet that only looks like the answer must not say that the console is
+// free: the BMC can still hold it.
+func TestSOLSession_DeactivateTakesOnlyItsOwnAnswer(t *testing.T) {
+	negotiated := rmcpwire.Params{
+		CryptoAlgo:    cryptoAlgoAESCBC128,
+		IntegrityAlgo: integrityAlgoHMACSHA1_96,
+		PeerID:        testSOLSessionID,
+		K1:            bytes.Repeat([]byte{0x11}, 20),
+		K2:            bytes.Repeat([]byte{0x22}, 20),
+	}
+	// last is the number of the last packet the console took.
+	const last = 100
+	answer := func(t *testing.T, change func(*rmcpwire.Params), after uint32, cmd, completion byte) []byte {
+		t.Helper()
+		params := negotiated
+		if change != nil {
+			change(&params)
+		}
+		controller := newSimEnvelope(params)
+		controller.session.clientSeqNum.Store(after)
+		packet, err := controller.WrapIPMI(solIPMIMessage(cmd, completion, nil))
+		if err != nil {
+			t.Fatalf("WrapIPMI: %v", err)
+		}
+		return packet
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*rmcpwire.Params)
+		after  uint32
+		cmd    byte
+	}{
+		{"another session", func(p *rmcpwire.Params) { p.PeerID++ }, last, cmdDeactivatePayload},
+		{"no protection", func(p *rmcpwire.Params) {
+			p.CryptoAlgo, p.IntegrityAlgo = cryptoAlgoNone, integrityAlgoNone
+		}, last, cmdDeactivatePayload},
+		{"no integrity", func(p *rmcpwire.Params) { p.IntegrityAlgo = integrityAlgoNone }, last, cmdDeactivatePayload},
+		{"no confidentiality", func(p *rmcpwire.Params) { p.CryptoAlgo = cryptoAlgoNone }, last, cmdDeactivatePayload},
+		{"wrong integrity key", func(p *rmcpwire.Params) { p.K1 = p.K2 }, last, cmdDeactivatePayload},
+		{"an old packet", nil, last - 1, cmdDeactivatePayload},
+		{"another command", nil, last, cmdCloseSession},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, answered := range []bool{false, true} {
+				s, listener := loopbackSession(t, solTestTimeout)
+				s.cryptoAlgo, s.integrityAlgo = negotiated.CryptoAlgo, negotiated.IntegrityAlgo
+				s.k1, s.k2 = negotiated.K1, negotiated.K2
+				s.inboundSeq = last
+				sol := &SOLSession{session: s, logger: s.logger, done: make(chan struct{}), payloadInstance: solPayloadInstanceDefault}
+				sol.active.Store(true)
+
+				packets := [][]byte{answer(t, tc.change, tc.after, tc.cmd, 0)}
+				if answered {
+					packets = append(packets, answer(t, nil, last+1, cmdDeactivatePayload, 0x81))
+				}
+				for _, packet := range packets {
+					if _, err := listener.WriteToUDP(packet, s.conn.LocalAddr().(*net.UDPAddr)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				err := sol.Deactivate(context.Background())
+				if !errors.As(err, new(ErrSOLDeactivateFailed)) {
+					t.Fatalf("Deactivate = %v, want ErrSOLDeactivateFailed", err)
+				}
+				var completion ErrCompletionCode
+				if answered && (!errors.As(err, &completion) || completion.Code != 0x81) {
+					t.Errorf("Deactivate = %v, want the BMC's own answer 0x81", err)
+				}
+				if !answered && !errors.As(err, new(ErrUDPRecv)) {
+					t.Errorf("Deactivate = %v, want the timeout", err)
+				}
+			}
+		})
+	}
+}
+
 func TestSOLSession_DeactivateReportsBMCRefusal(t *testing.T) {
 	s, listener := loopbackSession(t, solTestTimeout)
 	released := 0
@@ -289,7 +415,7 @@ func TestSOLSession_DeactivateReportsBMCRefusal(t *testing.T) {
 	if req[7] != 0x02 {
 		t.Errorf("deactivate instance = %d, want the activated instance 2", req[7])
 	}
-	if _, err := listener.WriteToUDP(solIPMIResponse(cmdDeactivatePayload, 0x80, nil), from); err != nil {
+	if _, err := listener.WriteToUDP(solIPMIResponse(cmdDeactivatePayload, 0x81, nil), from); err != nil {
 		t.Fatal(err)
 	}
 	err := <-errc
@@ -298,7 +424,7 @@ func TestSOLSession_DeactivateReportsBMCRefusal(t *testing.T) {
 		t.Fatalf("err = %v, want ErrSOLDeactivateFailed", err)
 	}
 	var cc ErrCompletionCode
-	if !errors.As(err, &cc) || cc.Code != 0x80 {
+	if !errors.As(err, &cc) || cc.Code != 0x81 {
 		t.Errorf("cause = %v, want ErrCompletionCode 0x80", err)
 	}
 	if released != 1 {
@@ -376,6 +502,60 @@ func TestSendSOLMessage_Errors(t *testing.T) {
 	})
 }
 
+// numberedConn records the session sequence numbers in the order of the writes.
+type numberedConn struct {
+	net.Conn
+	numbers []uint32
+}
+
+// SetWriteDeadline comes between the numbering of a packet and its write, and
+// lets another sender run there.
+func (*numberedConn) SetWriteDeadline(time.Time) error {
+	runtime.Gosched()
+	return nil
+}
+
+func (c *numberedConn) Write(packet []byte) (int, error) {
+	c.numbers = append(c.numbers, binary.LittleEndian.Uint32(packet[10:14]))
+	return len(packet), nil
+}
+
+// The writer and the receive loop send at the same time. The BMC drops a packet
+// that arrives after its successor, so they leave in the order of their numbers.
+func TestSendSOLMessage_KeepsTheOrderOfTheNumbers(t *testing.T) {
+	s := newTestSOLSession(t)
+	conn := &numberedConn{}
+	s.conn = conn
+	const senders, packets = 4, 500
+	var sending sync.WaitGroup
+	for range senders {
+		sending.Go(func() {
+			for range packets {
+				if err := s.sendSOLMessage([]byte{0, 0, 0, 0}); err != nil {
+					t.Errorf("sendSOLMessage: %v", err)
+				}
+			}
+		})
+	}
+	sending.Wait()
+	if len(conn.numbers) != senders*packets {
+		t.Fatalf("%d packets were sent, want %d", len(conn.numbers), senders*packets)
+	}
+	for i, number := range conn.numbers {
+		if number != uint32(i+1) {
+			t.Fatalf("packet %d left with number %d", i+1, number)
+		}
+	}
+}
+
+func isProtectionMismatch(err error) bool {
+	return errors.As(err, new(ErrSOLProtectionMismatch))
+}
+
+func solSessionPacket(sessionID uint32) []byte {
+	return buildRMCPPlusUnauthPacket(payloadTypeSOL, sessionID, 1, []byte{1, 0, 0, 0, 'a'})
+}
+
 func TestReceiveSOLMessage_Errors(t *testing.T) {
 	valid := solDataPacket(1, []byte("a"))
 	badVersion := append([]byte(nil), valid...)
@@ -405,6 +585,20 @@ func TestReceiveSOLMessage_Errors(t *testing.T) {
 			var e ErrPacketTooShort
 			return errors.As(err, &e) && e.Expected == 216 && e.Actual == len(overlong)
 		}},
+		{"another session", solSessionPacket(testSOLSessionID + 1), nil, func(err error) bool {
+			var e ErrSOLSessionMismatch
+			return errors.As(err, &e) && e.SessionID == testSOLSessionID+1
+		}},
+		{"no integrity where it was negotiated", valid, func(s *rmcpSession) {
+			s.integrityAlgo = integrityAlgoHMACSHA1_96
+			s.k1 = bytes.Repeat([]byte{0x11}, 20)
+		}, isProtectionMismatch},
+		{"no confidentiality where it was negotiated", valid, func(s *rmcpSession) {
+			s.cryptoAlgo = cryptoAlgoAESCBC128
+			s.k2 = bytes.Repeat([]byte{0x22}, 20)
+		}, isProtectionMismatch},
+		{"integrity flag that was not negotiated", unsignedAuth, nil, isProtectionMismatch},
+		{"confidentiality flag that was not negotiated", shortCipher, nil, isProtectionMismatch},
 		{"integrity failure", unsignedAuth, func(s *rmcpSession) {
 			s.integrityAlgo = integrityAlgoHMACSHA1_96
 			s.k1 = bytes.Repeat([]byte{0x11}, 20)

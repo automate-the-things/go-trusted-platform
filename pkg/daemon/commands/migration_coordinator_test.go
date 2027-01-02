@@ -235,3 +235,22 @@ func TestToProtoMigrationSpec(t *testing.T) {
 	assert.Equal(t, "52:54:00:aa:bb:cc", got.GetMacAddress())
 	assert.Equal(t, "aarch64", got.GetArch())
 }
+
+func TestToProtoMigrationSpec_Interfaces(t *testing.T) {
+	assert.Empty(t, toProtoMigrationSpec(compute.MigrationSpec{Config: &compute.InstanceConfig{}}).GetInterfaces())
+
+	got := toProtoMigrationSpec(compute.MigrationSpec{Config: &compute.InstanceConfig{Interfaces: []compute.InstanceInterface{
+		{ID: compute.ManagementInterfaceID, MACAddress: "52:54:00:aa:bb:cc", State: compute.InterfaceAttached, Management: true},
+		{ID: "blue0", Network: "blue", MACAddress: "52:54:00:aa:bb:cd", IPAddresses: []string{"192.0.2.7"}, RootPort: "rp1", State: compute.InterfaceAttached},
+	}}}).GetInterfaces()
+	require.Len(t, got, 2)
+	assert.Equal(t, compute.ManagementInterfaceID, got[0].GetId())
+	assert.Equal(t, "52:54:00:aa:bb:cc", got[0].GetMacAddress())
+	assert.True(t, got[0].GetManagement())
+	assert.Equal(t, "blue0", got[1].GetId())
+	assert.Equal(t, "blue", got[1].GetNetwork())
+	assert.Equal(t, "52:54:00:aa:bb:cd", got[1].GetMacAddress())
+	assert.Equal(t, []string{"192.0.2.7"}, got[1].GetIpAddresses())
+	assert.Equal(t, "rp1", got[1].GetRootPort())
+	assert.False(t, got[1].GetManagement())
+}

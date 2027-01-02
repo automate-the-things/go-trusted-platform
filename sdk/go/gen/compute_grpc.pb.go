@@ -31,6 +31,7 @@ const (
 	ComputeService_AttachVMConsole_FullMethodName     = "/platform.v1.ComputeService/AttachVMConsole"
 	ComputeService_SendVMConsoleInput_FullMethodName  = "/platform.v1.ComputeService/SendVMConsoleInput"
 	ComputeService_GetVMLogs_FullMethodName           = "/platform.v1.ComputeService/GetVMLogs"
+	ComputeService_ReadVMLogs_FullMethodName          = "/platform.v1.ComputeService/ReadVMLogs"
 	ComputeService_GetVMMetrics_FullMethodName        = "/platform.v1.ComputeService/GetVMMetrics"
 	ComputeService_AttachDisk_FullMethodName          = "/platform.v1.ComputeService/AttachDisk"
 	ComputeService_DetachDisk_FullMethodName          = "/platform.v1.ComputeService/DetachDisk"
@@ -52,6 +53,7 @@ const (
 	ComputeService_AttachContainer_FullMethodName     = "/platform.v1.ComputeService/AttachContainer"
 	ComputeService_ExecContainer_FullMethodName       = "/platform.v1.ComputeService/ExecContainer"
 	ComputeService_GetContainerLogs_FullMethodName    = "/platform.v1.ComputeService/GetContainerLogs"
+	ComputeService_ReadContainerLogs_FullMethodName   = "/platform.v1.ComputeService/ReadContainerLogs"
 	ComputeService_GetContainerMetrics_FullMethodName = "/platform.v1.ComputeService/GetContainerMetrics"
 	ComputeService_AttestVM_FullMethodName            = "/platform.v1.ComputeService/AttestVM"
 	ComputeService_VerifyVMAttestation_FullMethodName = "/platform.v1.ComputeService/VerifyVMAttestation"
@@ -78,6 +80,7 @@ type ComputeServiceClient interface {
 	AttachVMConsole(ctx context.Context, in *AttachVMConsoleRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[ConsoleOutput], error)
 	SendVMConsoleInput(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[ConsoleInput, ConsoleInputResponse], error)
 	GetVMLogs(ctx context.Context, in *GetVMLogsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[LogEntry], error)
+	ReadVMLogs(ctx context.Context, in *ReadVMLogsRequest, opts ...grpc.CallOption) (*ReadLogsResponse, error)
 	GetVMMetrics(ctx context.Context, in *GetVMMetricsRequest, opts ...grpc.CallOption) (*VMMetricsResponse, error)
 	// VM disk operations
 	AttachDisk(ctx context.Context, in *AttachDiskRequest, opts ...grpc.CallOption) (*AttachDiskResponse, error)
@@ -105,6 +108,7 @@ type ComputeServiceClient interface {
 	AttachContainer(ctx context.Context, in *AttachContainerRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[ConsoleOutput], error)
 	ExecContainer(ctx context.Context, in *ExecContainerRequest, opts ...grpc.CallOption) (*ExecContainerResponse, error)
 	GetContainerLogs(ctx context.Context, in *GetContainerLogsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[LogEntry], error)
+	ReadContainerLogs(ctx context.Context, in *ReadContainerLogsRequest, opts ...grpc.CallOption) (*ReadLogsResponse, error)
 	GetContainerMetrics(ctx context.Context, in *GetContainerMetricsRequest, opts ...grpc.CallOption) (*ContainerMetricsResponse, error)
 	// VM attestation
 	AttestVM(ctx context.Context, in *AttestVMRequest, opts ...grpc.CallOption) (*AttestVMResponse, error)
@@ -261,6 +265,16 @@ func (c *computeServiceClient) GetVMLogs(ctx context.Context, in *GetVMLogsReque
 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type ComputeService_GetVMLogsClient = grpc.ServerStreamingClient[LogEntry]
+
+func (c *computeServiceClient) ReadVMLogs(ctx context.Context, in *ReadVMLogsRequest, opts ...grpc.CallOption) (*ReadLogsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReadLogsResponse)
+	err := c.cc.Invoke(ctx, ComputeService_ReadVMLogs_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
 
 func (c *computeServiceClient) GetVMMetrics(ctx context.Context, in *GetVMMetricsRequest, opts ...grpc.CallOption) (*VMMetricsResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
@@ -490,6 +504,16 @@ func (c *computeServiceClient) GetContainerLogs(ctx context.Context, in *GetCont
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type ComputeService_GetContainerLogsClient = grpc.ServerStreamingClient[LogEntry]
 
+func (c *computeServiceClient) ReadContainerLogs(ctx context.Context, in *ReadContainerLogsRequest, opts ...grpc.CallOption) (*ReadLogsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReadLogsResponse)
+	err := c.cc.Invoke(ctx, ComputeService_ReadContainerLogs_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *computeServiceClient) GetContainerMetrics(ctx context.Context, in *GetContainerMetricsRequest, opts ...grpc.CallOption) (*ContainerMetricsResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ContainerMetricsResponse)
@@ -550,6 +574,7 @@ type ComputeServiceServer interface {
 	AttachVMConsole(*AttachVMConsoleRequest, grpc.ServerStreamingServer[ConsoleOutput]) error
 	SendVMConsoleInput(grpc.ClientStreamingServer[ConsoleInput, ConsoleInputResponse]) error
 	GetVMLogs(*GetVMLogsRequest, grpc.ServerStreamingServer[LogEntry]) error
+	ReadVMLogs(context.Context, *ReadVMLogsRequest) (*ReadLogsResponse, error)
 	GetVMMetrics(context.Context, *GetVMMetricsRequest) (*VMMetricsResponse, error)
 	// VM disk operations
 	AttachDisk(context.Context, *AttachDiskRequest) (*AttachDiskResponse, error)
@@ -577,6 +602,7 @@ type ComputeServiceServer interface {
 	AttachContainer(*AttachContainerRequest, grpc.ServerStreamingServer[ConsoleOutput]) error
 	ExecContainer(context.Context, *ExecContainerRequest) (*ExecContainerResponse, error)
 	GetContainerLogs(*GetContainerLogsRequest, grpc.ServerStreamingServer[LogEntry]) error
+	ReadContainerLogs(context.Context, *ReadContainerLogsRequest) (*ReadLogsResponse, error)
 	GetContainerMetrics(context.Context, *GetContainerMetricsRequest) (*ContainerMetricsResponse, error)
 	// VM attestation
 	AttestVM(context.Context, *AttestVMRequest) (*AttestVMResponse, error)
@@ -628,6 +654,9 @@ func (UnimplementedComputeServiceServer) SendVMConsoleInput(grpc.ClientStreaming
 }
 func (UnimplementedComputeServiceServer) GetVMLogs(*GetVMLogsRequest, grpc.ServerStreamingServer[LogEntry]) error {
 	return status.Error(codes.Unimplemented, "method GetVMLogs not implemented")
+}
+func (UnimplementedComputeServiceServer) ReadVMLogs(context.Context, *ReadVMLogsRequest) (*ReadLogsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReadVMLogs not implemented")
 }
 func (UnimplementedComputeServiceServer) GetVMMetrics(context.Context, *GetVMMetricsRequest) (*VMMetricsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetVMMetrics not implemented")
@@ -691,6 +720,9 @@ func (UnimplementedComputeServiceServer) ExecContainer(context.Context, *ExecCon
 }
 func (UnimplementedComputeServiceServer) GetContainerLogs(*GetContainerLogsRequest, grpc.ServerStreamingServer[LogEntry]) error {
 	return status.Error(codes.Unimplemented, "method GetContainerLogs not implemented")
+}
+func (UnimplementedComputeServiceServer) ReadContainerLogs(context.Context, *ReadContainerLogsRequest) (*ReadLogsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReadContainerLogs not implemented")
 }
 func (UnimplementedComputeServiceServer) GetContainerMetrics(context.Context, *GetContainerMetricsRequest) (*ContainerMetricsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetContainerMetrics not implemented")
@@ -915,6 +947,24 @@ func _ComputeService_GetVMLogs_Handler(srv interface{}, stream grpc.ServerStream
 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type ComputeService_GetVMLogsServer = grpc.ServerStreamingServer[LogEntry]
+
+func _ComputeService_ReadVMLogs_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReadVMLogsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ComputeServiceServer).ReadVMLogs(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ComputeService_ReadVMLogs_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ComputeServiceServer).ReadVMLogs(ctx, req.(*ReadVMLogsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
 
 func _ComputeService_GetVMMetrics_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(GetVMMetricsRequest)
@@ -1280,6 +1330,24 @@ func _ComputeService_GetContainerLogs_Handler(srv interface{}, stream grpc.Serve
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type ComputeService_GetContainerLogsServer = grpc.ServerStreamingServer[LogEntry]
 
+func _ComputeService_ReadContainerLogs_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReadContainerLogsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ComputeServiceServer).ReadContainerLogs(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ComputeService_ReadContainerLogs_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ComputeServiceServer).ReadContainerLogs(ctx, req.(*ReadContainerLogsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _ComputeService_GetContainerMetrics_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(GetContainerMetricsRequest)
 	if err := dec(in); err != nil {
@@ -1396,6 +1464,10 @@ var ComputeService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _ComputeService_ListVMs_Handler,
 		},
 		{
+			MethodName: "ReadVMLogs",
+			Handler:    _ComputeService_ReadVMLogs_Handler,
+		},
+		{
 			MethodName: "GetVMMetrics",
 			Handler:    _ComputeService_GetVMMetrics_Handler,
 		},
@@ -1470,6 +1542,10 @@ var ComputeService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ExecContainer",
 			Handler:    _ComputeService_ExecContainer_Handler,
+		},
+		{
+			MethodName: "ReadContainerLogs",
+			Handler:    _ComputeService_ReadContainerLogs_Handler,
 		},
 		{
 			MethodName: "GetContainerMetrics",

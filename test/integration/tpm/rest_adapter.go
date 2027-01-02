@@ -20,6 +20,7 @@ import (
 	"os"
 
 	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
+	idevidsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/idevid"
 	tpmsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/tpm"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
 
@@ -195,6 +196,15 @@ func (r *RESTAdapter) EventLog(ctx context.Context) (*EventLogResult, error) {
 		return nil, ErrCallFailed{Protocol: "REST", Method: "GetEventLog", Err: err}
 	}
 	return eventLogResultFromResponse(resp), nil
+}
+
+// IDevIDChain reads the IDevID certificate chain via the SDK client over REST.
+func (r *RESTAdapter) IDevIDChain(ctx context.Context) (*idevidsvc.IDevIDChain, error) {
+	chain, err := idevidsvc.NewClientFromGRPC(r.platform.IDevID()).GetIDevIDChainDomain(ctx)
+	if err != nil {
+		return nil, ErrCallFailed{Protocol: "REST", Method: "GetIDevIDChain", Err: err}
+	}
+	return chain, nil
 }
 
 // Ensure RESTAdapter implements TPMCommands interface.

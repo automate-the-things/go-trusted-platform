@@ -378,6 +378,15 @@ export interface SignCSRRequest {
 export type SignCSRResponse = IssueCertificateResponse;
 
 /**
+ * Request of the two trust store calls, installCACertificates and
+ * uninstallCACertificates.
+ */
+export interface CATrustRequest {
+  /** Whether the intermediate certificate is included; the root alone when omitted */
+  includeIntermediates?: boolean;
+}
+
+/**
  * Certificate verification request
  */
 export interface VerifyCertificateRequest {
@@ -423,6 +432,47 @@ export interface ListCertificatesOptions {
 export interface GetCAInfoResponse {
   /** CA information */
   caInfo: CAInfo;
+  /** Response timestamp */
+  timestamp: string;
+}
+
+/**
+ * Answer to initCA. A CA that is already initialised is a success whose
+ * `status.message` says so.
+ */
+export interface InitCAResponse {
+  /** Operation status */
+  status: OperationStatus;
+  /** CA information after the call */
+  caInfo: CAInfo;
+  /** Response timestamp */
+  timestamp: string;
+}
+
+/**
+ * Answer to installCACertificates. When every certificate was already
+ * installed, `certificatesInstalled` is 0 and `status.message` says so.
+ */
+export interface InstallCACertificatesResponse {
+  /** Operation status */
+  status: OperationStatus;
+  /** Number of certificates written by this call */
+  certificatesInstalled: number;
+  /** Path of the root certificate on the server's host */
+  installPath: string;
+  /** Response timestamp */
+  timestamp: string;
+}
+
+/**
+ * Answer to uninstallCACertificates. When there was nothing to remove,
+ * `certificatesRemoved` is 0 and `status.message` says so.
+ */
+export interface UninstallCACertificatesResponse {
+  /** Operation status */
+  status: OperationStatus;
+  /** Number of certificates removed by this call */
+  certificatesRemoved: number;
   /** Response timestamp */
   timestamp: string;
 }

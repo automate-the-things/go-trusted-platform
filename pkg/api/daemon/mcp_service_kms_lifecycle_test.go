@@ -467,7 +467,7 @@ func TestMCPServiceProviderKMSAlgorithmsAndStatus(t *testing.T) {
 // =============================================================================
 
 func TestMCPServiceProviderSecretCRUD(t *testing.T) {
-	ctx := context.Background()
+	ctx := tokenCallerContext("tenant-a")
 
 	t.Run("StoreSuccess", func(t *testing.T) {
 		mock := &lifecycleSecretsServiceMock{
@@ -548,7 +548,7 @@ func TestMCPServiceProviderSecretCRUD(t *testing.T) {
 }
 
 func TestMCPServiceProviderSecretRotationPolicy(t *testing.T) {
-	ctx := context.Background()
+	ctx := tokenCallerContext("tenant-a")
 
 	t.Run("SetSuccess", func(t *testing.T) {
 		mock := &lifecycleSecretsServiceMock{
@@ -606,7 +606,7 @@ func TestMCPServiceProviderSecretRotationPolicy(t *testing.T) {
 }
 
 func TestMCPServiceProviderSecretVersions(t *testing.T) {
-	ctx := context.Background()
+	ctx := tokenCallerContext("tenant-a")
 
 	t.Run("GetVersionDelegates", func(t *testing.T) {
 		var got *service.GetSecretVersionRequest

@@ -567,9 +567,12 @@ type NetworkZoneInfo struct {
 
 // CreateNetworkZoneOptions contains options for creating an owner-defined
 // network zone.
+//
+// Offset is as wide as a number on the wire: the decoding cuts a number to
+// its field's width, and the service refuses an offset outside the block.
 type CreateNetworkZoneOptions struct {
 	Name             string                           `codec:"name"`
-	Offset           uint8                            `codec:"offset,omitempty"`
+	Offset           uint64                           `codec:"offset,omitempty"`
 	PortClasses      []string                         `codec:"port_classes,omitempty"`
 	InternetIngress  bool                             `codec:"internet_ingress,omitempty"`
 	IsolateFrom      []string                         `codec:"isolate_from,omitempty"`
@@ -583,8 +586,10 @@ type CreateNetworkZoneOptions struct {
 
 // UpdateNetworkZoneOptions contains options for updating a network zone:
 // tuning a built-in zone's policy or replacing an owner-defined zone.
+//
+// Offset is as wide as a number on the wire, as in CreateNetworkZoneOptions.
 type UpdateNetworkZoneOptions struct {
-	Offset           uint8                            `codec:"offset,omitempty"`
+	Offset           uint64                           `codec:"offset,omitempty"`
 	PortClasses      []string                         `codec:"port_classes,omitempty"`
 	InternetIngress  bool                             `codec:"internet_ingress,omitempty"`
 	IsolateFrom      []string                         `codec:"isolate_from,omitempty"`

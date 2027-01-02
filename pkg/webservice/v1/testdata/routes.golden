@@ -104,6 +104,7 @@ GET /api/v1/attestation/reports/{device_id}
 GET /api/v1/attestation/verdicts
 GET /api/v1/bmc/{profileID:[0-9]+}/boot-device
 GET /api/v1/bmc/{profileID:[0-9]+}/cert
+GET /api/v1/bmc/{profileID:[0-9]+}/macs
 GET /api/v1/bmc/{profileID:[0-9]+}/power
 GET /api/v1/bmc/{profileID:[0-9]+}/provision
 GET /api/v1/bmc/{profileID:[0-9]+}/sensors
@@ -123,6 +124,7 @@ GET /api/v1/cache/stats
 GET /api/v1/capabilities
 GET /api/v1/compute/containers
 GET /api/v1/compute/containers/{id}
+GET /api/v1/compute/containers/{id}/logs
 GET /api/v1/compute/containers/{id}/metrics
 GET /api/v1/compute/images
 GET /api/v1/compute/images/
@@ -130,6 +132,7 @@ GET /api/v1/compute/images/status
 GET /api/v1/compute/images/{repository:.+}
 GET /api/v1/compute/vms
 GET /api/v1/compute/vms/{id}
+GET /api/v1/compute/vms/{id}/logs
 GET /api/v1/compute/vms/{id}/metrics
 GET /api/v1/compute/vms/{id}/snapshots
 GET /api/v1/compute/vms/{id}/snapshots/{snapshotId}
@@ -188,6 +191,7 @@ GET /api/v1/iam/users/{id}
 GET /api/v1/idevid
 GET /api/v1/idevid/attributes
 GET /api/v1/idevid/certificate
+GET /api/v1/idevid/chain
 GET /api/v1/idevid/exists
 GET /api/v1/idevid/expiring
 GET /api/v1/idevid/iak
@@ -296,10 +300,13 @@ GET /api/v1/sdn/gateway/lb/status
 GET /api/v1/sdn/gateway/lb/vips
 GET /api/v1/sdn/gateway/lb/vips/{protocol}/{address}/{port}
 GET /api/v1/sdn/gateway/nat64/status
+GET /api/v1/sdn/gateway/overlay/vteps
+GET /api/v1/sdn/gateway/overlay/vteps/{vtep}
 GET /api/v1/sdn/gateway/perf/conntrack
 GET /api/v1/sdn/gateway/perf/datapath
 GET /api/v1/sdn/policies
 GET /api/v1/sdn/policies/{id}
+GET /api/v1/sdn/topology
 GET /api/v1/sdn/vlans
 GET /api/v1/sdn/zones
 GET /api/v1/switches/{switch}/ports
@@ -551,6 +558,7 @@ POST /api/v1/sdn/flows
 POST /api/v1/sdn/gateway/ipam/allocations
 POST /api/v1/sdn/gateway/ipam/pools
 POST /api/v1/sdn/gateway/lb/vips
+POST /api/v1/sdn/gateway/perf/flows
 POST /api/v1/sdn/policies
 POST /api/v1/sdn/policies/create
 POST /api/v1/sdn/vlans

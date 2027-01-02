@@ -317,6 +317,15 @@ func (a *MCPAdapter) ListSnapshots(ctx context.Context, vmID string) ([]Snapshot
 	return snapshotSummaries(snapshots), nil
 }
 
+// ReadVMLog reads a VM's log in pages through the vm_logs tool.
+func (a *MCPAdapter) ReadVMLog(ctx context.Context, opts ReadVMLogOptions) ([]computesvc.LogEntry, error) {
+	entries, err := readVMLogPages(ctx, a.compute, opts)
+	if err != nil {
+		return nil, ErrMCPCallFailed{Method: "ReadVMLogs", Err: err}
+	}
+	return entries, nil
+}
+
 // AttestVM generates a VM's vTPM quote through the vm_attest tool, which
 // quotes the SHA-256 bank.
 func (a *MCPAdapter) AttestVM(ctx context.Context, opts AttestVMOptions) (*VMQuote, error) {

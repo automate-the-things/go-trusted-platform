@@ -184,8 +184,8 @@ func (t gatewayIPAMTools) GatewayIPAMPoolUpdate(ctx context.Context, poolID stri
 			}
 			pool.Gateway = gw
 		}
-		if req.LeaseDurationSeconds > 0 {
-			pool.DefaultLeaseDuration = time.Duration(req.LeaseDurationSeconds) * time.Second
+		if lease := req.LeaseDurationSeconds; lease != nil && *lease >= 0 {
+			pool.DefaultLeaseDuration = time.Duration(*lease) * time.Second
 		}
 		return pool.ApplyWindowUpdate(req.Reserved, req.RangeStart, req.RangeEnd)
 	})

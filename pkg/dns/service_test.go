@@ -16,6 +16,7 @@ package dns
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"strings"
 	"sync"
@@ -26,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/mocks"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -184,6 +186,93 @@ func TestService_AddTLSARecord_MultipleRecords(t *testing.T) {
 		assert.Equal(t, expected.MatchingType, actual.MatchingType)
 		assert.Equal(t, expected.Data, actual.Data)
 		assert.Equal(t, expected.TTL, actual.TTL)
+	}
+}
+
+// newTLSATestService returns a service whose store holds the zone
+// example.com. and nothing else.
+func newTLSATestService(t *testing.T) *Service {
+	t.Helper()
+	svc := newCreateTestService(t, createTestDatastore(t), "platform")
+	require.NoError(t, svc.CreateZone(context.Background(), "example.com."))
+	return svc
+}
+
+// storedTLSARecords returns the TLSA records the store holds for example.com.
+func storedTLSARecords(t *testing.T, svc *Service) []*entities.TLSARecord {
+	t.Helper()
+	zone, err := svc.Zone(context.Background(), "example.com.")
+	require.NoError(t, err)
+	return zone.RecordSet.TLSARecords
+}
+
+// TestService_AddTLSARecord_SameRecordOnce: a record the zone holds is not
+// added again, whatever the letter case of its data, and by either call that
+// adds a TLSA record.
+func TestService_AddTLSARecord_SameRecordOnce(t *testing.T) {
+	ctx := context.Background()
+	svc := newTLSATestService(t)
+	const name = "_443._tcp.www.example.com."
+
+	for _, data := range []string{"abcdef01", "abcdef01", "ABCDEF01"} {
+		require.NoError(t, svc.AddTLSARecord(ctx, "example.com.", NewTLSARecord(name, 2, 1, 1, data, 3600)))
+	}
+	require.NoError(t, svc.AddRecord(ctx, name, "TLSA", "2 1 1 abcdef01", 3600))
+	assert.Len(t, storedTLSARecords(t, svc), 1)
+
+	// A rollover publishes a second association beside the first.
+	require.NoError(t, svc.AddTLSARecord(ctx, "example.com.", NewTLSARecord(name, 2, 1, 1, "abcdef02", 3600)))
+	assert.Len(t, storedTLSARecords(t, svc), 2)
+}
+
+// TestService_AddTLSARecord_NewTTLReplaces: the same record with another TTL
+// takes the place of the stored one.
+func TestService_AddTLSARecord_NewTTLReplaces(t *testing.T) {
+	ctx := context.Background()
+	svc := newTLSATestService(t)
+	const name = "_443._tcp.www.example.com."
+
+	for _, ttl := range []uint32{3600, 7200} {
+		require.NoError(t, svc.AddTLSARecord(ctx, "example.com.", NewTLSARecord(name, 2, 1, 1, "abcdef01", ttl)))
+	}
+
+	records := storedTLSARecords(t, svc)
+	require.Len(t, records, 1)
+	assert.Equal(t, uint32(7200), records[0].TTL)
+}
+
+// TestService_AddTLSARecord_Concurrent: parallel calls leave one copy of a
+// record they all add, and lose none of the records only one of them adds.
+func TestService_AddTLSARecord_Concurrent(t *testing.T) {
+	ctx := context.Background()
+	svc := newTLSATestService(t)
+
+	const callers = 16
+	errs := make(chan error, 2*callers)
+	var wg sync.WaitGroup
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- svc.AddTLSARecord(ctx, "example.com.",
+				NewTLSARecord("_443._tcp.www.example.com.", 2, 1, 1, "abcdef01", 3600))
+			errs <- svc.AddTLSARecord(ctx, "example.com.",
+				NewTLSARecord(fmt.Sprintf("_%d._tcp.www.example.com.", 8000+i), 2, 1, 1, "abcdef01", 3600))
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
+
+	copies := map[string]int{}
+	for _, record := range storedTLSARecords(t, svc) {
+		copies[record.Name]++
+	}
+	assert.Len(t, copies, callers+1, "every record is stored")
+	for name, n := range copies {
+		assert.Equal(t, 1, n, name)
 	}
 }
 
@@ -2542,6 +2631,20 @@ func TestService_CreateZoneFrom_FreesTheName(t *testing.T) {
 	require.NoError(t, svc.CreateZone(ctx, "EXAMPLE.com"), "after a delete")
 }
 
+// lookedUpZoneDAO runs afterLookUp when a create has found its name free and
+// has not yet taken the service's lock for its save.
+type lookedUpZoneDAO struct {
+	dao.ZoneDAO
+	afterLookUp func()
+}
+
+func (d *lookedUpZoneDAO) ForEachPage(
+	ctx context.Context, query datastore.PageQuery, fn datastore.PagerFunc[*entities.Zone]) error {
+	err := d.ZoneDAO.ForEachPage(ctx, query, fn)
+	d.afterLookUp()
+	return err
+}
+
 // TestService_Delete_KeepsTheClaimOfACreate: a delete that still holds the
 // object of a zone deleted before it does not free the name while a create of
 // it is between its look-up and its save, so no second create gets in.
@@ -2559,10 +2662,9 @@ func TestService_Delete_KeepsTheClaimOfACreate(t *testing.T) {
 
 	zones := first.zoneDAO
 	var deleteErr, secondErr error
-	first.zoneDAO = &savingZoneDAO{ZoneDAO: zones, beforeSave: func() error {
+	first.zoneDAO = &lookedUpZoneDAO{ZoneDAO: zones, afterLookUp: func() {
 		deleteErr = first.Delete(ctx, old)
 		secondErr = second.CreateZone(ctx, "example.com")
-		return nil
 	}}
 	require.NoError(t, first.CreateZone(ctx, "example.com"))
 

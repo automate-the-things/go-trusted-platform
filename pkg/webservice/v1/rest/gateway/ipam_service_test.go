@@ -43,8 +43,18 @@ func newIPAMServiceRouter() *mux.Router {
 	logger := logging.NewLogger(slog.LevelError, io.Discard)
 	svc := daemon.NewGatewayService(daemon.WithIPAMAllocator(backends.NewMemoryBackend()))
 	mr := mux.NewRouter()
-	gateway.NewIPAMRouter(logger, svc, response.NewResponseWriter(logger, nil)).RegisterRoutes(mr)
+	r := gateway.NewIPAMRouter(logger, svc, response.NewResponseWriter(logger, nil))
+	r.SetSystemTenantGuard(func(next http.Handler) http.Handler { return next })
+	r.SetScopeAuthorizer(admitScopes{})
+	r.RegisterRoutes(mr)
 	return mr
+}
+
+// admitScopes is a scope authorizer that admits every caller.
+type admitScopes struct{}
+
+func (admitScopes) RequireScope(string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler { return next }
 }
 
 // TestIPAMRoutes_PoolIDRoundTrip creates a pool whose ID holds a slash in the
@@ -156,6 +166,33 @@ func TestIPAMRoutes_UpdatePoolIsPartial(t *testing.T) {
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("after %s:\n got %+v\nwant %+v", step.body, got, want)
 		}
+	}
+}
+
+// TestIPAMRoutes_UpdatePoolDurations sends each duration as 0, null, negative
+// and not at all: 0 is stored, and every other form keeps the pool's value.
+func TestIPAMRoutes_UpdatePoolDurations(t *testing.T) {
+	const lease, inactivity = int64(86400e9), int64(3600e9)
+	for _, tc := range []struct {
+		body                      string
+		wantLease, wantInactivity int64
+	}{
+		{`{"default_lease_duration_nanos":0}`, 0, inactivity},
+		{`{"inactivity_timeout_nanos":0}`, lease, 0},
+		{`{}`, lease, inactivity},
+		{`{"default_lease_duration_nanos":null,"inactivity_timeout_nanos":null}`, lease, inactivity},
+		{`{"default_lease_duration_nanos":-1,"inactivity_timeout_nanos":-1}`, lease, inactivity},
+	} {
+		t.Run(tc.body, func(t *testing.T) {
+			mr := newIPAMServiceRouterWithPool(t)
+			putIPAMPool(t, mr, tc.body)
+			// An empty update answers with the stored pool.
+			pool := putIPAMPool(t, mr, `{}`)
+			if pool.DefaultLeaseDurationNs != tc.wantLease || pool.InactivityTimeoutNs != tc.wantInactivity {
+				t.Errorf("stored lease %d, inactivity %d; want %d, %d",
+					pool.DefaultLeaseDurationNs, pool.InactivityTimeoutNs, tc.wantLease, tc.wantInactivity)
+			}
+		})
 	}
 }
 

@@ -27,6 +27,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	pb "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	idevidsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/idevid"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
 )
@@ -64,6 +66,7 @@ const (
 	MCPToolTPMSeal      = "platform_tpm_seal"
 	MCPToolTPMUnseal    = "platform_tpm_unseal"
 	MCPToolTPMEventLog  = "platform_tpm_eventlog"
+	MCPToolIDevIDChain  = "idevid_get_chain"
 )
 
 // =============================================================================
@@ -826,6 +829,23 @@ func (m *MCPAdapter) EventLog(ctx context.Context) (*EventLogResult, error) {
 	}
 
 	return eventResult, nil
+}
+
+// IDevIDChain reads the IDevID certificate chain via MCP.
+func (m *MCPAdapter) IDevIDChain(ctx context.Context) (*idevidsvc.IDevIDChain, error) {
+	result, err := m.callTool(ctx, MCPToolIDevIDChain, nil)
+	if err != nil {
+		return nil, err
+	}
+	data, err := m.extractToolJSON(result)
+	if err != nil {
+		return nil, ErrMCPTPMResponseParseFailed{Tool: MCPToolIDevIDChain, Err: err}
+	}
+	var chain pb.GetIDevIDChainResponse
+	if err := json.Unmarshal(data, &chain); err != nil {
+		return nil, ErrMCPTPMResponseParseFailed{Tool: MCPToolIDevIDChain, Err: err}
+	}
+	return idevidsvc.IDevIDChainFromProto(&chain), nil
 }
 
 // Ensure MCPAdapter implements TPMCommands interface.

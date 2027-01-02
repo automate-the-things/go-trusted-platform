@@ -15,6 +15,7 @@ package compute
 
 import (
 	"crypto/x509"
+	"errors"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy"
@@ -446,5 +447,134 @@ func TestPortAuthWorkflow(t *testing.T) {
 	}
 	if removedPolicy != nil {
 		t.Error("Policy should be nil after removal")
+	}
+}
+
+// errMockPolicyEngine implements policy.PolicyEngine with configurable errors
+type errMockPolicyEngine struct {
+	portStates   map[string]policy.PortState
+	portPolicies map[string]*policy.PortPolicy
+	getStateErr  error
+}
+
+func newErrMockPolicyEngine() *errMockPolicyEngine {
+	return &errMockPolicyEngine{
+		portStates:   make(map[string]policy.PortState),
+		portPolicies: make(map[string]*policy.PortPolicy),
+	}
+}
+
+func (m *errMockPolicyEngine) SetPortState(portID string, state policy.PortState) error {
+	m.portStates[portID] = state
+	return nil
+}
+
+func (m *errMockPolicyEngine) GetPortState(portID string) (policy.PortState, error) {
+	if m.getStateErr != nil {
+		return policy.PortStateUnconnected, m.getStateErr
+	}
+	state, ok := m.portStates[portID]
+	if !ok {
+		return policy.PortStateUnconnected, nil
+	}
+	return state, nil
+}
+
+func (m *errMockPolicyEngine) GetPortInfo(portID string) (*policy.PortInfo, error) {
+	state, _ := m.GetPortState(portID)
+	portPolicy, _ := m.GetPolicy(portID)
+	return &policy.PortInfo{
+		PortID: portID,
+		State:  state,
+		Policy: portPolicy,
+	}, nil
+}
+
+func (m *errMockPolicyEngine) ApplyPolicy(portID string, portPolicy *policy.PortPolicy) error {
+	m.portPolicies[portID] = portPolicy
+	m.portStates[portID] = policy.PortStateAuthorized
+	return nil
+}
+
+func (m *errMockPolicyEngine) RemovePolicy(portID string) error {
+	delete(m.portPolicies, portID)
+	delete(m.portStates, portID)
+	return nil
+}
+
+func (m *errMockPolicyEngine) GetPolicy(portID string) (*policy.PortPolicy, error) {
+	portPolicy, ok := m.portPolicies[portID]
+	if !ok {
+		return nil, nil
+	}
+	return portPolicy, nil
+}
+
+func (m *errMockPolicyEngine) SetPortVLAN(portID string, vlan uint16) error {
+	return nil
+}
+
+func (m *errMockPolicyEngine) GetPortVLAN(portID string) (uint16, error) {
+	portPolicy, ok := m.portPolicies[portID]
+	if !ok {
+		return 0, nil
+	}
+	return portPolicy.VLAN, nil
+}
+
+func (m *errMockPolicyEngine) BlockPort(portID string) error {
+	m.portStates[portID] = policy.PortStateBlocked
+	return nil
+}
+
+func (m *errMockPolicyEngine) UnblockPort(portID string) error {
+	m.portStates[portID] = policy.PortStateUnconnected
+	return nil
+}
+
+func (m *errMockPolicyEngine) GetOFPort(portID string) (int32, error) {
+	return 1, nil
+}
+
+func (m *errMockPolicyEngine) AuthenticatePort(portID string, cert *x509.Certificate) error {
+	m.portStates[portID] = policy.PortStateAuthenticating
+	return nil
+}
+
+func (m *errMockPolicyEngine) OnCertificateExpired(portID string) error {
+	m.portStates[portID] = policy.PortStateBlocked
+	return nil
+}
+
+func (m *errMockPolicyEngine) OnCertificateRevoked(portID string) error {
+	m.portStates[portID] = policy.PortStateBlocked
+	return nil
+}
+
+func (m *errMockPolicyEngine) GetMonitor() *policy.CertificateMonitor {
+	return nil
+}
+
+// TestGetPortState_PolicyEngineError tests GetPortState when the policy engine returns an error
+func TestGetPortState_PolicyEngineError(t *testing.T) {
+	mockEngine := newErrMockPolicyEngine()
+	mockEngine.getStateErr = errors.New("mock policy engine error")
+
+	config := &PortAuthConfig{
+		PortID:       "test-port",
+		BridgeName:   "br-int",
+		PolicyEngine: mockEngine,
+	}
+
+	state, err := GetPortState(config)
+	if err == nil {
+		t.Error("Expected error from GetPortState")
+	}
+	if state != policy.PortStateUnconnected {
+		t.Errorf("Expected PortStateUnconnected, got %v", state)
+	}
+	// Verify error message contains context
+	if err.Error() != "failed to get port state: mock policy engine error" {
+		t.Errorf("Unexpected error message: %v", err)
 	}
 }

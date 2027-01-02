@@ -64,6 +64,11 @@ func (r *idevidCallRecorder) IDevIDGetCert(ctx context.Context, includePEM bool)
 	return r.mockServiceProvider.IDevIDGetCert(ctx, includePEM)
 }
 
+func (r *idevidCallRecorder) IDevIDGetChain(ctx context.Context, includePEM bool) (interface{}, error) {
+	r.hit("IDevIDGetChain")
+	return r.mockServiceProvider.IDevIDGetChain(ctx, includePEM)
+}
+
 func (r *idevidCallRecorder) IDevIDDeleteCert(ctx context.Context) error {
 	r.hit("IDevIDDeleteCert")
 	return r.mockServiceProvider.IDevIDDeleteCert(ctx)
@@ -141,6 +146,7 @@ var classifiedIDevIDTools = []classifiedIDevIDTool{
 	{"idevid_info", "idevid:read", nil, "IDevIDInfo"},
 	{"idevid_exists", "idevid:read", nil, "IDevIDExists"},
 	{"idevid_get_cert", "idevid:read", nil, "IDevIDGetCert"},
+	{"idevid_get_chain", "idevid:read", nil, "IDevIDGetChain"},
 	{"idevid_generate", "idevid:write", nil, "IDevIDGenerate"},
 	{"idevid_csr", "idevid:write", nil, "IDevIDCSR"},
 	{"idevid_install_cert", "idevid:write", installArgs, "IDevIDInstallCert"},

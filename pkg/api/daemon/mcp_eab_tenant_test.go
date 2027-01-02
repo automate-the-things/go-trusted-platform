@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
@@ -93,34 +94,36 @@ func TestMCPEAB_DispatchRefusesAnotherTenant(t *testing.T) {
 }
 
 // TestMCPEAB_ValidateRefusesAnotherTenant pins #2714: the validate tool
-// applies the gRPC ValidateCredential tenant rule after Validate, so
-// tenant-a holding tenant-b's KeyID and HMAC key gets PermissionDenied and
-// no record, while the owner, the system tenant and an operator are
-// admitted.
+// applies the gRPC ValidateCredential tenant rule, so tenant-a, the system
+// tenant and an operator holding tenant-b's KeyID and HMAC key get
+// PermissionDenied and no record, while each is served its own tenant's.
 func TestMCPEAB_ValidateRefusesAnotherTenant(t *testing.T) {
 	const tool = "platform_eab_validate_credential"
 	hmacKey := base64.RawURLEncoding.EncodeToString([]byte{0x01, 0x02, 0x03, 0x04})
 	p, credA, credB := newMCPEABTenantFixture(t)
 	registry := mcp.NewToolRegistry(p, logging.DefaultLogger())
 
-	res, err := registry.ExecuteTool(mcpCallerContext("tenant-a"), tool,
-		map[string]interface{}{"key_id": credB.KeyID, "hmac_key": hmacKey})
-	requireEABCode(t, "validate tenant-b", err, codes.PermissionDenied)
-	if res != nil {
-		t.Fatalf("validate tenant-b returned %v", res)
-	}
+	credSystem := seedEABCredential(t, p.eabService.(*fakeEABService), "system", eab.StatusActive)
 
-	callers := map[string]context.Context{
-		"own":      mcpCallerContext("tenant-a"),
-		"owner":    mcpCallerContext("tenant-b"),
-		"system":   mcpCallerContext("system"),
-		"operator": operatorContext(),
+	callers := map[string]struct {
+		ctx context.Context
+		own *eab.Credential
+	}{
+		"tenant-a": {mcpCallerContext("tenant-a"), credA},
+		"tenant-b": {mcpCallerContext("tenant-b"), credB},
+		"system":   {mcpCallerContext("system"), credSystem},
+		"operator": {operatorContext(), credSystem},
 	}
-	for name, ctx := range callers {
-		keyID := credB.KeyID
-		if name == "own" {
-			keyID = credA.KeyID
+	for name, caller := range callers {
+		if caller.own != credB {
+			res, err := registry.ExecuteTool(caller.ctx, tool,
+				map[string]interface{}{"key_id": credB.KeyID, "hmac_key": hmacKey})
+			requireEABCode(t, name+" validate tenant-b", err, codes.PermissionDenied)
+			if res != nil {
+				t.Fatalf("%s validate tenant-b returned %v", name, res)
+			}
 		}
+		ctx, keyID := caller.ctx, caller.own.KeyID
 		res, err := registry.ExecuteTool(ctx, tool, map[string]interface{}{"key_id": keyID, "hmac_key": hmacKey})
 		if err != nil {
 			t.Fatalf("validate %s: %v", name, err)
@@ -131,7 +134,7 @@ func TestMCPEAB_ValidateRefusesAnotherTenant(t *testing.T) {
 	}
 
 	// The invalid-key answer keeps its shape: valid=false, no error.
-	res, err = registry.ExecuteTool(mcpCallerContext("tenant-a"), tool,
+	res, err := registry.ExecuteTool(mcpCallerContext("tenant-a"), tool,
 		map[string]interface{}{"key_id": "missing", "hmac_key": hmacKey})
 	if err != nil {
 		t.Fatalf("validate missing: %v", err)
@@ -141,32 +144,113 @@ func TestMCPEAB_ValidateRefusesAnotherTenant(t *testing.T) {
 	}
 }
 
-// TestMCPEAB_SystemTenantAndOperatorReadEveryTenant: the system tenant and
-// an unbound local caller with kernel peer credentials read any tenant's
-// credential; an unbound caller without peer credentials is refused.
-func TestMCPEAB_SystemTenantAndOperatorReadEveryTenant(t *testing.T) {
+// TestMCPEAB_SystemTenantAndOperatorReadOnlyTheirTenant: the system tenant
+// and an unbound local caller with kernel peer credentials read the system
+// tenant's credential and are refused tenant-b's; an unbound caller without
+// peer credentials is refused.
+func TestMCPEAB_SystemTenantAndOperatorReadOnlyTheirTenant(t *testing.T) {
 	p, _, credB := newMCPEABTenantFixture(t)
+	own := seedEABCredential(t, p.eabService.(*fakeEABService), "system", eab.StatusActive)
 	for name, ctx := range map[string]context.Context{
 		"system":   tokenCallerContext("system"),
 		"operator": operatorContext(),
 	} {
-		if _, err := p.EABGetCredentialQRCode(ctx, credB.ID, 0); err != nil {
-			t.Fatalf("%s qr: %v", name, err)
-		}
-		if _, err := p.EABGetEnrollmentURL(ctx, credB.ID, ""); err != nil {
-			t.Fatalf("%s url: %v", name, err)
-		}
-		if _, err := p.EABGetCredential(ctx, credB.ID); err != nil {
-			t.Fatalf("%s get: %v", name, err)
-		}
-		if _, err := p.EABGetCredentialByKeyID(ctx, credB.KeyID); err != nil {
-			t.Fatalf("%s get by key: %v", name, err)
+		for _, tc := range []struct {
+			cred *eab.Credential
+			want codes.Code
+		}{{own, codes.OK}, {credB, codes.PermissionDenied}} {
+			what := name + " on " + tc.cred.TenantID
+			_, err := p.EABGetCredentialQRCode(ctx, tc.cred.ID, 0)
+			requireEABCode(t, what+" qr", err, tc.want)
+			_, err = p.EABGetEnrollmentURL(ctx, tc.cred.ID, "")
+			requireEABCode(t, what+" url", err, tc.want)
+			_, err = p.EABGetCredential(ctx, tc.cred.ID)
+			requireEABCode(t, what+" get", err, tc.want)
+			_, err = p.EABGetCredentialByKeyID(ctx, tc.cred.KeyID)
+			requireEABCode(t, what+" get by key", err, tc.want)
 		}
 	}
 	_, err := p.EABGetCredentialQRCode(context.Background(), credB.ID, 0)
 	requireEABCode(t, "unbound qr", err, codes.PermissionDenied)
 	_, err = p.EABGetEnrollmentURL(context.Background(), credB.ID, "")
 	requireEABCode(t, "unbound url", err, codes.PermissionDenied)
+}
+
+// eabMCPVerbs is every MCP EAB tool, in the order of eabGRPCVerbs.
+func eabMCPVerbs(t *testing.T, f eabSystemSide, cred *eab.Credential, tenant string) []eabVerbCall {
+	t.Helper()
+	registry := mcp.NewToolRegistry(f.mcp, logging.DefaultLogger())
+	tool := func(name string, args map[string]interface{}) func(ctx context.Context) (interface{}, error) {
+		return func(ctx context.Context) (interface{}, error) {
+			return registry.ExecuteTool(ctx, "platform_eab_"+name, args)
+		}
+	}
+	plain := func(call func(ctx context.Context) (interface{}, error)) func(ctx context.Context) error {
+		return func(ctx context.Context) error {
+			_, err := call(ctx)
+			return err
+		}
+	}
+	list := func(args map[string]interface{}) func(ctx context.Context) error {
+		return func(ctx context.Context) error {
+			res, err := tool("list_credentials", args)(ctx)
+			if err != nil {
+				return err
+			}
+			for _, c := range res.(map[string]interface{})["credentials"].([]map[string]interface{}) {
+				err = errors.Join(err, errEABListedTenant(c["tenant_id"].(string), cred.TenantID))
+			}
+			return err
+		}
+	}
+	byID := map[string]interface{}{"credential_id": float64(cred.ID)}
+	validate := tool("validate_credential", map[string]interface{}{
+		"key_id": cred.KeyID, "hmac_key": base64.RawURLEncoding.EncodeToString(cred.HMACKey),
+	})
+	return []eabVerbCall{
+		{"create", func(ctx context.Context) error {
+			_, err := f.mcp.EABCreateCredential(ctx, 1, tenant, 0, 0)
+			return err
+		}},
+		{"list", list(map[string]interface{}{"tenant_id": tenant})},
+		{"list by profile", list(map[string]interface{}{"tenant_id": tenant, "profile_id": float64(1)})},
+		{"cleanup", plain(tool("cleanup_expired_credentials", map[string]interface{}{"tenant_id": tenant}))},
+		{"get", plain(tool("get_credential", byID))},
+		{"get by key id", plain(tool("get_credential_by_key_id", map[string]interface{}{"key_id": cred.KeyID}))},
+		{"qr code", plain(tool("get_credential_qr_code", byID))},
+		{"enrollment url", plain(tool("get_enrollment_url", byID))},
+		{"validate", func(ctx context.Context) error {
+			res, err := validate(ctx)
+			if err == nil && res.(map[string]interface{})["valid"] != true {
+				return errors.New("valid is not true")
+			}
+			return err
+		}},
+		{"revoke", plain(tool("revoke_credential", byID))},
+		{"mark used", plain(tool("mark_credential_used", byID))},
+		{"delete", plain(tool("delete_credential", byID))},
+	}
+}
+
+// TestEAB_SystemSideOwnTenantOnly: every MCP EAB tool serves the system tenant
+// and the local operator in the system tenant and refuses them another tenant;
+// without a configured system tenant the operator is refused every tool.
+func TestEAB_SystemSideOwnTenantOnly(t *testing.T) {
+	for name, ctx := range map[string]context.Context{
+		"system tenant": mcpCallerContext("system"),
+		"operator":      operatorContext(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			requireEABAnotherTenantRefused(t, ctx, eabMCPVerbs)
+			requireEABSystemTenantServed(t, ctx, eabMCPVerbs)
+		})
+	}
+	t.Run("operator without a system tenant", func(t *testing.T) {
+		for _, tenant := range []string{"", "system", "tenant-b"} {
+			requireEABVerbsRefused(t, operatorContext(), eabMCPVerbs, "", tenant,
+				func(f eabSystemSide) *eab.Credential { return f.other })
+		}
+	})
 }
 
 // mcpCallerContext is an MCP caller whose platform token is bound to
@@ -205,23 +289,34 @@ func TestMCPEAB_MutationsRefuseAnotherTenant(t *testing.T) {
 	}
 }
 
-// TestMCPEAB_MutationsAdmitOwnerSystemAndOperator: the owning tenant, the
-// system tenant and a local operator with peer credentials may revoke,
-// delete and mark used tenant-b's credential.
-func TestMCPEAB_MutationsAdmitOwnerSystemAndOperator(t *testing.T) {
-	callers := map[string]func() context.Context{
-		"owner":    func() context.Context { return mcpCallerContext("tenant-b") },
-		"system":   func() context.Context { return mcpCallerContext("system") },
-		"operator": operatorContext,
+// TestMCPEAB_MutationsAdmitOnlyTheOwner: a tenant, the system tenant and a
+// local operator with peer credentials may revoke, delete and mark used a
+// credential of the tenant each acts in; the system tenant and the operator
+// are refused tenant-b's, which stays as it is.
+func TestMCPEAB_MutationsAdmitOnlyTheOwner(t *testing.T) {
+	callers := map[string]struct {
+		ctx    context.Context
+		tenant string
+	}{
+		"owner":    {mcpCallerContext("tenant-b"), "tenant-b"},
+		"system":   {mcpCallerContext("system"), "system"},
+		"operator": {operatorContext(), "system"},
 	}
 	for name, caller := range callers {
 		for _, tool := range mcpEABMutationTools {
 			p, _, credB := newMCPEABTenantFixture(t)
 			registry := mcp.NewToolRegistry(p, logging.DefaultLogger())
-			if _, err := registry.ExecuteTool(caller(), tool, map[string]interface{}{"credential_id": float64(credB.ID)}); err != nil {
+			own := credB
+			if caller.tenant != credB.TenantID {
+				own = seedEABCredential(t, p.eabService.(*fakeEABService), caller.tenant, eab.StatusActive)
+				_, err := registry.ExecuteTool(caller.ctx, tool, map[string]interface{}{"credential_id": float64(credB.ID)})
+				requireEABCode(t, name+" "+tool+" tenant-b", err, codes.PermissionDenied)
+				requireEABUntouched(t, p.eabService.(*fakeEABService), credB.ID)
+			}
+			if _, err := registry.ExecuteTool(caller.ctx, tool, map[string]interface{}{"credential_id": float64(own.ID)}); err != nil {
 				t.Fatalf("%s %s: %v", name, tool, err)
 			}
-			stored, err := p.eabService.Get(context.Background(), credB.ID)
+			stored, err := p.eabService.Get(context.Background(), own.ID)
 			switch tool {
 			case "platform_eab_delete_credential":
 				if err == nil {

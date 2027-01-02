@@ -28,6 +28,7 @@ import type {
   InstallIAKCertificateRequest,
   InstallIAKCertificateResponse,
   GetIDevIDCertificateResponse,
+  GetIDevIDChainResponse,
   GetIAKCertificateResponse,
   DeleteIDevIDCertificateResponse,
   DeleteIAKCertificateResponse,
@@ -174,6 +175,16 @@ export class IDevIDService extends BaseService {
    */
   async getIDevIDCertificate(): Promise<ApiResponse<GetIDevIDCertificateResponse>> {
     return this.client.get<GetIDevIDCertificateResponse>(this.buildUrl('/certificate'));
+  }
+
+  /**
+   * Get the IDevID certificate, its issuers up to the root and the server's
+   * verdict on them. An invalid or incomplete chain is an answer, not an error.
+   *
+   * @returns Certificates and verdict
+   */
+  async getIDevIDChain(): Promise<ApiResponse<GetIDevIDChainResponse>> {
+    return this.client.get<GetIDevIDChainResponse>(this.buildUrl('/chain'));
   }
 
   /**

@@ -17,6 +17,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -271,5 +272,97 @@ func TestScopeConfigHasStrategy(t *testing.T) {
 	}
 	if scope.HasStrategy(StrategyNoise) {
 		t.Error("expected noise to be absent")
+	}
+}
+
+// TestClasses_StableOrderAndDefensiveCopy proves Classes lists every class
+// in order and that mutating the result does not alter the package list.
+func TestClasses_StableOrderAndDefensiveCopy(t *testing.T) {
+	got := Classes()
+	want := []Class{ClassBootstrap, ClassBMC}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Classes() = %v, want %v", got, want)
+	}
+	got[0] = Class("tampered")
+	if again := Classes(); !reflect.DeepEqual(again, want) {
+		t.Fatalf("Classes() after caller mutation = %v, want %v", again, want)
+	}
+}
+
+// TestAllowedStrategiesForClass proves the named allowlist matches the
+// predicate for every strategy, in the stable order, and is empty for an
+// unknown class.
+func TestAllowedStrategiesForClass(t *testing.T) {
+	order := []Strategy{
+		StrategyDANE, StrategyNoise, StrategySPKI, StrategyEmbedded,
+		StrategyCAFile, StrategyTOFU,
+	}
+	for _, class := range Classes() {
+		t.Run(string(class), func(t *testing.T) {
+			var want []Strategy
+			for _, s := range order {
+				if StrategyAllowedForClass(class, s) {
+					want = append(want, s)
+				}
+			}
+			got := AllowedStrategiesForClass(class)
+			if len(want) == 0 {
+				t.Fatalf("class %q allows no strategy", class)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("AllowedStrategiesForClass(%q) = %v, want %v", class, got, want)
+			}
+		})
+	}
+
+	t.Run("bootstrap exact set", func(t *testing.T) {
+		want := []Strategy{StrategyDANE, StrategyNoise, StrategySPKI, StrategyEmbedded, StrategyTOFU}
+		if got := AllowedStrategiesForClass(ClassBootstrap); !reflect.DeepEqual(got, want) {
+			t.Fatalf("AllowedStrategiesForClass(bootstrap) = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("unknown class", func(t *testing.T) {
+		got := AllowedStrategiesForClass(Class("unknown"))
+		if got == nil || len(got) != 0 {
+			t.Fatalf("AllowedStrategiesForClass(unknown) = %#v, want an empty non-nil slice", got)
+		}
+	})
+}
+
+// TestToGeneric_CarriesStrategyOptions proves the DANE and Noise option
+// blocks reach the generic scope, the strategy chain is copied rather than
+// shared, and an unset class produces no generic scope.
+func TestToGeneric_CarriesStrategyOptions(t *testing.T) {
+	dane := &DANEConfig{}
+	noise := &NoiseConfig{}
+	spki := &SPKIConfig{}
+	cfg := &Config{Bootstrap: &ScopeConfig{
+		Strategies: []Strategy{StrategyDANE, StrategyNoise, StrategySPKI},
+		ServerURL:  "https://cp.example.com:8443",
+		Hostname:   "cp.example.com",
+		DANE:       dane,
+		Noise:      noise,
+		SPKI:       spki,
+	}}
+
+	generic := cfg.ToGeneric()
+	scope, ok := generic.Scopes[string(ClassBootstrap)]
+	if !ok {
+		t.Fatalf("generic config has no %q scope", ClassBootstrap)
+	}
+	if _, ok := generic.Scopes[string(ClassBMC)]; ok {
+		t.Fatalf("unset %q class produced a generic scope", ClassBMC)
+	}
+	if scope.DANE != dane || scope.Noise != noise || scope.SPKI != spki {
+		t.Fatalf("strategy options not carried: dane=%p noise=%p spki=%p", scope.DANE, scope.Noise, scope.SPKI)
+	}
+	if scope.ServerURL != cfg.Bootstrap.ServerURL || scope.Hostname != cfg.Bootstrap.Hostname {
+		t.Fatalf("scope fields not carried: %+v", scope)
+	}
+
+	scope.Strategies[0] = StrategyTOFU
+	if cfg.Bootstrap.Strategies[0] != StrategyDANE {
+		t.Fatal("generic scope shares the platform strategy slice")
 	}
 }

@@ -33,6 +33,9 @@ const (
 
 	// defaultReadyTimeout is the default timeout for waiting for services to be ready.
 	defaultReadyTimeout = 10 * time.Second
+
+	// defaultStopTimeout is how long Stop waits for the services to end.
+	defaultStopTimeout = 10 * time.Second
 )
 
 // Server represents the complete PXE server with DHCP, TFTP, and HTTP services.
@@ -50,6 +53,9 @@ type Server struct {
 	cancel  context.CancelFunc
 	wg      sync.WaitGroup
 	errChan chan error
+
+	// stopTimeout bounds Stop's wait for the services; tests set a shorter one.
+	stopTimeout time.Duration
 
 	// readyCh closes once every enabled listener has bound. startErr
 	// holds the first failure so Start can report it instead of nil.
@@ -118,11 +124,12 @@ func NewServer(cfg *ServerConfig, logger *logging.Logger) (*Server, error) {
 	}
 
 	server := &Server{
-		config:   cfg,
-		logger:   logger,
-		serverIP: serverIP,
-		errChan:  make(chan error, 3), // Buffer for HTTP, TFTP, DHCP errors
-		readyCh:  make(chan struct{}),
+		config:      cfg,
+		logger:      logger,
+		serverIP:    serverIP,
+		errChan:     make(chan error, 3), // Buffer for HTTP, TFTP, DHCP errors
+		readyCh:     make(chan struct{}),
+		stopTimeout: defaultStopTimeout,
 	}
 
 	// Create HTTP server
@@ -225,7 +232,9 @@ func (s *Server) Start(ctx context.Context) error {
 		select {
 		case err := <-s.errChan:
 			s.logger.Error(&WrappedError{Msg: "server error", Err: err})
-			s.Stop()
+			if err := s.Stop(); err != nil {
+				s.logger.Error(&WrappedError{Msg: "failed to stop the server", Err: err})
+			}
 		case <-ctx.Done():
 			return
 		}
@@ -259,7 +268,8 @@ func (s *Server) recordStartErr(err error) {
 	s.startErr.CompareAndSwap(nil, &err)
 }
 
-// Stop gracefully stops all PXE server services.
+// Stop gracefully stops all PXE server services. It is an error when a service
+// still runs after the wait: its port may still be held.
 func (s *Server) Stop() error {
 	s.mu.Lock()
 	if !s.running.Load() {
@@ -284,8 +294,8 @@ func (s *Server) Stop() error {
 	select {
 	case <-done:
 		s.logger.Info("All services stopped gracefully")
-	case <-time.After(10 * time.Second):
-		s.logger.Warn("Timeout waiting for services to stop")
+	case <-time.After(s.stopTimeout):
+		return &MessageError{Msg: fmt.Sprintf("services still running %s after they were told to stop", s.stopTimeout)}
 	}
 
 	return nil

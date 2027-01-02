@@ -14,11 +14,16 @@
 package registry
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/spf13/cobra"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestNewPullCommand(t *testing.T) {
@@ -208,4 +213,83 @@ func TestRunPull_InvalidImageReference(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRunPull_WritesTheStreamToTheOutputFile(t *testing.T) {
+	srv := &fakeRegistryServer{pullResps: []*platformv1.PullResponse{
+		{Data: &platformv1.PullResponse_Metadata{Metadata: &platformv1.PullMetadata{
+			Artifact: &platformv1.Artifact{Digest: "sha256:pulled", Os: "linux", Architecture: "arm64"},
+		}}},
+		{Data: &platformv1.PullResponse_Chunk{Chunk: []byte("hello ")}},
+		{Data: &platformv1.PullResponse_Chunk{Chunk: []byte("world")}},
+	}}
+	newFlags := startRegistryServer(t, srv)
+	outFile := filepath.Join(t.TempDir(), "out.tar")
+
+	var err error
+	out := captureRegistryStdout(t, func() {
+		err = runPull(newFlags(cli.OutputFormatJSON), "team/app:v3", true, true, "", outFile)
+	})
+	require.NoError(t, err)
+
+	data, readErr := os.ReadFile(outFile)
+	require.NoError(t, readErr)
+	assert.Equal(t, "hello world", string(data))
+
+	req := srv.received().pullReq
+	require.NotNil(t, req)
+	assert.Equal(t, "team/app", req.GetRepository())
+	assert.Equal(t, "v3", req.GetReference())
+
+	doc := decodeRegistryJSON(t, out)
+	assert.Equal(t, "sha256:pulled", doc["digest"])
+	assert.Equal(t, "linux/arm64", doc["platform"])
+	assert.Equal(t, float64(11), doc["size"])
+	assert.Equal(t, true, doc["decrypted"])
+	assert.Equal(t, true, doc["verified"])
+}
+
+func TestRunPull_DigestReferenceAndStdout(t *testing.T) {
+	digest := "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	srv := &fakeRegistryServer{pullResps: []*platformv1.PullResponse{
+		{Data: &platformv1.PullResponse_Chunk{Chunk: []byte("raw-bytes")}},
+	}}
+	newFlags := startRegistryServer(t, srv)
+
+	var err error
+	out := captureRegistryStdout(t, func() {
+		err = runPull(newFlags(cli.OutputFormatJSON), "app@"+digest, false, false, "", "")
+	})
+	require.NoError(t, err)
+	// Without an output file the artifact itself is the only thing on stdout.
+	assert.Equal(t, "raw-bytes", out)
+
+	req := srv.received().pullReq
+	require.NotNil(t, req)
+	assert.Equal(t, digest, req.GetDigest())
+	assert.Empty(t, req.GetReference())
+}
+
+func TestRunPull_TableOutputAndUnwritableFile(t *testing.T) {
+	srv := &fakeRegistryServer{pullResps: []*platformv1.PullResponse{
+		{Data: &platformv1.PullResponse_Metadata{Metadata: &platformv1.PullMetadata{
+			Artifact: &platformv1.Artifact{Digest: "sha256:tbl", Os: "linux", Architecture: "amd64"},
+		}}},
+		{Data: &platformv1.PullResponse_Chunk{Chunk: []byte("abc")}},
+	}}
+	newFlags := startRegistryServer(t, srv)
+
+	var err error
+	out := captureRegistryStdout(t, func() {
+		err = runPull(newFlags(cli.OutputFormatTable), "app:v1", false, false, "", filepath.Join(t.TempDir(), "out.tar"))
+	})
+	require.NoError(t, err)
+	assert.Contains(t, out, "Image pulled successfully: app:v1")
+	assert.Contains(t, out, "sha256:tbl")
+	assert.Contains(t, out, "linux/amd64")
+
+	err = runPull(newFlags(cli.OutputFormatTable), "app:v1", false, false, "", filepath.Join(t.TempDir(), "missing-dir", "out.tar"))
+	var target ErrPullFailed
+	require.ErrorAs(t, err, &target)
+	assert.ErrorIs(t, err, os.ErrNotExist)
 }

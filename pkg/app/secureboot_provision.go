@@ -222,9 +222,9 @@ func (app *App) provisionSecureBootKeys(ctx context.Context, store secretStore) 
 
 // secureBootSecretStore returns the KMS-backed secret store, or nil when the
 // SecretsService is not available. Split out so the typed-nil interface trap
-// (a nil baasservice.SecretsService boxed into secretStore) cannot occur.
+// (a nil *platformSecrets boxed into secretStore) cannot occur.
 func (app *App) secureBootSecretStore() secretStore {
-	svc := app.Secrets()
+	svc := app.platformSecrets()
 	if svc == nil {
 		return nil
 	}

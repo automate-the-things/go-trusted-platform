@@ -465,3 +465,21 @@ func TestSentinelErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestWrappedError_MessageAndUnwrap(t *testing.T) {
+	wrapped := &WrappedError{Msg: "start interface eth0", Err: ErrBindFailed}
+
+	assert.Equal(t, "start interface eth0: "+ErrBindFailed.Error(), wrapped.Error())
+	assert.ErrorIs(t, wrapped, ErrBindFailed)
+	assert.True(t, IsServerError(wrapped), "a wrapped server error stays classifiable")
+}
+
+func TestWrappedError_UnwrapPreservesTypedCause(t *testing.T) {
+	cause := &ErrPoolExhausted{PoolID: "pool-1"}
+	wrapped := &WrappedError{Msg: "allocate", Err: cause}
+
+	var target *ErrPoolExhausted
+	require.ErrorAs(t, wrapped, &target)
+	assert.Equal(t, "pool-1", target.PoolID)
+	assert.Same(t, cause, errors.Unwrap(wrapped))
+}

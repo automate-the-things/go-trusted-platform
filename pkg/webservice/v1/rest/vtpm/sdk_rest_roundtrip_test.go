@@ -208,14 +208,25 @@ func TestSDKREST_ValidateBundle(t *testing.T) {
 	})
 	t.Run("invalid keeps the errors", func(t *testing.T) {
 		client := connectVTPMSDK(t, &mockVTPMService{
-			validateBundleFn: func(_ context.Context, id string) error { return vtpm.ErrBundleNotFound{ID: id} },
+			validateBundleFn: func(context.Context, string) error {
+				return vtpm.ErrChecksumMismatch{File: "tpm/state", Expected: "a", Actual: "b"}
+			},
 		})
 
 		resp, err := client.ValidateBundle(context.Background(), &platformv1.ValidateBundleRequest{Id: "b1"})
 
 		require.NoError(t, err)
 		assert.False(t, resp.GetValid())
-		assert.Equal(t, []string{vtpm.ErrBundleNotFound{ID: "b1"}.Error()}, resp.GetErrors())
+		assert.Equal(t, []string{vtpm.ErrChecksumMismatch{File: "tpm/state", Expected: "a", Actual: "b"}.Error()}, resp.GetErrors())
+	})
+	t.Run("absent is an error", func(t *testing.T) {
+		client := connectVTPMSDK(t, &mockVTPMService{
+			validateBundleFn: func(_ context.Context, id string) error { return vtpm.ErrBundleNotFound{ID: id} },
+		})
+
+		_, err := client.ValidateBundle(context.Background(), &platformv1.ValidateBundleRequest{Id: "b1"})
+
+		require.ErrorContains(t, err, vtpm.ErrBundleNotFound{ID: "b1"}.Error())
 	})
 }
 

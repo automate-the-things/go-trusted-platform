@@ -14,6 +14,8 @@ platformctl iam
     tenant   Manage IAM tenants
     policy   Manage authorization policies
     app      Manage OAuth applications
+    permission  Ask for authorization decisions
+    token    Inspect access tokens
 ```
 
 **Every tenant-scoped verb names its tenant.** `get`, `delete` and the verbs
@@ -29,7 +31,7 @@ tenant.
 refuses the verbs marked *remote* in the tables below; they need a remote
 go-quicbaas ([architecture.md](architecture.md#what-the-embedded-backend-refuses)).
 
-With `--transport rest`, the CLI has no route for `iam policy` and `iam app`;
+With `--transport rest`, the CLI has no route for `iam policy`, `iam app` and `iam token`;
 the other groups work.
 
 ### Global flags
@@ -311,12 +313,65 @@ platformctl iam app rotate-secret tenant-a c-9a3f
 platformctl iam app delete tenant-a c-9a3f
 ```
 
+## 6a. `platformctl iam permission`
+
+| Verb | Arguments | Backend |
+|---|---|---|
+| `check` | flags | *remote* |
+
+| Flag | Verbs | Type | Default | Meaning |
+|---|---|---|---|---|
+| `--tenant` | check | string | required | Tenant ID |
+| `--subject` | check | string | required | Subject ID |
+| `--action` | check | string | required | Action |
+| `--resource` | check | string | required | Resource |
+| `--roles` | check | comma-separated | none | Roles of the subject |
+| `--groups` | check | comma-separated | none | Groups of the subject |
+| `--request-context` | check | `key=value`, comma-separated | none | Attributes of the request |
+| `--attributes` | check | `key=value`, comma-separated | none | Attributes of the subject |
+
+`check` prints the decision, and the policy and the rule that matched.
+
+**A denied answer is a decision, and exits 0.** A script reads `allowed` of the
+JSON output, not the exit status. When the daemon gives no decision, for
+example because the backend refuses the check or cannot be reached, the command
+prints an error that starts with "no decision", exits 1 and prints no decision.
+
+```bash
+platformctl iam permission check --tenant tenant-a --subject u-0f21 \
+    --action read --resource devices/d-01
+platformctl iam permission check --tenant tenant-a --subject u-0f21 \
+    --roles device-reader --action read --resource devices/d-01 --output json
+```
+
+## 6b. `platformctl iam token`
+
+| Verb | Arguments | Backend |
+|---|---|---|
+| `verify` | flags | any |
+
+| Flag | Verbs | Type | Default | Meaning |
+|---|---|---|---|---|
+| `--token-file` | verify | path | required | File that holds the token; `-` reads standard input |
+
+`verify` prints the subject, the tenant, the scopes and the expiry of a valid
+token. A token that is not valid is an error with the reason, and exits 1:
+`malformed`, `expired`, `bad_signature`, `revoked`, `wrong_issuer`,
+`wrong_audience` or `rejected`.
+
+The token is no command-line argument, because other users of the machine can
+read those. No output or error shows it. With `--transport rest` the CLI has no
+route for `verify`.
+
+```bash
+platformctl iam token verify --token-file ./TOKEN
+platformctl iam token verify --token-file - < ./TOKEN
+```
+
 ## 7. What the CLI does not cover
 
 | Capability | Reach it with |
 |---|---|
 | Create or test a policy | Web REST API |
 | Add or remove a group member | REST, gRPC, QUIC, MCP, with a remote backend |
-| Verify a token | gRPC, QUIC (`0xFB`), MCP |
-| Check a permission | REST `POST /api/v1/iam/permissions/check`, gRPC, QUIC (`0xF7`), MCP, with a remote backend |
 | Authenticate, create a token, revoke a token | Nothing: IAM refuses them on every transport. The broker issues tokens ([api.md](api.md)) |

@@ -14,9 +14,12 @@
 package arp
 
 import (
+	"bufio"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -376,4 +379,28 @@ func TestGetMACForIP(t *testing.T) {
 			t.Errorf("expected MAC 66:77:88:99:aa:bb, got %s", mac3.String())
 		}
 	})
+}
+
+// TestEntriesReadErrorOnOverlongLine asserts that a line the scanner cannot
+// hold surfaces as ErrReadARPTable carrying the scanner's cause, rather than
+// being skipped as a malformed entry or returning a truncated table.
+func TestEntriesReadErrorOnOverlongLine(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "arp")
+	header := "IP address       HW type     Flags       HW address            Mask     Device\n"
+	valid := "192.0.2.1        0x1         0x2         aa:bb:cc:dd:ee:ff     *        eth0\n"
+	overlong := strings.Repeat("x", bufio.MaxScanTokenSize+1) + "\n"
+	if err := os.WriteFile(path, []byte(header+valid+overlong), 0o600); err != nil {
+		t.Fatalf("write table: %v", err)
+	}
+
+	entries, err := NewTable(WithPath(path)).Entries()
+	if !errors.Is(err, ErrReadARPTable) {
+		t.Fatalf("expected ErrReadARPTable, got %v", err)
+	}
+	if !errors.Is(err, bufio.ErrTooLong) {
+		t.Errorf("expected the cause bufio.ErrTooLong to be wrapped, got %v", err)
+	}
+	if entries != nil {
+		t.Errorf("expected no entries on a read error, got %v", entries)
+	}
 }

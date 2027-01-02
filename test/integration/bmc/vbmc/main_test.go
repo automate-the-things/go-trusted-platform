@@ -18,6 +18,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/quirks"
@@ -280,6 +282,69 @@ func TestSystemIdentity_CustomVendor(t *testing.T) {
 	}
 	if sys["SerialNumber"] == "" || sys["SKU"] == "" {
 		t.Errorf("custom vendor identity incomplete: %v", sys)
+	}
+}
+
+// TestMachineHealth: the System resource carries the health a test sets, and
+// no Status when none is set.
+func TestMachineHealth(t *testing.T) {
+	s := &vbmcServer{cfg: config{vendor: "Dell"}}
+	set := func(method, body string) int {
+		rec := httptest.NewRecorder()
+		s.routes().ServeHTTP(rec, httptest.NewRequest(method, "/debug/health", strings.NewReader(body)))
+		return rec.Code
+	}
+	status := func() any {
+		_, sys := get(t, s, "/redfish/v1/Systems/1")
+		return sys["Status"]
+	}
+
+	if got := status(); got != nil {
+		t.Errorf("Status before any is set = %v, want none", got)
+	}
+	if code := set(http.MethodPut, `{"Health":"Critical"}`); code != http.StatusNoContent {
+		t.Fatalf("PUT /debug/health = %d, want 204", code)
+	}
+	if got, ok := status().(map[string]any); !ok || got["Health"] != "Critical" {
+		t.Errorf("Status = %v, want Health Critical", status())
+	}
+	if code := set(http.MethodPost, `{"Health":"OK"}`); code != http.StatusMethodNotAllowed {
+		t.Errorf("POST /debug/health = %d, want 405", code)
+	}
+	if code := set(http.MethodPut, `not JSON`); code != http.StatusBadRequest {
+		t.Errorf("PUT of a body that is not JSON = %d, want 400", code)
+	}
+	if code := set(http.MethodPut, `{"Health":""}`); code != http.StatusNoContent {
+		t.Fatalf("PUT /debug/health = %d, want 204", code)
+	}
+	if got := status(); got != nil {
+		t.Errorf("Status after it is cleared = %v, want none", got)
+	}
+}
+
+// TestEthernetInterfaces_ServeTheHostMACs proves the host interfaces answer with
+// their addresses, the primary first.
+func TestEthernetInterfaces_ServeTheHostMACs(t *testing.T) {
+	s := &vbmcServer{cfg: config{vendor: "Dell"}}
+
+	rec, collection := get(t, s, "/redfish/v1/Systems/1/EthernetInterfaces")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET EthernetInterfaces = %d, want 200", rec.Code)
+	}
+	members, ok := collection["Members"].([]any)
+	if !ok {
+		t.Fatalf("Members = %v, want a list", collection["Members"])
+	}
+	var macs []string
+	for _, m := range members {
+		link, _ := m.(map[string]any)["@odata.id"].(string)
+		_, iface := get(t, s, link)
+		mac, _ := iface["MACAddress"].(string)
+		macs = append(macs, mac)
+	}
+	want := []string{"02:00:5E:00:53:01", "02:00:5E:00:53:02"}
+	if !slices.Equal(macs, want) {
+		t.Errorf("addresses = %v, want %v", macs, want)
 	}
 }
 

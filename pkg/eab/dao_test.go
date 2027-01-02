@@ -423,3 +423,90 @@ func TestQuicBaaSDAO_Page(t *testing.T) {
 		assert.True(t, result.HasMore)
 	})
 }
+
+// errStorage964 is the storage failure injected into the mock storage.
+type errStorage964 struct{}
+
+func (errStorage964) Error() string { return "injected storage failure" }
+
+// TestQuicBaaSDAO_FindByKeyID_Failures964 covers the index and scan failure
+// paths of FindByKeyID.
+func TestQuicBaaSDAO_FindByKeyID_Failures964(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("malformed index result is a deserialization error", func(t *testing.T) {
+		dao, mockStorage := testDAO(t)
+		mockStorage.SetQueryResult(entityTypeEABCredential, "KeyID", []byte("bad-json"), []*service.Entity{
+			{ID: 1, Data: []byte("{not json")},
+		})
+
+		found, err := dao.FindByKeyID(ctx, "bad-json")
+
+		assert.Nil(t, found)
+		var deserErr quicbaas.ErrDeserializationFailed
+		require.ErrorAs(t, err, &deserErr)
+		assert.Equal(t, entityTypeEABCredential, deserErr.EntityType)
+	})
+
+	t.Run("query failure falls back to the scan", func(t *testing.T) {
+		dao, mockStorage := testDAO(t)
+		require.NoError(t, dao.Save(ctx, &EABCredential{ID: 7, KeyID: "scan-key", ProfileID: 1}))
+		mockStorage.QueryError = errStorage964{}
+
+		found, err := dao.FindByKeyID(ctx, "scan-key")
+
+		require.NoError(t, err)
+		assert.Equal(t, uint64(7), found.ID)
+	})
+
+	t.Run("scan failure is returned", func(t *testing.T) {
+		dao, mockStorage := testDAO(t)
+		mockStorage.QueryError = errStorage964{}
+		mockStorage.ListError = errStorage964{}
+
+		found, err := dao.FindByKeyID(ctx, "any-key")
+
+		assert.Nil(t, found)
+		require.Error(t, err)
+		var notFound quicbaas.ErrNotFoundByIndex
+		assert.False(t, errors.As(err, &notFound), "a storage failure must not be reported as not found")
+	})
+}
+
+// TestQuicBaaSDAO_DeleteExpired_Failures964 covers the error and partial
+// failure paths of DeleteExpired.
+func TestQuicBaaSDAO_DeleteExpired_Failures964(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now()
+
+	t.Run("listing failure is returned with zero deleted", func(t *testing.T) {
+		dao, mockStorage := testDAO(t)
+		mockStorage.ListError = errStorage964{}
+
+		deleted, err := dao.DeleteExpired(ctx, now)
+
+		require.Error(t, err)
+		assert.Zero(t, deleted)
+	})
+
+	t.Run("delete failures are skipped and not counted", func(t *testing.T) {
+		dao, mockStorage := testDAO(t)
+		for i := uint64(1); i <= 2; i++ {
+			require.NoError(t, dao.Save(ctx, &EABCredential{
+				ID:        i,
+				KeyID:     "expired",
+				ExpiresAt: now.Add(-time.Hour).Unix(),
+				ProfileID: 1,
+			}))
+		}
+		mockStorage.DeleteError = errStorage964{}
+
+		deleted, err := dao.DeleteExpired(ctx, now)
+
+		require.NoError(t, err)
+		assert.Zero(t, deleted)
+		count, err := dao.Count(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, 2, count)
+	})
+}

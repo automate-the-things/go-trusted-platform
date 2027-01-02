@@ -459,30 +459,47 @@ func (d *genericDAO[E]) Find(ctx context.Context) *trustedca.DAOQueryBuilder[E] 
 	return nil
 }
 
-// listEntityKeys returns all storage keys under this DAO's prefix.
+// listEntityKeys returns all storage keys under this DAO's prefix, following
+// the object store's pages to the last one.
 func (d *genericDAO[E]) listEntityKeys(ctx context.Context) ([]string, error) {
-	resp, err := d.storage.ListObjects(ctx, &objectstorage.ListObjectsRequest{
-		Prefix:   d.keyPrefix + "/",
-		TenantID: d.tenantID,
-	})
-	if err != nil {
-		return nil, ListOperationError{
+	fail := func(cause error) error {
+		return ListOperationError{
 			EntityType: d.entityType,
 			Prefix:     d.keyPrefix,
-			Cause:      err,
+			Cause:      cause,
 		}
 	}
 
 	var entityKeys []string
-	for _, obj := range resp.Objects {
-		suffix := strings.TrimPrefix(obj.Key, d.keyPrefix+"/")
-		// Only include keys that are direct children (no further slashes).
-		if suffix != obj.Key && !strings.Contains(suffix, "/") && suffix != "" {
-			entityKeys = append(entityKeys, obj.Key)
+	cursor := ""
+	seen := map[string]struct{}{"": {}}
+	for {
+		resp, err := d.storage.ListObjects(ctx, &objectstorage.ListObjectsRequest{
+			Prefix:   d.keyPrefix + "/",
+			TenantID: d.tenantID,
+			Cursor:   cursor,
+		})
+		if err != nil {
+			return nil, fail(err)
 		}
+		for _, obj := range resp.Objects {
+			suffix := strings.TrimPrefix(obj.Key, d.keyPrefix+"/")
+			// Only include keys that are direct children (no further slashes).
+			if suffix != obj.Key && !strings.Contains(suffix, "/") && suffix != "" {
+				entityKeys = append(entityKeys, obj.Key)
+			}
+		}
+		if !resp.HasMore {
+			return entityKeys, nil
+		}
+		// A missing or repeated cursor cannot reach the rest: fail rather than
+		// answer a partial list or read the same pages forever.
+		if _, dup := seen[resp.NextCursor]; dup {
+			return nil, fail(listCursorError{cursor: resp.NextCursor})
+		}
+		seen[resp.NextCursor] = struct{}{}
+		cursor = resp.NextCursor
 	}
-
-	return entityKeys, nil
 }
 
 // loadAll loads all entities under this DAO's prefix.

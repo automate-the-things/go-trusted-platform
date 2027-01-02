@@ -28,6 +28,22 @@ import (
 
 // TestZoneTools_CreateParsesEveryField checks gateway_zone_create carries the
 // whole zone schema to the service provider.
+// TestZoneTools_OffsetOutOfRange checks the zone tools refuse an offset outside
+// an environment block and never hand a shortened one to the service.
+func TestZoneTools_OffsetOutOfRange(t *testing.T) {
+	for _, tool := range []string{"gateway_zone_create", "gateway_zone_update"} {
+		for _, offset := range []any{float64(265), float64(100), float64(-1), "265"} {
+			svc := &mockServiceProvider{}
+			r := NewToolRegistry(svc, logging.NewLogger(slog.LevelError, io.Discard))
+			_, err := r.ExecuteTool(context.Background(), tool, map[string]interface{}{
+				"name": "lab", "offset": offset, "port_classes": []interface{}{"gateway"},
+			})
+			require.ErrorContains(t, err, "zone offset must be between 0 and 99", "%s %v", tool, offset)
+			assert.Nil(t, svc.lastZoneCreate, "%s %v", tool, offset)
+		}
+	}
+}
+
 func TestZoneTools_CreateParsesEveryField(t *testing.T) {
 	svc := &mockServiceProvider{}
 	r := NewToolRegistry(svc, logging.NewLogger(slog.LevelError, io.Discard))

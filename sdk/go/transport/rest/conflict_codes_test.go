@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"sync/atomic"
 	"testing"
 
 	"google.golang.org/grpc/codes"
@@ -102,6 +103,30 @@ func TestConflict_KeepsTheServerCode(t *testing.T) {
 			code:    codes.FailedPrecondition,
 			message: "channel binding is required",
 		},
+		{
+			name:    "manifests of a node without the attestation backend",
+			method:  platformv1.AttestationService_ListManifests_FullMethodName,
+			req:     &platformv1.ListManifestsRequest{},
+			resp:    &platformv1.ListManifestsResponse{},
+			code:    codes.FailedPrecondition,
+			message: "attestation service backend is not configured",
+		},
+		{
+			name:    "device identity of a node without a TPM",
+			method:  platformv1.IDevIDService_GetIDevIDInfo_FullMethodName,
+			req:     &platformv1.GetIDevIDInfoRequest{},
+			resp:    &platformv1.GetIDevIDInfoResponse{},
+			code:    codes.FailedPrecondition,
+			message: "TPM2 service not initialized",
+		},
+		{
+			name:    "device identity chain of a node without a TPM",
+			method:  platformv1.IDevIDService_GetIDevIDChain_FullMethodName,
+			req:     &platformv1.GetIDevIDChainRequest{},
+			resp:    &platformv1.GetIDevIDChainResponse{},
+			code:    codes.FailedPrecondition,
+			message: "TPM2 service not initialized",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -113,15 +138,17 @@ func TestConflict_KeepsTheServerCode(t *testing.T) {
 			if err != nil {
 				t.Fatalf("encode the reply: %v", err)
 			}
+			var connected atomic.Bool
 			a, _ := adapterAgainst(t, func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
-				if r.Method == http.MethodGet {
+				if !connected.Load() { // the health check of the connect
 					_, _ = w.Write([]byte(`{"status":"ok"}`))
 					return
 				}
 				w.WriteHeader(http.StatusConflict)
 				_, _ = w.Write(body)
 			})
+			connected.Store(true)
 			err = a.Connection().Invoke(context.Background(), tt.method, tt.req, tt.resp)
 			if got := status.Code(err); got != tt.code {
 				t.Fatalf("code = %s (%v), want %s", got, err, tt.code)

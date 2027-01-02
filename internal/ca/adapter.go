@@ -62,6 +62,9 @@ type Adapter struct {
 	started atomic.Bool
 	closed  atomic.Bool
 	mu      sync.RWMutex
+	// closing is set, under mu, once Stop has asked the client to close, and
+	// stays set when that close fails.
+	closing bool
 }
 
 // NewAdapter creates a new CA adapter with the given configuration.
@@ -124,26 +127,29 @@ func (a *Adapter) Start(ctx context.Context, embeddedCA CertificateAuthority) er
 	return nil
 }
 
-// Stop closes the adapter and releases resources.
+// Stop closes the adapter and releases resources. The adapter counts as closed
+// only once its client is: after a failed close, the next Stop tries again.
 func (a *Adapter) Stop(ctx context.Context) error {
 	if !a.started.Load() {
-		return nil
-	}
-	if a.closed.Load() {
 		return nil
 	}
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	a.closed.Store(true)
+	if a.closed.Load() {
+		return nil
+	}
 
 	if a.client != nil {
+		a.closing = true
 		if err := a.client.Close(); err != nil {
 			a.logger.Warn("error closing CA client", "error", err)
 			return err
 		}
 	}
+
+	a.closed.Store(true)
 
 	a.logger.Info("CA adapter stopped")
 	return nil
@@ -230,12 +236,17 @@ func (a *Adapter) createMCPClient(opts []trustedca.Option) (trustedca.Client, er
 
 // Client returns the underlying SDK client.
 // Returns nil if the adapter is not started, closed, or in embedded mode.
+//
+// A caller that waited for a running Stop decides after it, on the state it
+// left. A client whose close failed may have released part of its connection,
+// so it is not handed out again: Client returns nil from the first Stop on,
+// although the adapter is closed only when a later Stop succeeds.
 func (a *Adapter) Client() trustedca.Client {
-	if !a.started.Load() || a.closed.Load() {
-		return nil
-	}
 	a.mu.RLock()
 	defer a.mu.RUnlock()
+	if !a.started.Load() || a.closed.Load() || a.closing {
+		return nil
+	}
 	return a.client
 }
 

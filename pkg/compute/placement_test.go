@@ -24,6 +24,8 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy/zoneflows"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // placementPlan is the environment-4 reference plan.
@@ -209,4 +211,55 @@ func TestPlaceVNIC_PolicyEngine(t *testing.T) {
 	if got.VLAN != 407 || got.Zone != zone.ZoneStorage || got.TenantID != "tenant-a" {
 		t.Errorf("policy = %+v", got)
 	}
+}
+
+func TestCov964_PlaceVNICPolicyDefaultTenant(t *testing.T) {
+	engine, err := policy.NewEngine(policy.Config{Decider: embeddedPortDecider(t), BridgeName: "br-int", FlowController: &fakeOVSPort{}})
+	require.NoError(t, err)
+
+	placement, err := PlaceVNIC(context.Background(), &PlaceVNICConfig{
+		Profile:      &entities.DeviceProfile{Zone: string(zone.ZoneStorage)},
+		Plan:         placementPlan(t),
+		PolicyEngine: engine,
+		PortID:       "tap5",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 407, int(placement.VLAN))
+
+	got, err := engine.GetPolicy("tap5")
+	require.NoError(t, err)
+	assert.Equal(t, "default", got.TenantID, "an unnamed tenant is placed under the default tenant")
+	assert.Equal(t, zone.ZoneStorage, got.Zone)
+}
+
+// cov964VLANRefusingPort is an OVS port controller that refuses VLAN tags.
+type cov964VLANRefusingPort struct {
+	*fakeOVSPort
+}
+
+func (p *cov964VLANRefusingPort) SetPortVLAN(context.Context, string, int64) error {
+	return errCov964Rollback
+}
+
+func TestCov964_PlaceVNICZoneFlowFailure(t *testing.T) {
+	plan := placementPlan(t)
+	flows := &fakeOVSPort{}
+	zfm, err := policy.NewZoneFlowManager(policy.ZoneFlowManagerConfig{
+		BridgeName:     "br-int",
+		FlowController: flows,
+		PortController: &cov964VLANRefusingPort{fakeOVSPort: &fakeOVSPort{}},
+		Plan:           plan,
+	})
+	require.NoError(t, err)
+
+	placement, err := PlaceVNIC(context.Background(), &PlaceVNICConfig{
+		Profile:         &entities.DeviceProfile{Zone: string(zone.ZoneBackup)},
+		Plan:            plan,
+		ZoneFlowManager: zfm,
+		PortID:          "tap6",
+	})
+	assert.Nil(t, placement)
+	assert.ErrorIs(t, err, errCov964Rollback)
+	cov964WrappedMsg(t, err, "compute: place vnic: apply zone flows")
+	assert.Zero(t, flows.flows, "no zone flows are installed on an untagged port")
 }

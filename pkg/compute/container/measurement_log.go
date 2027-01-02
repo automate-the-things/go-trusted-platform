@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/orchestration"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/compute/podman"
 )
 
 // SHA256Size is the size of a SHA-256 hash in bytes.
@@ -309,14 +310,7 @@ func (l *ThreadSafeMeasurementLog) ComputeExpectedPCR() []byte {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 
-	// Initialize PCR to zeros (initial state for WorkloadPCR)
-	pcr := make([]byte, SHA256Size)
-
-	for _, entry := range l.entries {
-		pcr = extendHash(pcr, entry.CumulativeHash)
-	}
-
-	return pcr
+	return replayEntries(l.entries)
 }
 
 // ComputeExpectedPCRUpToEntry computes the expected PCR value up to and
@@ -330,14 +324,7 @@ func (l *ThreadSafeMeasurementLog) ComputeExpectedPCRUpToEntry(index int) ([]byt
 		return nil, ErrContainerNotFound
 	}
 
-	// Initialize PCR to zeros
-	pcr := make([]byte, SHA256Size)
-
-	for i := 0; i <= index; i++ {
-		pcr = extendHash(pcr, l.entries[i].CumulativeHash)
-	}
-
-	return pcr, nil
+	return replayEntries(l.entries[:index+1]), nil
 }
 
 // Clear removes all entries from the log.
@@ -442,12 +429,16 @@ func (e *MeasurementDigestError) Unwrap() []error {
 	return []error{ErrMeasurementLogInvalid, e.Cause}
 }
 
-// extendHash computes the PCR extend operation: SHA256(current || extend)
-func extendHash(current, extend []byte) []byte {
-	h := sha256.New()
-	h.Write(current)
-	h.Write(extend)
-	return h.Sum(nil)
+// replayEntries returns the PCR value the cumulative hashes of the entries give
+// when they are extended in order into a zero PCR; no entries give a zero PCR.
+func replayEntries(entries []MeasurementEntry) []byte {
+	return podman.ReplayPCR(func(yield func([]byte) bool) {
+		for i := range entries {
+			if !yield(entries[i].CumulativeHash) {
+				return
+			}
+		}
+	})
 }
 
 // ComputeEntryHash computes the cumulative hash for a measurement entry.
@@ -492,13 +483,8 @@ func NewMeasurementEntry(
 // ComputeExpectedPCRFromLog computes the expected PCR value from a measurement log.
 // This is a convenience function for verification without an attestor instance.
 func ComputeExpectedPCRFromLog(log *MeasurementLog) []byte {
-	if log == nil || len(log.Entries) == 0 {
-		return make([]byte, SHA256Size)
+	if log == nil {
+		return replayEntries(nil)
 	}
-
-	pcr := make([]byte, SHA256Size)
-	for _, entry := range log.Entries {
-		pcr = extendHash(pcr, entry.CumulativeHash)
-	}
-	return pcr
+	return replayEntries(log.Entries)
 }

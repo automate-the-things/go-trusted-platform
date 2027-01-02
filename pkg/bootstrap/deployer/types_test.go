@@ -166,6 +166,27 @@ func TestDeployConfig_Validate_FirmwareCacheWithoutBootNode(t *testing.T) {
 	}
 }
 
+// TestDeployConfig_ValidateBootNode_RelativeDataDir checks that a relative
+// data_dir is refused in a normal deployment too: the container runtime would
+// take it for a volume name.
+func TestDeployConfig_ValidateBootNode_RelativeDataDir(t *testing.T) {
+	for _, dir := range []string{"bootstrap", "./bootstrap", "../srv/bootstrap"} {
+		for _, bootNode := range []bool{false, true} {
+			cfg := DeployConfig{DataDir: dir, BootNode: bootNode}
+			cfg.ApplyDefaults()
+			if err := cfg.ValidateBootNode(); err == nil {
+				t.Errorf("data_dir %q, boot node %v: accepted", dir, bootNode)
+			}
+		}
+	}
+	for _, dir := range []string{"", DefaultRemoteDataDir, "/srv/bootstrap"} {
+		cfg := DeployConfig{DataDir: dir}
+		if err := cfg.ValidateBootNode(); err != nil {
+			t.Errorf("data_dir %q: %v", dir, err)
+		}
+	}
+}
+
 func TestErrInvalidBootNodeConfig_Error(t *testing.T) {
 	err := ErrInvalidBootNodeConfig{Field: "data_dir", Value: "/tmp/bootstrap", Reason: "is under /tmp, which does not survive a reboot"}
 	want := `deployer: invalid boot-node config: field data_dir "/tmp/bootstrap": is under /tmp, which does not survive a reboot`

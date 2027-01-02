@@ -17,8 +17,10 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	dane "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/trust/dane"
 
@@ -27,13 +29,19 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 )
 
+// errNoTLSARemoved ends a zone change that removed no record, so that the zone
+// is not saved.
+var errNoTLSARemoved = errors.New("bootstrap: no TLSA record removed")
+
 // DANEDNSService is the subset of dns.DNSService that DANEPublisher requires.
 // This follows the Go interface segregation principle: accept the narrowest
 // interface that satisfies the caller's needs.
 type DANEDNSService interface {
 	AddTLSARecord(ctx context.Context, zoneName string, record *entities.TLSARecord) error
-	SaveAndSign(ctx context.Context, zone *entities.Zone) error
-	Zone(ctx context.Context, zoneName string) (*entities.Zone, error)
+	// ChangeZone reads the named zone, hands it to change, then signs and saves
+	// it, with no other change of the zone in between. An error of change is
+	// returned as it is and nothing is saved.
+	ChangeZone(ctx context.Context, zoneName string, change func(*entities.Zone) error) error
 }
 
 // DANEPublisher publishes DANE TLSA records to the platform's DNS service.
@@ -99,12 +107,8 @@ func (p *DANEPublisher) PublishForCertificate(
 	}
 
 	// Re-sign the DNSSEC zone after adding records.
-	zone, err := p.dnsService.Zone(ctx, zoneName)
-	if err != nil {
-		return ErrDANEPublishFailed{Zone: zoneName, Cause: err}
-	}
-	if err := p.dnsService.SaveAndSign(ctx, zone); err != nil {
-		return ErrDANEPublishFailed{Zone: zoneName, Cause: err}
+	if err := p.signZone(ctx, zoneName); err != nil {
+		return err
 	}
 
 	p.logger.Info(
@@ -132,6 +136,52 @@ func (p *DANEPublisher) RemoveForHostname(
 	return p.removeTLSA(ctx, hostname, port, zoneName, removeAll)
 }
 
+// RemoveMatching removes the TLSA records for hostname:port that match selects
+// and returns the ones it leaves in place. The zone is saved and signed again
+// only when a record was removed.
+func (p *DANEPublisher) RemoveMatching(
+	ctx context.Context,
+	hostname string,
+	port uint16,
+	zoneName string,
+	match func(*entities.TLSARecord) bool,
+) ([]*entities.TLSARecord, error) {
+
+	var kept []*entities.TLSARecord
+	err := p.dnsService.ChangeZone(ctx, zoneName, func(zone *entities.Zone) error {
+		var removed bool
+		kept, removed = filterTLSA(zone, tlsaRecordName(hostname, port), match)
+		if !removed {
+			return errNoTLSARemoved
+		}
+		return nil
+	})
+	if errors.Is(err, errNoTLSARemoved) {
+		return kept, nil
+	}
+	if err != nil {
+		return nil, ErrDANEPublishFailed{Zone: zoneName, Cause: err}
+	}
+	p.logRemoved(hostname, port, zoneName)
+	return kept, nil
+}
+
+// TLSAMatchesSPKI reports whether record is a DANE-EE record for the
+// certificate whose SubjectPublicKeyInfo has the hex-encoded SHA-256 spki. A
+// record of another selector or matching type cannot be compared with it and
+// does not match.
+func TLSAMatchesSPKI(record *entities.TLSARecord, spki string) bool {
+	return spki != "" && record.Usage == dane.UsageDANEEE &&
+		record.Selector == dane.SelectorSPKI && record.MatchingType == dane.MatchingSHA256 &&
+		strings.EqualFold(record.Data, spki)
+}
+
+// TLSAIsTrustAnchor reports whether record is a DANE-TA record, which names an
+// issuing CA instead of one certificate.
+func TLSAIsTrustAnchor(record *entities.TLSARecord) bool {
+	return record.Usage == dane.UsageDANETA
+}
+
 // retireForHostname removes every TLSA record for hostname:port except one
 // DANE-EE record for current, the certificate now being served. It ends an
 // RFC 7671 §8.1 rollover: the old records go, the pre-published one stays.
@@ -149,7 +199,7 @@ func (p *DANEPublisher) retireForHostname(
 	}
 	kept := false
 	remove := func(record *entities.TLSARecord) bool {
-		if !kept && sameTLSAData(record, keep) {
+		if !kept && record.SameAssociation(keep) {
 			kept = true
 			return false
 		}
@@ -174,7 +224,7 @@ func (p *DANEPublisher) withdrawRollover(
 		return err
 	}
 	remove := func(record *entities.TLSARecord) bool {
-		return sameTLSAData(record, withdrawn)
+		return record.SameAssociation(withdrawn)
 	}
 	return p.removeTLSA(ctx, hostname, port, zoneName, remove)
 }
@@ -189,43 +239,50 @@ func (p *DANEPublisher) removeTLSA(
 	remove func(*entities.TLSARecord) bool,
 ) error {
 
-	zone, err := p.dnsService.Zone(ctx, zoneName)
+	err := p.dnsService.ChangeZone(ctx, zoneName, func(zone *entities.Zone) error {
+		filterTLSA(zone, tlsaRecordName(hostname, port), remove)
+		return nil
+	})
 	if err != nil {
 		return ErrDANEPublishFailed{Zone: zoneName, Cause: err}
 	}
+	p.logRemoved(hostname, port, zoneName)
+	return nil
+}
 
-	name := tlsaRecordName(hostname, port)
+// filterTLSA removes the TLSA records of zone that name owns and for which
+// remove returns true. It returns the records of name it leaves in place and
+// whether it removed one. remove is called once for each record of name.
+func filterTLSA(
+	zone *entities.Zone,
+	name string,
+	remove func(*entities.TLSARecord) bool,
+) (kept []*entities.TLSARecord, removed bool) {
 
 	// The entity RemoveTLSARecord only removes the first match, so filter the
 	// entire slice instead.
 	filtered := make([]*entities.TLSARecord, 0, len(zone.RecordSet.TLSARecords))
 	for _, record := range zone.RecordSet.TLSARecords {
-		if record.Name != name || !remove(record) {
-			filtered = append(filtered, record)
+		if zone.SameOwner(record.Name, name) {
+			if remove(record) {
+				removed = true
+				continue
+			}
+			kept = append(kept, record)
 		}
+		filtered = append(filtered, record)
 	}
 	zone.SetTLSARecords(filtered)
+	return kept, removed
+}
 
-	if err := p.dnsService.SaveAndSign(ctx, zone); err != nil {
-		return ErrDANEPublishFailed{Zone: zoneName, Cause: err}
-	}
-
+func (p *DANEPublisher) logRemoved(hostname string, port uint16, zoneName string) {
 	p.logger.Info(
 		"DANE TLSA records removed",
 		slog.String("hostname", hostname),
 		slog.Int("port", int(port)),
 		slog.String("zone", zoneName),
 	)
-
-	return nil
-}
-
-// sameTLSAData reports whether two TLSA records carry the same association.
-func sameTLSAData(a, b *entities.TLSARecord) bool {
-	return a.Usage == b.Usage &&
-		a.Selector == b.Selector &&
-		a.MatchingType == b.MatchingType &&
-		a.Data == b.Data
 }
 
 // PrePublishRollover adds a new DANE-EE TLSA record for the new certificate
@@ -250,12 +307,8 @@ func (p *DANEPublisher) PrePublishRollover(
 		return err
 	}
 
-	zone, err := p.dnsService.Zone(ctx, zoneName)
-	if err != nil {
-		return ErrDANEPublishFailed{Zone: zoneName, Cause: err}
-	}
-	if err := p.dnsService.SaveAndSign(ctx, zone); err != nil {
-		return ErrDANEPublishFailed{Zone: zoneName, Cause: err}
+	if err := p.signZone(ctx, zoneName); err != nil {
+		return err
 	}
 
 	p.logger.Info(
@@ -345,6 +398,15 @@ func (p *DANEPublisher) addRecord(
 	return nil
 }
 
+// signZone signs the stored zone again and saves it.
+func (p *DANEPublisher) signZone(ctx context.Context, zoneName string) error {
+	unchanged := func(*entities.Zone) error { return nil }
+	if err := p.dnsService.ChangeZone(ctx, zoneName, unchanged); err != nil {
+		return ErrDANEPublishFailed{Zone: zoneName, Cause: err}
+	}
+	return nil
+}
+
 // PublishRecords writes a set of already-derived TLSA records to the given DNS
 // zone and re-signs the zone with DNSSEC. It performs NO cert→TLSA derivation:
 // the records are taken as authoritative. This is the canonical write path used
@@ -367,12 +429,8 @@ func (p *DANEPublisher) PublishRecords(
 		}
 	}
 
-	zone, err := p.dnsService.Zone(ctx, zoneName)
-	if err != nil {
-		return ErrDANEPublishFailed{Zone: zoneName, Cause: err}
-	}
-	if err := p.dnsService.SaveAndSign(ctx, zone); err != nil {
-		return ErrDANEPublishFailed{Zone: zoneName, Cause: err}
+	if err := p.signZone(ctx, zoneName); err != nil {
+		return err
 	}
 
 	p.logger.Info(

@@ -35,10 +35,14 @@ func TestTenantVerbs_LookupFailureKeepsTheCause(t *testing.T) {
 		"update": func(f *cli.CommonFlags) error {
 			return runTenantUpdate(f, "acme", &updateTenantOptions{DisplayName: "Acme"})
 		},
-		"usage":          func(f *cli.CommonFlags) error { return runTenantUsage(f, "acme") },
-		"delete":         func(f *cli.CommonFlags) error { return runTenantDelete(f, "acme", true) },
-		"barrier init":   func(f *cli.CommonFlags) error { return runBarrierInit(f, "acme", 0, 0) },
-		"barrier unseal": func(f *cli.CommonFlags) error { return runBarrierUnseal(f, "acme", "", "") },
+		"usage":  func(f *cli.CommonFlags) error { return runTenantUsage(f, "acme") },
+		"delete": func(f *cli.CommonFlags) error { return runTenantDelete(f, "acme", true) },
+		"barrier init": func(f *cli.CommonFlags) error {
+			return runBarrierInit(secretCmd("pass"), f, "acme", &barrierSecretFlags{passphraseFile: stdinPath}, 0, 0)
+		},
+		"barrier unseal": func(f *cli.CommonFlags) error {
+			return runBarrierUnseal(secretCmd("pass"), f, "acme", &barrierSecretFlags{passphraseFile: stdinPath})
+		},
 		"barrier seal":   func(f *cli.CommonFlags) error { return runBarrierSeal(f, "acme") },
 		"barrier status": func(f *cli.CommonFlags) error { return runBarrierStatus(f, "acme") },
 	}
@@ -51,6 +55,34 @@ func TestTenantVerbs_LookupFailureKeepsTheCause(t *testing.T) {
 			require.True(t, errors.As(err, &opErr), "got %v", err)
 			assert.Equal(t, name, opErr.Operation)
 			assert.Equal(t, codes.PermissionDenied, status.Code(err))
+		})
+	}
+}
+
+// TestTenantQuotas_LookupFailureKeepsTheCause asserts that each quota command
+// reports a refused name lookup as its own failure with the server's status,
+// and only a not-found answer as an unknown tenant.
+func TestTenantQuotas_LookupFailureKeepsTheCause(t *testing.T) {
+	commands := map[string]func(*cli.CommonFlags) error{
+		"quotas get": func(f *cli.CommonFlags) error { return runQuotasGet(f, "acme") },
+		"quotas set": func(f *cli.CommonFlags) error {
+			return runQuotasSet(f, "acme", &quotasSetOptions{MaxVMs: 1, setMaxVMs: true})
+		},
+		"quotas check": func(f *cli.CommonFlags) error { return runQuotasCheck(f, "acme", "vms", 1) },
+	}
+	for name, run := range commands {
+		t.Run(name, func(t *testing.T) {
+			err := run(startShowServer(t, status.Error(codes.PermissionDenied, "denied")))
+			var nf ErrTenantNotFound
+			assert.False(t, errors.As(err, &nf), "a refused lookup is not an unknown tenant: %v", err)
+			var opErr ErrOperationFailed
+			require.True(t, errors.As(err, &opErr), "got %v", err)
+			assert.Equal(t, name, opErr.Operation)
+			assert.Equal(t, codes.PermissionDenied, status.Code(err))
+
+			err = run(startShowServer(t, status.Error(codes.NotFound, "no such tenant")))
+			require.True(t, errors.As(err, &nf), "got %v", err)
+			assert.Equal(t, "acme", nf.Name)
 		})
 	}
 }

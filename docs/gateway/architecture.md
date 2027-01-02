@@ -27,7 +27,7 @@ Its capabilities are **independently enabled service sections**
 | Constant | Value | What it does |
 |---|---|---|
 | `ServiceOverlay` | `overlay` | VXLAN/EVPN overlay participation |
-| `ServiceEdge` | `edge` | IoT / P2P edge termination |
+| `ServiceEdge` | `edge` | IoT device onboarding |
 | `ServiceTransit` | `transit` | BGP transit for IP blocks |
 | `ServiceBGP` | `bgp` | BGP speaker |
 | `ServiceFirewall` | `firewall` | Packet filtering |
@@ -40,6 +40,7 @@ Its capabilities are **independently enabled service sections**
 | `ServiceTunnels` | `tunnels` | Tunnel management |
 | `ServiceProxy` | `proxy` | The trusted authenticating reverse proxy |
 | `ServiceHostFW` | `hostfw` | The nftables host packet filter |
+| `ServiceRIB` | `rib` | The owner of the kernel routes that `tunnels` and `transit` produce; enabled with either |
 | `ServiceFHRP` | `fhrp` | First-hop redundancy (VRRPv3) |
 | `ServiceManagementVPN` | `management-vpn` | The attested remote-access VPN ([../vpn/](../vpn/)) |
 | `ServiceVPNWireGuard` | `vpn-wireguard` | The kernel side of the management VPN's WireGuard plane |
@@ -126,6 +127,7 @@ packet path and the section shape are in
 | Pipeline ownership | `pkg/sdn/gateway/pipeline.go` | The base pipeline's `CookiePipeline` and `ErrPipelineOwned` when another gateway holds the bridge |
 | Firewall, NAT, load balancer, NAT64, perf | `pkg/sdn/gateway/services/{firewall,loadbalancer,nat64,perf}` | NAT is `firewall.NewNAT` |
 | Host packet filter | `pkg/sdn/gateway/services/hostfw/` | |
+| Route owner | `pkg/sdn/gateway/rib/` | The kernel routes and rules of the route producers, by protocol number and administrative distance |
 | Management VPN admission | `pkg/sdn/gateway/services/vpn/` | |
 | Anycast origination | `pkg/sdn/gateway/anycast/`, `anycast_service.go` | Originates the `anycast:` prefix through the transit speaker |
 | Process model | `pkg/sdn/gateway/process/` | Process classes and the supervisor; see [supervisor.md](supervisor.md) |
@@ -322,12 +324,13 @@ constructor of a `backedService` (`Start`, `Stop`, `Active`, `Healthy`).
 | `nat64` | `services/nat64`, the Jool instance and its pipeline gate | refused when the kernel module is not loadable |
 | `load-balancer` | `services/loadbalancer` | — |
 | `hostfw` | `services/hostfw` with the listener inventory `HostRuntime` carries | — |
+| none: `rib` runs with `tunnels` or `transit` | `pkg/sdn/gateway/rib` route owner for the producers the configuration enables | no service sends its routes to it yet ([supervisor.md](supervisor.md), section (d)) |
 | `fhrp` | `pkg/sdn/fhrp` VRRPv3 speaker over `HostRuntime.FHRPTransport` / `FHRPProgrammer` (raw sockets and netlink when nil) | — |
 | `tunnels` | `pkg/sdn/tunnel` manager, every configured tunnel ensured, rolled back on the first failure; `ipsec` and `wireguard` keys resolved through `HostRuntime.SecretResolver` | — |
 | `transit` (or a `bgp` section) | `pkg/sdn/bgp` speaker with secrets resolved through `HostRuntime.SecretResolver`, every configured neighbour added | the speaker is in [docs/bgp/](../bgp/architecture.md) |
 | `proxy` | registered by `gatewayd serve` assembly (`proxysvc`), not by the table | — |
 | `overlay` | `modes.NewOverlayModeHandler` with runtime OVS/OpenFlow, IPAM fabric reservations, device lookup and attestation verdict reader | the handler forwards over a flow-based VXLAN port ([engineering.md §5a](engineering.md#5a-the-overlay-mode-handler-in-modes)). The config schema carries the local VTEP, underlay, access port, overlay ASN, RR peers and verdict freshness window. Admission is backed by IPAM fabric allocations plus platform attestation verdicts; revoked or failed verdicts withdraw decap. `TerminalOverlay` hands the OpenFlow table defaults to the overlay handler. |
-| `edge` | `services/edge` onboarding listener on `edge.listen`: a device is challenged and admitted only on the control plane's verified verdict, through `HostRuntime.EdgeVerifier` (gatewayd: platformd's device service over the SDK); the exchange is [api.md §10a](api.md#10a-edge-onboarding-exchange) | `p2p` and `service-discovery` are refused by `Validate` (design only); a nil `EdgeVerifier` fails `ErrRuntimeMissing` |
+| `edge` | `services/edge` onboarding listener on `edge.listen`: a device is challenged and admitted only on the control plane's verified verdict, through `HostRuntime.EdgeVerifier` (gatewayd: platformd's device service over the SDK); the exchange is [api.md §10a](api.md#10a-edge-onboarding-exchange) | `service-discovery` is refused by `Validate` (design only); the removed `p2p` key is refused by `LoadServeConfig`; a nil `EdgeVerifier` fails `ErrRuntimeMissing` |
 | `dhcp` | `pkg/sdn/dhcp` DHCPv4 server on the section interface over `HostRuntime.DHCPAllocator` (gatewayd: platformd's IPAM over the SDK; the control plane holds every lease) | a nil `DHCPAllocator` fails `ErrRuntimeMissing` |
 | `pxe` | `pkg/ipxe` boot server (HTTP and TFTP) on the section interface's address, serving the configured kernel and initrd; with `dhcp` on the same interface the DHCP offer points PXE clients at it | — |
 | `inspection` | the backend `HostRuntime.Inspection` builds, once for each start; the section inspects nothing itself | not implemented: the gatewayd assembly supplies no backend, so an enabled section fails `ErrRuntimeMissing` at start ([docs/gateway-inspection/](../gateway-inspection/)) |
@@ -358,7 +361,7 @@ names a reference fails closed rather than running unauthenticated.
 ## The supervisor seam: a section can be a handler for a child process
 
 `gatewayd serve` is the supervisor. [supervisor.md](supervisor.md) describes the
-process model in full: the ten processes, their privileges, the restart policy
+process model in full: the eleven processes, their privileges, the restart policy
 and the IPC.
 
 The same registration walk has a third mode. When `GatewayConfig.Supervisor` is

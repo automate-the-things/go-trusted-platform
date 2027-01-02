@@ -1992,7 +1992,7 @@ dns:
     enabled: true
     tsig-keys:
       - name: "secondary1."          # TSIG key name (canonicalized to lowercase FQDN)
-        algorithm: "hmac-sha256"      # read but not enforced; see below
+        algorithm: "hmac-sha256"      # the only algorithm this key works with
         secret: "<base64 secret>"     # base64-encoded shared HMAC secret
 ```
 
@@ -2008,7 +2008,7 @@ dns:
 | Option | Type | Required | Description |
 |--------|------|----------|-------------|
 | `name` | string | Yes | TSIG key name; canonicalized to a lowercase FQDN (e.g. `secondary1.`) |
-| `algorithm` | string | No | Loaded but not used: the response is signed with the algorithm of the request's TSIG (hmac-sha256 when the request names none) |
+| `algorithm` | string | No | The only algorithm the key works with: `hmac-sha256` (default), `hmac-sha384` or `hmac-sha512`. A request signed with another one is refused. Any other value, SHA-1 and MD5 included, ends the start with `ErrTransferKeyAlgorithm`, also while `enabled` is `false` |
 | `secret` | string | Yes | Base64-encoded shared HMAC secret. Keep it out of checked-in config |
 
 A key with an empty `name` or `secret` is ignored. If no valid key remains,
@@ -2041,6 +2041,7 @@ zone "example.com." {
 | Control | Implementation |
 |---------|----------------|
 | TSIG authentication | Mandatory. Requests without a TSIG, or with an unconfigured key, are refused |
+| One algorithm per key | A request signed with another algorithm than the key's is refused; SHA-1 and MD5 are never accepted |
 | TSIG verification | The DNS server verifies the request MAC before the handler runs (`TsigStatus`) |
 | TCP-only | AXFR over UDP is refused (RFC 5936 §4.2) |
 | Fail-closed | No configured keys ⇒ every transfer refused |
@@ -2052,8 +2053,8 @@ zone "example.com." {
 
 - Use a distinct TSIG key per secondary (or per trust domain) to limit blast
   radius and simplify rotation.
-- Configure secondaries to sign with `hmac-sha256` or `hmac-sha512`; the
-  platform answers with whatever algorithm the request used.
+- Give the secondary the same algorithm as the platform's key
+  (`hmac-sha256` when `algorithm` is not set).
 - Keep secrets out of checked-in config.
 - Rotate TSIG keys on a regular cadence.
 
@@ -2150,6 +2151,10 @@ hostname's parent when such a zone exists (`resolveDANEZone`,
 type come from `default-selector` and `default-matching-type`. They write
 through `Service.AddTLSARecord`, which signs the zone when DNSSEC is enabled.
 Their TTL is `ttl` as configured, so `ttl: 0` publishes records with TTL 0.
+
+A zone holds one TLSA record per name, usage, selector, matching type and data,
+with the name and the data compared in any letter case. Adding the same record
+again, on any path, adds no copy; the stored record takes the new TTL.
 
 The ACME hook differs. It writes to the internal zone (the public zone when
 there is none) whatever the hostname, and falls back to the first DNS SAN when

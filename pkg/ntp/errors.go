@@ -70,13 +70,13 @@ func (e ErrMissingServeSection) Error() string {
 }
 
 // ErrNoUpstream is returned when a consuming node has neither an upstream
-// source nor orphan fallback enabled.
+// source nor, on a node that also serves time, orphan fallback enabled.
 type ErrNoUpstream struct{}
 
 // Error implements the error interface.
 func (ErrNoUpstream) Error() string {
-	return "ntp: consume.upstream is empty and consume.orphan-fallback is false; " +
-		"the node would have no time source"
+	return "ntp: consume.upstream is empty and the node does not serve time with " +
+		"consume.orphan-fallback on; the node would have no time source"
 }
 
 // ErrEmptyUpstreamAddress is returned when an upstream entry has no address.

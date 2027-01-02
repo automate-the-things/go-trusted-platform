@@ -463,7 +463,7 @@ func TestMCPServiceProvider_SDNSetPortState_ReturnsTheUpdatedPort(t *testing.T) 
 	sdnService.ports["port1"] = &portResource{id: "port-uuid-123", name: "port1", bridgeID: "br0"}
 	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{SDNService: sdnService, Logger: slog.Default()})
 
-	result, err := provider.SDNSetPortState(context.Background(), "br0", "port1", "down", mcp.PortRates{})
+	result, err := provider.SDNSetPortState(operatorContext(), "br0", "port1", "down", mcp.PortRates{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -522,7 +522,7 @@ func TestMCPServiceProvider_SDNAddPort_BridgeNotFound(t *testing.T) {
 // =============================================================================
 
 func TestMCPServiceProvider_SDNDeletePort_Success(t *testing.T) {
-	ctx := context.Background()
+	ctx := operatorContext()
 
 	mockOVS := NewConfigurableMockOVSClient()
 	mockOVS.OnDeletePort(func(ctx context.Context, bridgeName, portName string) error {
@@ -1093,7 +1093,7 @@ func TestMCPServiceProvider_SDN_EdgeCases(t *testing.T) {
 // =============================================================================
 
 func TestMCPServiceProvider_SDN_IntegrationFlow(t *testing.T) {
-	ctx := context.Background()
+	ctx := operatorContext()
 
 	mockOVS := NewConfigurableMockOVSClient()
 	sdnService := createMCPTestSDNService(mockOVS)

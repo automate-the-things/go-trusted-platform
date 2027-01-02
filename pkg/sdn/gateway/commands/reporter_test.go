@@ -15,15 +15,23 @@ package commands
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
+	"math/big"
 	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/controlplane"
@@ -498,4 +506,82 @@ func TestBuildReconciler(t *testing.T) {
 	if _, err := BuildReconciler(cfg, nil, gw, testLogger()); !errors.As(err, &sectionErr) {
 		t.Fatalf("nil fetcher: err = %v, want *ErrConfigSection", err)
 	}
+}
+
+// TestReporterRootCAs checks the control-plane CA bundle is loaded from the
+// configured file, refused when missing or empty, and absent when neither a
+// file nor a platform anchor is configured.
+func TestReporterRootCAs(t *testing.T) {
+	dir := t.TempDir()
+	valid := filepath.Join(dir, "ca.pem")
+	require.NoError(t, os.WriteFile(valid, selfSignedPEM(t), 0o600))
+	garbage := filepath.Join(dir, "garbage.pem")
+	require.NoError(t, os.WriteFile(garbage, []byte("not a certificate"), 0o600))
+	missing := filepath.Join(dir, "missing.pem")
+
+	pool, err := reporterRootCAs(context.Background(), &controlplane.Config{CAFile: valid}, nil)
+	require.NoError(t, err)
+	require.NotNil(t, pool)
+	assert.False(t, pool.Equal(x509.NewCertPool()), "the pool holds the bundle's certificate")
+
+	var loadErr *ErrCAFileLoadFailed
+	_, err = reporterRootCAs(context.Background(), &controlplane.Config{CAFile: missing}, nil)
+	require.True(t, errors.As(err, &loadErr), "got %v", err)
+	assert.ErrorIs(t, err, os.ErrNotExist)
+
+	_, err = reporterRootCAs(context.Background(), &controlplane.Config{CAFile: garbage}, nil)
+	require.True(t, errors.As(err, &loadErr), "got %v", err)
+	assert.Equal(t, garbage, loadErr.Path)
+	assert.NoError(t, loadErr.Cause)
+
+	pool, err = reporterRootCAs(context.Background(), &controlplane.Config{}, nil)
+	require.NoError(t, err)
+	assert.Nil(t, pool, "no file and no anchor leaves the system roots")
+}
+
+// TestReporterRootCAs_FallsBackToThePlatformAnchor checks that without a
+// ca-file the control plane is verified against the platform anchor, and
+// that an anchor whose bundle is missing fails rather than trusting nothing.
+func TestReporterRootCAs_FallsBackToThePlatformAnchor(t *testing.T) {
+	bundle := filepath.Join(t.TempDir(), "platform-ca.pem")
+	anchor, err := buildPlatformAnchor(&ServeConfig{PlatformCAFile: bundle})
+	require.NoError(t, err)
+
+	_, err = reporterRootCAs(context.Background(), &controlplane.Config{}, anchor)
+	require.Error(t, err, "an undelivered platform bundle must not verify the control plane")
+
+	require.NoError(t, os.WriteFile(bundle, selfSignedPEM(t), 0o600))
+	pool, err := reporterRootCAs(context.Background(), &controlplane.Config{}, anchor)
+	require.NoError(t, err)
+	require.NotNil(t, pool)
+	assert.False(t, pool.Equal(x509.NewCertPool()), "the pool holds the platform CA")
+}
+
+// TestClientCertCommonName_RefusesAnUnparsableLeaf checks that a keypair
+// whose leaf DER does not parse is refused with the parse error rather
+// than reported as an empty identity.
+func TestClientCertCommonName_RefusesAnUnparsableLeaf(t *testing.T) {
+	cn, err := clientCertCommonName(&tls.Certificate{Certificate: [][]byte{[]byte("not DER")}})
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, ErrClientCertEmpty)
+	assert.Empty(t, cn)
+}
+
+// selfSignedPEM returns a PEM-encoded self-signed CA certificate.
+func selfSignedPEM(t *testing.T) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "coverage-964 CA"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	require.NoError(t, err)
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }

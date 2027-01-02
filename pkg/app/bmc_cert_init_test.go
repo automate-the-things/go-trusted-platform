@@ -15,10 +15,18 @@ package app
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"errors"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 )
 
 // baseInitOpts builds a working bmcCertInitOptions using
@@ -122,6 +130,7 @@ func TestInitBMCCert_UnreachableBMCStillLeavesRenewalWired(t *testing.T) {
 	// immediately (connection refused) instead of timing out.
 	opts.BMCConfig.Address = "127.0.0.1"
 	opts.BMCConfig.Port = 1
+	opts.BMCConfig.Protocol = bmc.ProtocolRedfish
 	localCA := &fakeLocalCA{}
 	opts.LocalCAIssuer = localCA
 	sched := newFakeScheduler()
@@ -258,4 +267,50 @@ func TestInitBMCCertErrors_Messages(t *testing.T) {
 	if !errors.Is(ErrInitBMCCertRegister{Cause: inner}, inner) {
 		t.Error("ErrInitBMCCertRegister does not unwrap")
 	}
+}
+
+func TestCoverage964b_BMCRenewalHooks(t *testing.T) {
+	ctx := context.Background()
+	a := newDANEHarness(t)
+	// No BMC address: the pin update is keyed by host and is skipped.
+	a.BMCConfig = &bmc.Config{}
+	leaf, _, _ := writeSelfSignedPair(t, t.TempDir(), "bmc")
+
+	onIssued, onDeployed := a.buildBMCRenewalHooks()
+	require.NoError(t, onIssued(ctx, leaf), "no enrolled DNS name, nothing pre-published")
+	require.NoError(t, onDeployed(ctx, leaf, leaf), "no enrolled DNS name, no TLSA re-published")
+}
+
+func TestCoverage964d_BMCTrustRoots(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	root := issueTestCert(t, 7, "platform-root", true, key.Public(), nil, key)
+	system, err := x509.SystemCertPool()
+	require.NoError(t, err)
+	withRoot := system.Clone()
+	withRoot.AddCert(root)
+
+	t.Run("no CA", func(t *testing.T) {
+		a := &App{Logger: logging.DefaultLogger()}
+		assert.True(t, system.Equal(a.bmcTrustRoots()))
+	})
+	t.Run("the platform root joins the system roots", func(t *testing.T) {
+		a := &App{Logger: logging.DefaultLogger(), CA: &rootCA{root: root}}
+		pool := a.bmcTrustRoots()
+		assert.True(t, withRoot.Equal(pool))
+		assert.False(t, system.Equal(pool))
+	})
+	t.Run("an unreadable root leaves the system roots", func(t *testing.T) {
+		a := &App{Logger: logging.DefaultLogger(), CA: &rootCA{rootErr: errQuoteRefused{step: "root"}}}
+		assert.True(t, system.Equal(a.bmcTrustRoots()))
+	})
+	t.Run("a CA without a root leaves the system roots", func(t *testing.T) {
+		a := &App{Logger: logging.DefaultLogger(), CA: &rootCA{}}
+		assert.True(t, system.Equal(a.bmcTrustRoots()))
+	})
+}
+
+func TestCoverage964d_CertManagementScheduler(t *testing.T) {
+	assert.Nil(t, (&App{Logger: logging.DefaultLogger()}).CertManagementScheduler())
+	assert.Nil(t, (&App{Logger: logging.DefaultLogger(), daoFactory: foreignFactory{}}).CertManagementScheduler())
 }
