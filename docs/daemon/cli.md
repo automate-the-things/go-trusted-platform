@@ -419,7 +419,7 @@ SDK ceremony service and issues the first admin client certificate bundle.
 |---|---|---|---|---|
 | `--so-pin` | string | | `PLATFORMCTL_SO_PIN` | Security Officer PIN; **required** unless the strategy is `none` |
 | `--user-pin` | string | | `PLATFORMCTL_USER_PIN` | User PIN; **required** unless the strategy is `none` |
-| `--barrier-strategy` | string | `software` | `PLATFORMCTL_BARRIER_STRATEGY` | How the PINs are sealed; the daemon's own barrier strategy is the config key `barrier.seal_strategy`. `software`, `shamir`, `pkcs11`, `tpm2`, `awskms`, `gcpkms`, `azurekv`, `vault`, `none` |
+| `--barrier-strategy` | string | `software` | `PLATFORMCTL_BARRIER_STRATEGY` | How the PINs are sealed; the daemon's own barrier strategy is the config key `barrier.seal_strategy`, whose `shamir` the built-in node refuses. `software`, `shamir`, `pkcs11`, `tpm2`, `awskms`, `gcpkms`, `azurekv`, `vault`, `none` |
 | `--shares` | int | | `PLATFORMCTL_SHARES` | Shamir share count; **required** for `shamir`, ≥ 2; rejected otherwise |
 | `--threshold` | int | | `PLATFORMCTL_THRESHOLD` | Shamir threshold; **required** for `shamir`, 2 ≤ threshold ≤ shares; rejected otherwise |
 | `--officer` | string, repeatable | | | Security Officer as `username=path/to/csr.pem`; **required** for `shamir`, exactly once per share; rejected otherwise ([`docs/bootstrap/cli.md`](../bootstrap/cli.md) §1a) |
@@ -651,14 +651,32 @@ Without one it runs **daemon-only**: Unix, gRPC, QUIC and MCP, with REST only
 under `--enable-mtls`.
 
 If the TPM is not provisioned, `serve` provisions the platform first, as
-`--init` would, then starts.
+`--init` would, then starts. If the configured TPM is missing, `serve` does not
+start.
 
-**Barrier-unseal gate.** While the barrier is uninitialised or sealed,
-`platformd serve` binds only the Unix socket and a loopback listener on
+**Seal of the built-in node.** With `quicbaas.transport: embedded`, the default,
+`serve` settles how the node is sealed before it builds it. `barrier.seal_strategy`
+`auto`, the default, uses the TPM if it can seal the node, else the operator's
+passphrase. The first start records the strategy, and later starts keep to it.
+`serve` refuses to start when:
+
+- the data directory holds a store that an earlier release made without a seal:
+  start on a new data directory;
+- the configuration names another strategy than the recorded one;
+- the strategy is `tpm2` and the TPM cannot seal the node, for example because it
+  is not provisioned; or
+- the strategy is `shamir`, which only a separate quicbaasd offers.
+
+**Barrier-unseal gate.** A built-in node that is sealed with a passphrase is not
+built before the operator sends the secret: with `POST /init` at the first start,
+with `POST /unseal` at every later one. A node that its TPM opens starts without
+waiting. While `serve` waits, or while the barrier of a separate quicbaasd is
+uninitialised or sealed, it binds only the Unix socket and a loopback listener on
 `127.0.0.1:9446` serving `GET /healthz`, `POST /init` and `POST /unseal`. The
 production transports bind after the barrier is unsealed
 ([`bootstrap/cli.md`](../bootstrap/cli.md) §1a). The barrier strategy is the
-platform config key `barrier.seal_strategy`; no `platformd` flag sets it.
+platform config key `barrier.seal_strategy`; no `platformd` flag sets it. The
+strategies and their limits are in [`barrier/user.md`](../barrier/user.md#before-you-start).
 
 ```bash
 platformd serve --enable-mtls

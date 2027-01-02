@@ -244,8 +244,32 @@ copies them from other sections before the store starts:
 
 | Source | Embedded server setting | Rule |
 |--------|-------------------------|------|
-| `tpm.device` | `seal.tpm2.device` | Copied when `tpm.simulator` is off and the device is a concrete path, not empty and not `auto`. go-quicbaas's hardware probe and its tpm2 seal strategy then open the platform's TPM. When it is not copied, they open go-quicbaas's default device, `/dev/tpmrm0`. |
-| `barrier.seal_strategy: shamir` | `seal.strategy` and the shamir threshold and share count | The quorum is copied so the embedded barrier enforces it. |
+| `tpm.device` | `seal.tpm2.device` | Copied when `tpm.simulator` is off and the device is a concrete path, not empty and not `auto`. go-quicbaas's hardware probe and its tpm2 seal strategy then open the platform's TPM. For `auto` or an empty device, the device the platform finds is copied when the TPM seals the node. When nothing is copied, the probe opens go-quicbaas's default device, `/dev/tpmrm0`. |
+| `tpm.platform-pcr`, `tpm.platform-pcr-bank` | `seal.tpm2` register and bank | A node sealed to the TPM is bound to the register of the platform policy. `tpm.platform-pcr: 0` cannot be used for a seal. |
+| `barrier.seal_strategy` | `seal.strategy` | The strategy the daemon settled on for this node, never `auto`. |
+
+#### The seal of the embedded node
+
+The embedded node is always sealed unless the strategy is `none`. A missing `barrier:`
+section means the default.
+
+| Key | Type | Default | Meaning |
+|-----|------|---------|---------|
+| `barrier.seal_strategy` | string | `auto` | `auto`, `tpm2`, `passphrase` (alias `software`), `pkcs11` or `none`. `auto` takes `tpm2` if this machine's TPM can seal the node, else `passphrase`. `shamir` is refused by name: only a separate quicbaasd offers it. |
+| `barrier.shamir_threshold`, `barrier.shamir_shares` | int | `0` | For a separate quicbaasd. A value above 0 is refused on the embedded node. |
+
+The first start records the strategy in `quicbaas.data-dir`. Later starts keep to
+it: `auto` follows the record, and another named strategy is refused. A store
+without a record comes from a release that did not seal it; it is refused and has
+to be made again on a new `quicbaas.data-dir`.
+
+- Sealing to the TPM needs a non-empty `tpm.golden-pcrs`; with an empty list `auto` takes the passphrase.
+- An explicit `tpm2` on a TPM that is not provisioned is refused.
+- The daemon does not start when the configured TPM is missing.
+- `pkcs11` is handed to the node by name and has no settings of its own.
+
+A node sealed with a passphrase waits for the operator at every start. The
+[barrier guide](../barrier/user.md) describes that and the limits of each strategy.
 
 ## Public addresses
 
