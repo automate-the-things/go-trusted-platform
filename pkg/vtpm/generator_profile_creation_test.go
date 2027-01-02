@@ -140,6 +140,33 @@ func TestGenerateForProfile_FailedAssignmentRemovesBundle(t *testing.T) {
 	assert.Equal(t, 1, service.bundleCount())
 }
 
+// The manifest a service writes names no device profile. A profile whose
+// bundle is deleted is free all the same, and the other profiles keep theirs.
+func TestGeneratorService_DeleteFreesTheProfileItWasGeneratedFor(t *testing.T) {
+	service, err := NewService(createTestConfig(t), nil, nil)
+	require.NoError(t, err)
+	useSeededSWTPM(t, service)
+	gen, err := NewGenerator(&VTPMConfig{StoragePath: t.TempDir()}, service, nil)
+	require.NoError(t, err)
+
+	profile := &entities.DeviceProfile{ID: 7}
+	first, err := gen.GenerateForProfile(tenantCtx(), profile, &GenerateOptions{Hostname: "vm-7"})
+	require.NoError(t, err)
+	other, err := gen.GenerateForProfile(tenantCtx(), &entities.DeviceProfile{ID: 8}, &GenerateOptions{Hostname: "vm-8"})
+	require.NoError(t, err)
+
+	require.NoError(t, gen.Delete(tenantCtx(), first.ID))
+	_, err = gen.GetByProfile(tenantCtx(), 7)
+	assert.Equal(t, ErrProfileNotAssociated{ProfileID: 7}, err)
+	found, err := gen.GetByProfile(tenantCtx(), 8)
+	require.NoError(t, err)
+	assert.Equal(t, other.ID, found.ID)
+
+	second, err := gen.GenerateForProfile(tenantCtx(), profile, &GenerateOptions{Hostname: "vm-7"})
+	require.NoError(t, err)
+	assert.NotEqual(t, first.ID, second.ID)
+}
+
 func TestGenerateForProfile_CancelledAssignmentRemovesBundle(t *testing.T) {
 	service := newGatedVTPMService(nil)
 	gen := newGatedGenerator(t, service)
