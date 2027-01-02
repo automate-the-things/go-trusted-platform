@@ -83,6 +83,7 @@ func TestCoverage_Plugin_Save_Success(t *testing.T) {
 	zoneDAO = mockDAO
 
 	ctx := context.Background()
+	seedPluginZone(t, mockDAO, util.NewID([]byte("test.com.")), "test.com.")
 	zone := &entities.Zone{Name: "test.com.", TTL: 3600}
 
 	err := Save(ctx, zone)
@@ -103,6 +104,7 @@ func TestCoverage_Plugin_Save_AssignsIDWhenZero(t *testing.T) {
 	zoneDAO = mockDAO
 
 	ctx := context.Background()
+	seedPluginZone(t, mockDAO, util.NewID([]byte("assign-id.com.")), "assign-id.com.")
 	zone := &entities.Zone{ID: 0, Name: "assign-id.com.", TTL: 3600}
 
 	err := Save(ctx, zone)
@@ -123,6 +125,7 @@ func TestCoverage_Plugin_Save_PreservesExistingID(t *testing.T) {
 	zoneDAO = mockDAO
 
 	ctx := context.Background()
+	seedPluginZone(t, mockDAO, 42, "has-id.com.")
 	zone := &entities.Zone{ID: 42, Name: "has-id.com.", TTL: 3600}
 
 	err := Save(ctx, zone)
@@ -140,6 +143,7 @@ func TestCoverage_Plugin_Save_DAOError(t *testing.T) {
 
 	Configuration = nil
 	mockDAO := mocks.NewMockZoneDAO()
+	seedPluginZone(t, mockDAO, util.NewID([]byte("fail.com.")), "fail.com.")
 	mockDAO.SaveFunc = func(_ context.Context, _ *entities.Zone) error {
 		return mocks.ErrMockSave
 	}
@@ -149,6 +153,12 @@ func TestCoverage_Plugin_Save_DAOError(t *testing.T) {
 	zone := &entities.Zone{Name: "fail.com.", TTL: 3600}
 
 	err := Save(ctx, zone)
-	assert.Error(t, err)
+	assert.ErrorIs(t, err, mocks.ErrMockSave)
 	assert.Contains(t, err.Error(), "failed to save zone")
+}
+
+// seedPluginZone stores the zone a test of Save replaces.
+func seedPluginZone(t *testing.T, zones *mocks.MockZoneDAO, id uint64, name string) {
+	t.Helper()
+	require.NoError(t, zones.Save(context.Background(), &entities.Zone{ID: id, Name: name, TTL: 3600}))
 }

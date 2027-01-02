@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/entities"
+	"github.com/miekg/dns"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -59,16 +60,16 @@ func TestRecord_KeepsItsNameAfterRegistration(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, addressesOf(t, svc), 1)
 
-			if name != "Device.Example.Internal." {
-				rec, err := svc.GetRecord(ctx, name, "A")
-				require.NoError(t, err)
-				assert.Equal(t, rfc1918TestAddr, rec.(*entities.ARecord).Value)
-				require.NoError(t, svc.DeleteRecord(ctx, name, "A"))
-				assert.Empty(t, addressesOf(t, svc))
-				return
-			}
+			rec, err := svc.GetRecord(ctx, name, "A")
+			require.NoError(t, err)
+			assert.Equal(t, rfc1918TestAddr, rec.(*entities.ARecord).Value)
+			require.NoError(t, svc.DeleteRecord(ctx, name, "A"))
+			assert.Empty(t, addressesOf(t, svc))
+
+			require.NoError(t, svc.AddRecord(ctx, name, "A", rfc1918TestAddr, 300))
+			require.Len(t, addressesOf(t, svc), 1)
 			require.NoError(t, svc.ChangeZone(ctx, serialZone, func(zone *entities.Zone) error {
-				zone.RemoveARecord(name)
+				zone.RemoveARecord(dns.Fqdn(name))
 				return nil
 			}))
 			assert.Empty(t, addressesOf(t, svc))

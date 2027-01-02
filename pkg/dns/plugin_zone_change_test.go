@@ -178,10 +178,6 @@ func TestPluginZoneCreate_KeepsAParallelCreate(t *testing.T) {
 		"configured zone": {serialZone, func(zones dao.ZoneDAO) error {
 			return processZone(*serialTestZone(serialZone, 7), zones, "internal")
 		}},
-		"saved through the plugin": {serialZone, func(zones dao.ZoneDAO) error {
-			zoneDAO = zones
-			return Save(ctx, serialTestZone(serialZone, 7))
-		}},
 		"network zone": {"lab.example.internal.", func(zones dao.ZoneDAO) error {
 			return InitNetworkZoneSubdomains(ctx, serialConfig(), []string{"lab"}, zones, "platform")
 		}},
