@@ -20,13 +20,14 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/dao"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 // deleteRaceZoneDAO starts change inside a zone delete. A delete that does not
-// hold the service's lock goes on once change has read the zone, and change
-// saves it once the zone is gone.
+// hold the service's lock goes on once change has read the stored zone itself,
+// not a name it found no zone under, and change saves it once the zone is gone.
 type deleteRaceZoneDAO struct {
 	dao.ZoneDAO
 	svc     *Service
@@ -38,7 +39,9 @@ type deleteRaceZoneDAO struct {
 
 func (d *deleteRaceZoneDAO) Get(ctx context.Context, id uint64) (*entities.Zone, error) {
 	zone, err := d.ZoneDAO.Get(ctx, id)
-	d.once.Do(func() { close(d.read) })
+	if err == nil && id == util.NewID([]byte(serialZone)) {
+		d.once.Do(func() { close(d.read) })
+	}
 	return zone, err
 }
 
