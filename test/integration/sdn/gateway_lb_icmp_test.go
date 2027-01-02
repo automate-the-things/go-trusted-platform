@@ -424,6 +424,62 @@ func icmpAndClientEntries(entries []conntrackEntry, client netip.AddrPort) []con
 	return kept
 }
 
+// connectionEntries keeps the entries of the connections the load balancer
+// sent from vip to backend: the one of the connection zone, and its hairpin
+// half, whose request goes to the backend and whose answer goes to the VIP.
+func connectionEntries(entries []conntrackEntry, vip, backend netip.AddrPort) []conntrackEntry {
+	to := func(entry conntrackEntry, end netip.AddrPort) bool {
+		return hasField(entry.Orig, "dst="+end.Addr().String()) && hasField(entry.Orig, fmt.Sprintf("dport=%d", end.Port()))
+	}
+	var kept []conntrackEntry
+	for _, entry := range entries {
+		if !hasField(entry.Reply, "src="+backend.Addr().String()) || !hasField(entry.Reply, fmt.Sprintf("sport=%d", backend.Port())) {
+			continue
+		}
+		if to(entry, vip) || to(entry, backend) && hasField(entry.Reply, "dst="+vip.Addr().String()) {
+			kept = append(kept, entry)
+		}
+	}
+	return kept
+}
+
+// identities returns the identity of each entry.
+func identities(entries []conntrackEntry) []string {
+	var ids []string
+	for _, entry := range entries {
+		ids = append(ids, entry.identity())
+	}
+	return ids
+}
+
+// TestConnectionEntries shows which entries the removal subtests look for.
+func TestConnectionEntries(t *testing.T) {
+	const (
+		direct = "tcp,orig=(src=198.18.43.2,dst=198.18.40.100,sport=40000,dport=8080)," +
+			"reply=(src=198.18.40.11,dst=198.18.43.2,sport=9001,dport=40000),zone=7"
+		hairpinHalf = "tcp,orig=(src=198.18.40.12,dst=198.18.40.11,sport=40000,dport=9001)," +
+			"reply=(src=198.18.40.11,dst=198.18.40.100,sport=9001,dport=40000),zone=8"
+	)
+	vip, backend := addrPort("198.18.40.100", 8080), addrPort("198.18.40.11", 9001)
+	entries, err := zoneEntries(direct+"\n"+hairpinHalf+"\n", []uint16{7, 8})
+	require.NoError(t, err)
+
+	require.Equal(t, identities(entries), identities(connectionEntries(entries, vip, backend)), "both halves")
+	require.Empty(t, connectionEntries(entries, vip, addrPort("198.18.40.11", 9002)), "another port of the backend")
+	require.Empty(t, connectionEntries(entries, vip, addrPort("198.18.40.1", 9001)), "another backend")
+	require.Empty(t, connectionEntries(entries, addrPort("198.18.40.10", 8080), backend), "another VIP address")
+	require.Len(t, connectionEntries(entries, addrPort("198.18.40.100", 8081), backend), 1,
+		"the hairpin half names no port of the VIP")
+}
+
+// quiet stops the keepalives of conn, so that nothing but the test sends a
+// packet of it.
+func quiet(t *testing.T, conn net.Conn) net.Conn {
+	t.Helper()
+	require.NoError(t, conn.(*net.TCPConn).SetKeepAlive(false))
+	return conn
+}
+
 // TestICMPAndClientEntries shows that the snapshot would see an entry that an
 // error created, between any two addresses and in either zone, and that only
 // what moves with a connection's packets is left out of the comparison.
@@ -818,5 +874,184 @@ func testLoadBalancerICMPv4(t *testing.T) {
 		backend.sendError(t, clientIP, icmpTimeExceeded, 0, requestAtBackend(id))
 		receiver.errorsUntil(t, id, icmpWait)
 		lab.requireICMPFlowUse(ctx, t, lookupsBefore, dropsBefore, 2, 0)
+	})
+
+	// The subtests below retire what the ones above use, so they come last.
+	// vip gets a second backend, loses its first and is then removed, while
+	// secondConn stays open.
+	backend2 := addrPort(lbBackend2, lbBackPort)
+	remaining := addrPort(lbBackend2, lbBackPort+1)
+	startICMPBackend(t, lbBackend2N, lbBackend2, lbBackPort+1, "backend-remaining")
+	quiet(t, conn)
+	quiet(t, secondConn)
+	require.NoError(t, lab.service.SetBackends(ctx, loadbalancer.ProtocolTCP, vip, []loadbalancer.Backend{
+		{Address: backend1.Addr(), Port: backend1.Port()},
+		{Address: remaining.Addr(), Port: remaining.Port()},
+	}), "add a second backend")
+	runCmd(t, "ovs-appctl", "revalidator/wait")
+	lab.ask(t, conn, "backend-1")
+
+	// The switch chooses by a hash of the connection: one of so many goes to
+	// the second backend.
+	var remainingConn net.Conn
+	for range 64 {
+		candidate := lab.dial(t, icmpClientNS, 0, vip)
+		require.NoError(t, candidate.SetDeadline(time.Now().Add(icmpWait)))
+		_, err := fmt.Fprintln(candidate, "who")
+		require.NoError(t, err)
+		reader := bufio.NewReader(candidate)
+		answer, err := reader.ReadString('\n')
+		require.NoError(t, err)
+		if strings.TrimSpace(answer) == "backend-remaining" {
+			remainingConn = quiet(t, candidate)
+			break
+		}
+		// Both directions are closed before the backend goes, so that no
+		// late packet opens an entry.
+		require.NoError(t, candidate.(*net.TCPConn).CloseWrite())
+		_, err = io.Copy(io.Discard, reader)
+		require.NoError(t, err)
+	}
+	require.NotNil(t, remainingConn, "no connection reached the second backend")
+
+	// requireLateErrors sends, from both sides, errors about a connection
+	// that client had to backend through vip. The switch finds the connection
+	// in neither zone. It drops the error sent to the VIP. The one sent to
+	// the client is the backend host's own packet then: it arrives as it was
+	// sent, names an address the client never used and not the VIP, and so
+	// belongs to no connection of the client. Errors about the connection to
+	// the second service still reach its two ends, and what an end got before
+	// them is all there was.
+	requireLateErrors := func(t *testing.T, client netip.AddrPort, backendNS string, backend netip.AddrPort) {
+		t.Helper()
+		router, receiver := openICMP(t, icmpClientRouterNS), openICMP(t, icmpClientNS)
+		backendICMP, secondICMP := openICMP(t, backendNS), openICMP(t, lbBackend2N)
+		for _, tc := range icmpTestTypes {
+			lookupsBefore, dropsBefore := lab.icmpFlowUse(t)
+			router.sendError(t, vip.Addr(), tc.icmpType, tc.code,
+				quotedPacket{ID: lab.id(), Proto: syscall.IPPROTO_TCP, Src: vip, Dst: client})
+			lab.requireICMPFlowUse(ctx, t, lookupsBefore, dropsBefore, 2, 1)
+
+			lookupsBefore, dropsBefore = lab.icmpFlowUse(t)
+			untranslated := quotedPacket{ID: lab.id(), Proto: syscall.IPPROTO_TCP, Src: client, Dst: backend}
+			backendICMP.sendError(t, clientIP, tc.icmpType, tc.code, untranslated)
+			lab.requireICMPFlowUse(ctx, t, lookupsBefore, dropsBefore, 2, 0)
+
+			if backendNS != lbBackend2N {
+				id := lab.id()
+				secondICMP.sendError(t, backend.Addr(), tc.icmpType, tc.code,
+					quotedPacket{ID: id, Proto: syscall.IPPROTO_UDP, Src: backend, Dst: addrPort(lbBackend2, icmpClosedPort)})
+				require.Equal(t, []uint16{id}, quotedIDs(backendICMP.errorsUntil(t, id, icmpWait)),
+					"%s at the backend", tc.name)
+			}
+			id := lab.id()
+			router.sendError(t, second.Addr(), tc.icmpType, tc.code, replyOfSecond(id))
+			require.Equal(t, []uint16{id}, quotedIDs(secondICMP.errorsUntil(t, id, icmpWait)),
+				"%s at the second service's backend", tc.name)
+
+			id = lab.id()
+			own := localPort(secondConn)
+			secondICMP.sendError(t, clientIP, tc.icmpType, tc.code,
+				quotedPacket{ID: id, Proto: syscall.IPPROTO_TCP, Src: own, Dst: backend2})
+			require.Equal(t, []icmpError{
+				{From: backend.Addr(), Type: tc.icmpType, Code: tc.code, Quoted: untranslated},
+				{From: second.Addr(), Type: tc.icmpType, Code: tc.code,
+					Quoted: quotedPacket{ID: id, Proto: syscall.IPPROTO_TCP, Src: own, Dst: second}},
+			}, receiver.errorsUntil(t, id, icmpWait), "%s at the client", tc.name)
+		}
+	}
+
+	t.Run("RemovedBackend", func(t *testing.T) {
+		staying := func() []string {
+			entries := lab.entries(t)
+			return append(identities(connectionEntries(entries, vip, remaining)),
+				identities(connectionEntries(entries, second, backend2))...)
+		}
+		before := staying()
+		require.Len(t, before, 2, "entries of the connections that stay")
+		require.NotEmpty(t, connectionEntries(lab.entries(t), vip, backend1), "entries of the backend that goes")
+
+		require.NoError(t, lab.service.SetBackends(ctx, loadbalancer.ProtocolTCP, vip, []loadbalancer.Backend{
+			{Address: remaining.Addr(), Port: remaining.Port()},
+		}))
+		require.Empty(t, connectionEntries(lab.entries(t), vip, backend1), "entries of the removed backend")
+		requireLateErrors(t, client, lbBackend1N, backend1)
+		require.Empty(t, connectionEntries(lab.entries(t), vip, backend1), "entries after the late errors")
+		require.ElementsMatch(t, before, staying(), "entries of the connections that stay")
+		lab.ask(t, remainingConn, "backend-remaining")
+		lab.ask(t, secondConn, "backend-2")
+	})
+
+	t.Run("RemovedVIP", func(t *testing.T) {
+		toVIP := func() []string {
+			var found []string
+			for _, entry := range lab.entries(t) {
+				if entry.Proto == "tcp" && hasField(entry.Orig, "dst="+vip.Addr().String()) &&
+					hasField(entry.Orig, fmt.Sprintf("dport=%d", vip.Port())) {
+					found = append(found, entry.identity())
+				}
+			}
+			return found
+		}
+		before := identities(connectionEntries(lab.entries(t), second, backend2))
+		require.Len(t, before, 1, "entry of the connection that stays")
+		require.NotEmpty(t, toVIP(), "entries of the VIP that goes")
+
+		require.NoError(t, lab.service.RemoveVIP(ctx, loadbalancer.ProtocolTCP, vip))
+		require.Empty(t, toVIP(), "entries of the removed VIP")
+		requireLateErrors(t, localPort(remainingConn), lbBackend2N, remaining)
+		require.Empty(t, toVIP(), "entries after the late errors")
+		require.Equal(t, before, identities(connectionEntries(lab.entries(t), second, backend2)),
+			"entry of the connection that stays")
+		lab.ask(t, secondConn, "backend-2")
+	})
+
+	// A hairpin connection has an entry in each zone. No other VIP has its
+	// address, so the address no longer drops: a late error to it stays
+	// untranslated and belongs to no host.
+	t.Run("RemovedHairpinVIP", func(t *testing.T) {
+		hairpinVIP := addrPort(icmpFamily.hairpinVIP, lbVIPPort)
+		backend := addrPort(icmpFamily.hairpinBackend, lbBackPort)
+		hairpin := quiet(t, lab.dial(t, lbHairpinCNS, 0, hairpinVIP))
+		lab.ask(t, hairpin, "backend-hairpin")
+		clientAddr, asSeen := localPort(hairpin), lab.hairpinBackend.lastRemote()
+		asSeen = netip.AddrPortFrom(asSeen.Addr().Unmap(), asSeen.Port())
+
+		zones := map[uint16]bool{}
+		for _, entry := range connectionEntries(lab.entries(t), hairpinVIP, backend) {
+			zones[entry.Zone] = true
+		}
+		require.Len(t, zones, 2, "the connection has an entry in each zone")
+
+		require.NoError(t, lab.service.RemoveVIP(ctx, loadbalancer.ProtocolTCP, hairpinVIP))
+		require.Empty(t, connectionEntries(lab.entries(t), hairpinVIP, backend), "entries of the removed VIP")
+
+		clientICMP, backendICMP := openICMP(t, lbHairpinCNS), openICMP(t, lbHairpinBNS)
+		for _, tc := range icmpTestTypes {
+			lookupsBefore, dropsBefore := lab.icmpFlowUse(t)
+			clientICMP.sendError(t, hairpinVIP.Addr(), tc.icmpType, tc.code,
+				quotedPacket{ID: lab.id(), Proto: syscall.IPPROTO_TCP, Src: hairpinVIP, Dst: clientAddr})
+			backendICMP.sendError(t, hairpinVIP.Addr(), tc.icmpType, tc.code,
+				quotedPacket{ID: lab.id(), Proto: syscall.IPPROTO_TCP, Src: asSeen, Dst: backend})
+			lab.requireICMPFlowUse(ctx, t, lookupsBefore, dropsBefore, 2*2, 0)
+
+			// The two hosts reach each other on their segment.
+			for _, pair := range []struct {
+				from, at *icmpSocket
+				to       netip.Addr
+			}{
+				{clientICMP, backendICMP, backend.Addr()},
+				{backendICMP, clientICMP, clientAddr.Addr()},
+			} {
+				id := lab.id()
+				pair.from.sendError(t, pair.to, tc.icmpType, tc.code, quotedPacket{
+					ID: id, Proto: syscall.IPPROTO_UDP,
+					Src: netip.AddrPortFrom(pair.to, 40000), Dst: addrPort(icmpFamily.hairpinVIP, icmpClosedPort),
+				})
+				require.Equal(t, []uint16{id}, quotedIDs(pair.at.errorsUntil(t, id, icmpWait)), "%s at %s", tc.name, pair.to)
+			}
+		}
+		require.Empty(t, connectionEntries(lab.entries(t), hairpinVIP, backend), "entries after the late errors")
+		lab.ask(t, secondConn, "backend-2")
 	})
 }
