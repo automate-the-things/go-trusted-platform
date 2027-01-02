@@ -326,13 +326,40 @@ func TestDownloadPackage_RefusesAnApkThatChangedAfterItsIndexWasRead(t *testing.
 	assert.Equal(t, filepath.Join(dest, platformApkFiles[0]), invalid.Path)
 }
 
+// A copy that does not match the index entry never takes the package's name: a
+// package an earlier build put there stays, and an empty folder stays empty.
+func TestDownloadPackage_ChecksThePlatformApkBeforeItTakesItsName(t *testing.T) {
+	platformDir := platformOutput(t, "", platformApkFiles...)
+	b := newPlatformBuilder(t, "http://unused.invalid", platformDir, t.TempDir())
+	require.NoError(t, b.loadPlatformIndex())
+	entry := b.packageIndex["trusted-platform-strongswan"]
+	require.NoError(t, os.Truncate(entry.LocalPath, 64))
+
+	for name, earlier := range map[string][]string{"no earlier package": {}, "an earlier package": {platformApkFiles[0]}} {
+		t.Run(name, func(t *testing.T) {
+			dest := t.TempDir()
+			for _, file := range earlier {
+				require.NoError(t, os.WriteFile(filepath.Join(dest, file), []byte("earlier package"), 0o644))
+			}
+
+			var invalid *ErrPlatformAPKInvalid
+			require.ErrorAs(t, b.downloadPackage(context.Background(), entry, dest), &invalid)
+
+			assert.Equal(t, earlier, dirEntries(t, dest))
+			for _, file := range earlier {
+				requireFile(t, filepath.Join(dest, file), "earlier package")
+			}
+		})
+	}
+}
+
 func TestCopyLocalPackage_Errors(t *testing.T) {
 	dir := t.TempDir()
-	assert.Error(t, copyLocalPackage(context.Background(), filepath.Join(dir, "absent.apk"), filepath.Join(dir, "out.apk")), "source that does not exist")
+	assert.Error(t, copyLocalPackage(context.Background(), filepath.Join(dir, "absent.apk"), filepath.Join(dir, "out.apk"), takeAnyPackage), "source that does not exist")
 
 	src := filepath.Join(dir, "in.apk")
 	require.NoError(t, os.WriteFile(src, []byte("apk"), 0o644))
-	assert.Error(t, copyLocalPackage(context.Background(), src, filepath.Join(dir, "no-such-dir", "out.apk")), "destination that cannot be created")
+	assert.Error(t, copyLocalPackage(context.Background(), src, filepath.Join(dir, "no-such-dir", "out.apk"), takeAnyPackage), "destination that cannot be created")
 }
 
 // An apk that is not the one its index entry describes fails the build as

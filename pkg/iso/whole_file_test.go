@@ -175,18 +175,18 @@ func TestCopyLocalPackage_FailureKeepsTheEarlierPackage(t *testing.T) {
 	require.NoError(t, os.WriteFile(dst, []byte("earlier package"), 0o644))
 
 	t.Run("unreadable source", func(t *testing.T) {
-		require.Error(t, copyLocalPackage(context.Background(), srcDir, dst))
+		require.Error(t, copyLocalPackage(context.Background(), srcDir, dst, takeAnyPackage))
 		requireFile(t, dst, "earlier package")
 		assert.Equal(t, []string{"p.apk"}, dirEntries(t, dir))
 	})
 	t.Run("close error", func(t *testing.T) {
 		failOutputClose(t)
-		require.ErrorIs(t, copyLocalPackage(context.Background(), src, dst), errOutput)
+		require.ErrorIs(t, copyLocalPackage(context.Background(), src, dst, takeAnyPackage), errOutput)
 		requireFile(t, dst, "earlier package")
 		assert.Equal(t, []string{"p.apk"}, dirEntries(t, dir))
 	})
 	t.Run("complete", func(t *testing.T) {
-		require.NoError(t, copyLocalPackage(context.Background(), src, dst))
+		require.NoError(t, copyLocalPackage(context.Background(), src, dst, takeAnyPackage))
 		requireFile(t, dst, "new package")
 		requireMode(t, dst, 0o644)
 		assert.Equal(t, []string{"p.apk"}, dirEntries(t, dir))

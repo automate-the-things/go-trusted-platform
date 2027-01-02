@@ -1105,12 +1105,9 @@ func (b *PreFetchBuilder) downloadPackage(ctx context.Context, pkg *apkPackageEn
 	// A platform-built apk comes from the builder output, not a mirror. It is
 	// copied every time, never taken from a reused directory: a rebuild keeps
 	// its version and pkgrel, so a file of that name may be an earlier build.
-	// The copy is then checked against the builder's index entry.
+	// The copy is checked against the builder's index entry first.
 	if pkg.LocalPath != "" {
-		if err := copyLocalPackage(ctx, pkg.LocalPath, destPath); err != nil {
-			return err
-		}
-		return verifyPlatformAPK(destPath, pkg)
+		return copyPlatformAPK(ctx, pkg, destPath)
 	}
 
 	// Check if already downloaded. Only a regular file is a package: anything

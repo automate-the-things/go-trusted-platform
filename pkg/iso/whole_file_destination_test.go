@@ -43,7 +43,7 @@ func TestStagedFiles_ReplaceALinkAndNotTheFileItNames(t *testing.T) {
 		"platform package": {"p.apk", func(t *testing.T, dir string) error {
 			src := filepath.Join(t.TempDir(), "new.apk")
 			require.NoError(t, os.WriteFile(src, []byte("new"), 0o600))
-			return copyLocalPackage(context.Background(), src, filepath.Join(dir, "p.apk"))
+			return copyLocalPackage(context.Background(), src, filepath.Join(dir, "p.apk"), takeAnyPackage)
 		}},
 		"minirootfs": {minirootfs, func(t *testing.T, dir string) error {
 			return NewPreFetchBuilder(&PreFetchConfig{Mirror: cuttingMirror(t, 0, "new").URL, Version: "3.22", FullVersion: "3.22.2",
@@ -84,6 +84,9 @@ func TestStagedFiles_ReplaceALinkAndNotTheFileItNames(t *testing.T) {
 		}
 	}
 }
+
+// takeAnyPackage is the check of a copy whose content does not matter.
+func takeAnyPackage(*os.File) error { return nil }
 
 // fakeArchiveTools puts a find that runs findScript, and a cpio and a zstd that
 // pass on what they read, in the place of the host's.
@@ -173,7 +176,7 @@ func TestStagedFiles_CancelledAfterTheWriteKeepTheEarlierFile(t *testing.T) {
 		"platform package": func(t *testing.T, ctx context.Context, dir string) error {
 			src := filepath.Join(t.TempDir(), "new.apk")
 			require.NoError(t, os.WriteFile(src, []byte("new"), 0o600))
-			return copyLocalPackage(ctx, src, filepath.Join(dir, "file"))
+			return copyLocalPackage(ctx, src, filepath.Join(dir, "file"), takeAnyPackage)
 		},
 	}
 	for name, write := range writers {

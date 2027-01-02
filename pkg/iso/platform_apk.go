@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"path/filepath"
@@ -173,12 +174,8 @@ type ErrAPKNoControlSegment struct{}
 
 func (ErrAPKNoControlSegment) Error() string { return "no gzip stream holds a .PKGINFO" }
 
-// verifyPlatformAPK checks the platform-built apk at path, the builder's or the
-// copy on the media, against its APKINDEX entry:
-// its size (S:), every gzip stream decompressing whole (gzip checks each
-// stream's CRC-32 and length), and the checksum of its control segment (C:,
-// "Q1" and the base64 SHA-1 of the gzip stream holding .PKGINFO, which apk
-// itself checks at install).
+// verifyPlatformAPK checks the platform-built apk at path against its APKINDEX
+// entry (checkPlatformAPK).
 func verifyPlatformAPK(path string, entry *apkPackageEntry) error {
 	// A FIPS build cannot compute C: and refuses before reading anything.
 	hasher, err := newAPKChecksumHasher()
@@ -190,7 +187,18 @@ func verifyPlatformAPK(path string, entry *apkPackageEntry) error {
 		return &ErrPlatformAPKInvalid{Path: path, Reason: "cannot be read", Err: err}
 	}
 	defer f.Close()
+	return checkPlatformAPK(f, path, entry, hasher)
+}
 
+// checkPlatformAPK checks the open apk f, which has or is to have the name path,
+// against its APKINDEX entry: its size (S:), every gzip stream decompressing whole (gzip checks each
+// stream's CRC-32 and length), and the checksum of its control segment (C:,
+// "Q1" and the base64 SHA-1 of the gzip stream holding .PKGINFO, which apk
+// itself checks at install).
+func checkPlatformAPK(f *os.File, path string, entry *apkPackageEntry, hasher hash.Hash) error {
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return &ErrPlatformAPKInvalid{Path: path, Reason: "cannot be read", Err: err}
+	}
 	info, err := f.Stat()
 	if err != nil {
 		return &ErrPlatformAPKInvalid{Path: path, Reason: "cannot be read", Err: err}
@@ -280,9 +288,21 @@ func (b *PreFetchBuilder) isPlatformAPK(file string) bool {
 	return false
 }
 
-// copyLocalPackage copies a platform-built apk to the prefetch directory,
-// replacing any file already there once the copy is complete.
-func copyLocalPackage(ctx context.Context, src, dest string) error {
+// copyPlatformAPK copies the builder's apk of entry to dest. The copy takes its
+// name only when it matches the entry.
+func copyPlatformAPK(ctx context.Context, entry *apkPackageEntry, dest string) error {
+	hasher, err := newAPKChecksumHasher()
+	if err != nil {
+		return err
+	}
+	return copyLocalPackage(ctx, entry.LocalPath, dest, func(f *os.File) error {
+		return checkPlatformAPK(f, dest, entry, hasher)
+	})
+}
+
+// copyLocalPackage copies src to the prefetch directory, replacing any file
+// already there once the copy is complete and check takes it.
+func copyLocalPackage(ctx context.Context, src, dest string, check func(*os.File) error) error {
 	in, err := os.Open(src)
 	if err != nil {
 		return err
@@ -290,7 +310,9 @@ func copyLocalPackage(ctx context.Context, src, dest string) error {
 	defer in.Close()
 
 	return writeWholeFile(ctx, dest, 0o644, func(out *os.File) error {
-		_, err := io.Copy(out, in)
-		return err
+		if _, err := io.Copy(out, in); err != nil {
+			return err
+		}
+		return check(out)
 	})
 }
