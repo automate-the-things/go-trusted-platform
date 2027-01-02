@@ -120,9 +120,7 @@ func (m *PlatformTokenMiddleware) Verify(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	ctx := SetAuthorizedContext(r.Context(), authCtx)
-	ctx = SetSessionInContext(ctx, sessionFromAuthorizedContext(authCtx))
-	next(w, r.WithContext(ctx))
+	next(w, r.WithContext(WithAuthorizedSession(r.Context(), authCtx)))
 }
 
 // authorize extracts and validates the bearer token and (where applicable) the
@@ -287,6 +285,12 @@ var authorizedContextKey = authorizedContextKeyType{}
 // SetAuthorizedContext stores the validated AuthorizedContext in ctx.
 func SetAuthorizedContext(ctx context.Context, authCtx *platformtoken.AuthorizedContext) context.Context {
 	return context.WithValue(ctx, authorizedContextKey, authCtx)
+}
+
+// WithAuthorizedSession stores authCtx in ctx together with the session built
+// from it: what the scope guards read and what the role guards read.
+func WithAuthorizedSession(ctx context.Context, authCtx *platformtoken.AuthorizedContext) context.Context {
+	return SetSessionInContext(SetAuthorizedContext(ctx, authCtx), sessionFromAuthorizedContext(authCtx))
 }
 
 // AuthorizedContextFromContext retrieves the validated AuthorizedContext.

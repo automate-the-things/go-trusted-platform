@@ -629,12 +629,17 @@ func (v1Router *Router) deviceRoutes() {
 	// poll — stays off it: a machine at boot has no operator session, and
 	// several of those routes run before it holds any platform credential.
 	deviceRouter.RegisterMachineFacingRoutes(v1Router.router)
+	// The bootstrap seeder holds the system administrator's client
+	// certificate and no token, so the routes it calls take a gate that also
+	// admits that certificate. For every other caller it is the admin gate.
+	seederGate := v1Router.seederGated()
+	deviceRouter.SetCreateProfileGroup(seederGate)
 	deviceRouter.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
 
 	// Register bootstrap seeder routes at /platform/devices/templates.
 	// These use a simplified request format consumed by the bootstrap seeder,
-	// which presents the admin client certificate, so they take the admin
-	// gate as every other template route does.
+	// and take the admin gate and device:write as every other template write
+	// does.
 	// Its GET /platform/devices/config is not mounted here: only the provisioning
 	// surface carries it (RegisterProvisioningRoutes, #177).
 	if templateService != nil && profileService != nil {
@@ -644,7 +649,10 @@ func (v1Router *Router) deviceRoutes() {
 			templateService,
 			profileService,
 		)
-		seederRouter.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
+		if scoped, ok := v1Router.authMiddleware().(middleware.ScopeAuthorizer); ok {
+			seederRouter.SetScopeAuthorizer(scoped)
+		}
+		seederRouter.RegisterRoutes(seederGate)
 	}
 }
 

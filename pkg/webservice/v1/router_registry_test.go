@@ -157,6 +157,15 @@ type testHandlerRegistry struct {
 	// the skip; the route-table fixture builds one so the five claim routes
 	// are walked (#420).
 	adminClaim *adminclaim.RestHandler
+	// The verifier of the administrator's client certificate. Nil means no
+	// certificate is accepted.
+	adminCertificate *adminclaim.CertificateVerifier
+	// The broker's token middleware. Nil leaves tokenHandler in force.
+	platformToken middleware.AuthMiddleware
+}
+
+func (r *testHandlerRegistry) AdminCertificateVerifier() *adminclaim.CertificateVerifier {
+	return r.adminCertificate
 }
 
 // stubBMCHandler satisfies bmcwebsvc.RestHandler for the route-table walk. Its
@@ -191,7 +200,7 @@ func (r *testHandlerRegistry) JSONWebTokenHandler() jwt.TokenHandler {
 }
 
 func (r *testHandlerRegistry) PlatformTokenMiddleware() middleware.AuthMiddleware {
-	return nil
+	return r.platformToken
 }
 
 func (r *testHandlerRegistry) KMSSDKClients() (kmsclient.Client, cryptoclient.Client, dekclient.Client, secretsclient.Client) {

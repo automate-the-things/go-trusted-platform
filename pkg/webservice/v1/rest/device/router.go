@@ -17,10 +17,13 @@
 package device
 
 import (
+	"net/http"
+
 	"github.com/gorilla/mux"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 )
 
@@ -29,12 +32,33 @@ const (
 	// subrouter. The parent already mounts at /api/v1, so routes resolve
 	// to /api/v1/platform/devices/... at runtime.
 	basePath = "/platform/devices"
+
+	// writeScope is the scope the same operations take on gRPC, QUIC, MCP
+	// and the /device/templates routes.
+	writeScope = "device:write"
 )
 
 // DeviceRouter provides REST routing for bootstrap seeder device template
 // and profile operations.
 type DeviceRouter struct {
-	handlers *DeviceTemplateHandlers
+	handlers        *DeviceTemplateHandlers
+	scopeAuthorizer middleware.ScopeAuthorizer
+}
+
+// SetScopeAuthorizer supplies the device:write check the two POST routes take
+// on top of the gate they are mounted on. Nil leaves them on that gate alone,
+// which is the case under the legacy JWT handler: its sessions carry roles,
+// not scopes.
+func (r *DeviceRouter) SetScopeAuthorizer(authorizer middleware.ScopeAuthorizer) {
+	r.scopeAuthorizer = authorizer
+}
+
+// requireWrite wraps handler in the device:write check when one is configured.
+func (r *DeviceRouter) requireWrite(handler http.HandlerFunc) http.Handler {
+	if r.scopeAuthorizer == nil {
+		return handler
+	}
+	return r.scopeAuthorizer.RequireScope(writeScope)(handler)
 }
 
 // NewDeviceRouter creates a new DeviceRouter with the given dependencies.
@@ -68,8 +92,8 @@ func NewDeviceRouter(
 func (r *DeviceRouter) RegisterRoutes(router *mux.Router) {
 	deviceRouter := router.PathPrefix(basePath).Subrouter()
 
-	deviceRouter.HandleFunc("/templates", r.handlers.HandleUploadTemplate).Methods("POST")
-	deviceRouter.HandleFunc("/templates/{id:[0-9]+}/create-profile", r.handlers.HandleCreateProfile).Methods("POST")
+	deviceRouter.Handle("/templates", r.requireWrite(r.handlers.HandleUploadTemplate)).Methods("POST")
+	deviceRouter.Handle("/templates/{id:[0-9]+}/create-profile", r.requireWrite(r.handlers.HandleCreateProfile)).Methods("POST")
 }
 
 // RegisterConfigRoute registers the boot-time config fetch on the provided
