@@ -301,6 +301,11 @@ func (s *PXEGRPCService) ListDevices(ctx context.Context, req *platformv1.ListPX
 		return nil, err
 	}
 
+	// Checked before the filter narrows it to 16 bits: uint16(65636) would
+	// silently become VLAN 100.
+	if vlan := req.GetFilter().GetVlan(); vlan > 4094 {
+		return nil, status.Errorf(codes.InvalidArgument, "VLAN filter %d out of range (1-4094)", vlan)
+	}
 	filter := s.filterFromProto(req.GetFilter())
 
 	devices, err := s.pxeService.ListDevices(ctx, filter)

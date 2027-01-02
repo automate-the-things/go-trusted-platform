@@ -625,7 +625,7 @@ func (a *fullGatewayQUICAdapter) UpdateIPAMPool(ctx context.Context, poolID stri
 		if opts.Description != "" {
 			pool.Description = opts.Description
 		}
-		if opts.LeaseDuration > 0 {
+		if opts.LeaseDuration > 0 || (opts.UpdateLeaseDuration && opts.LeaseDuration == 0) {
 			pool.DefaultLeaseDuration = time.Duration(opts.LeaseDuration)
 		}
 		if opts.InactivityTimeout > 0 {

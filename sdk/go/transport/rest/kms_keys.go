@@ -18,6 +18,7 @@ import (
 	"time"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/internal/requesttext"
 )
 
 // The KMS key-generation routes (docs/kms/api.md §2 and §4) read algorithms
@@ -85,8 +86,12 @@ func init() {
 }
 
 // encodeKMSGenerateKey flattens the key spec onto the route's top-level
-// fields, with the algorithm and usages as names.
+// fields, with the algorithm and usages as names. A text that is not valid
+// UTF-8 is refused.
 func encodeKMSGenerateKey(req *platformv1.GenerateKeyRequest) (map[string]interface{}, error) {
+	if err := requesttext.Check(req); err != nil {
+		return nil, err
+	}
 	body := map[string]interface{}{"name": req.GetName()}
 	spec := req.GetKeySpec()
 	if alg := spec.GetAlgorithm(); alg != platformv1.KMSKeyAlgorithm_KMS_KEY_ALGORITHM_UNSPECIFIED {
@@ -197,8 +202,8 @@ func decodeKMSGenerateKey(raw []byte) (*platformv1.GenerateKeyResponse, error) {
 // name, description, tags, and the algorithm and usages as the names the
 // route parses. The route's body has no exportable or deletion_protection
 // field, so a request that sets either is refused before the wire rather
-// than importing a key without the protection asked for. No error carries
-// the key material.
+// than importing a key without the protection asked for. So is a text that is
+// not valid UTF-8. No error carries the key material.
 func encodeKMSImportKey(req *platformv1.ImportKeyRequest) (map[string]interface{}, error) {
 	spec := req.GetKeySpec()
 	if spec.GetExportable() {
@@ -206,6 +211,9 @@ func encodeKMSImportKey(req *platformv1.ImportKeyRequest) (map[string]interface{
 	}
 	if spec.GetDeletionProtection() {
 		return nil, ErrImportKeySpecNotSupported{Field: "deletion_protection"}
+	}
+	if err := requesttext.Check(req); err != nil {
+		return nil, err
 	}
 	body := map[string]interface{}{
 		"key_material": req.GetKeyMaterial(),

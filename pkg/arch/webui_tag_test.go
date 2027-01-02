@@ -152,3 +152,75 @@ func TestWebUITag_ReachesPlatformdOnly(t *testing.T) {
 		}
 	})
 }
+
+// webUIFiles are the Go files that only one of the two builds compiles, and
+// whether that is the build with the webui tag.
+var webUIFiles = map[string]bool{
+	"pkg/webserver/embed/embed.go":            false,
+	"pkg/webserver/embed/embed_stub_test.go":  false,
+	"pkg/webserver/embed/embed_web.go":        true,
+	"pkg/webserver/embed/embed_web_test.go":   true,
+	"pkg/webservice/console.go":               true,
+	"pkg/webservice/console_headless.go":      false,
+	"pkg/webservice/console_headless_test.go": false,
+	"pkg/webservice/console_test.go":          true,
+}
+
+// webUISourceFiles returns the source files that go list selects in module
+// under tags, relative to root.
+func webUISourceFiles(t *testing.T, root, module, tags string) map[string]bool {
+	t.Helper()
+	const names = `{{$dir := .Dir}}` +
+		`{{range .GoFiles}}{{$dir}}/{{.}}{{"\n"}}{{end}}` +
+		`{{range .CgoFiles}}{{$dir}}/{{.}}{{"\n"}}{{end}}` +
+		`{{range .CFiles}}{{$dir}}/{{.}}{{"\n"}}{{end}}` +
+		`{{range .HFiles}}{{$dir}}/{{.}}{{"\n"}}{{end}}` +
+		`{{range .SFiles}}{{$dir}}/{{.}}{{"\n"}}{{end}}` +
+		`{{range .TestGoFiles}}{{$dir}}/{{.}}{{"\n"}}{{end}}` +
+		`{{range .XTestGoFiles}}{{$dir}}/{{.}}{{"\n"}}{{end}}`
+	// -e: without a staged console the embed pattern of the webui build
+	// matches nothing, which go list reports as an error of that package.
+	cmd := exec.Command("go", "list", "-e", "-f", names, "./...")
+	cmd.Dir = filepath.Join(root, module)
+	// The go command reads the tags from GOFLAGS, where a comma separates them.
+	cmd.Env = append(os.Environ(),
+		"GOFLAGS="+os.Getenv("GOFLAGS")+" -tags="+strings.Join(strings.Fields(tags), ","))
+	out, err := cmd.Output()
+	require.NoError(t, err, "go list in %q with tags %q", module, tags)
+
+	files := map[string]bool{}
+	for _, file := range strings.Fields(string(out)) {
+		rel, err := filepath.Rel(root, file)
+		require.NoError(t, err)
+		files[filepath.ToSlash(rel)] = true
+	}
+	require.NotEmpty(t, files, "go list finds no source file in %q", module)
+	return files
+}
+
+// TestWebUITag_SelectsOnlyTheConsoleFiles: the two builds of platformd differ
+// in the console and in nothing else, so a test of any other package holds
+// for both.
+func TestWebUITag_SelectsOnlyTheConsoleFiles(t *testing.T) {
+	root := repoRoot(t)
+	tags := strings.TrimSpace(webUIMake(t, root, "-s", "print-build-tags"))
+	require.NotEmpty(t, tags)
+
+	differs := map[string]bool{}
+	for _, module := range []string{".", "sdk/go"} {
+		headless := webUISourceFiles(t, root, module, tags)
+		console := webUISourceFiles(t, root, module, tags+" "+webUITag)
+		for file := range headless {
+			if !console[file] {
+				differs[file] = false
+			}
+		}
+		for file := range console {
+			if !headless[file] {
+				differs[file] = true
+			}
+		}
+	}
+	require.Equal(t, webUIFiles, differs,
+		"the files the webui tag selects (true) or removes (false) are the console's alone")
+}

@@ -17,6 +17,7 @@ import (
 	"net/http"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/internal/requesttext"
 )
 
 // vpnBasePath is the daemon REST root of the VPN control plane
@@ -78,7 +79,8 @@ func init() {
 	restRequestEncoders[platformv1.VPNService_SetPosturePolicy_FullMethodName] = encodeSetVPNPosturePolicy
 }
 
-// encodeEnrolVPNPeer sends the peer as the enrol body.
+// encodeEnrolVPNPeer sends the peer as the enrol body. A text in it that is
+// not valid UTF-8 is refused.
 func encodeEnrolVPNPeer(body interface{}) (interface{}, error) {
 	in, ok := body.(*platformv1.EnrolVPNPeerRequest)
 	if !ok {
@@ -86,6 +88,9 @@ func encodeEnrolVPNPeer(body interface{}) (interface{}, error) {
 	}
 	if in.GetPeer() == nil {
 		return &platformv1.VPNPeer{}, nil
+	}
+	if err := requesttext.Check(in); err != nil {
+		return nil, err
 	}
 	return in.GetPeer(), nil
 }

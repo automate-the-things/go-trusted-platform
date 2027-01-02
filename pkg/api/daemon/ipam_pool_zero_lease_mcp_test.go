@@ -15,10 +15,12 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -49,6 +51,43 @@ func TestIPAMPoolUpdate_MCPLeaseTime(t *testing.T) {
 			_, err := tools.ExecuteTool(context.Background(), "gateway_ipam_pool_update", tc.args)
 
 			assert.Equal(t, tc.refused, err != nil, "%v", err)
+			requireDurations(t, alloc, tc.lease, heldInactivity)
+		})
+	}
+}
+
+// TestIPAMPoolUpdate_MCPLeaseTimeAsWritten sends JSON-RPC requests to the MCP
+// server: the lease time is read from the number as the caller wrote it, so a
+// negative number or a fraction that a float64 rounds to a whole number is
+// refused and the pool keeps its value.
+func TestIPAMPoolUpdate_MCPLeaseTimeAsWritten(t *testing.T) {
+	for _, tc := range []struct {
+		number  string
+		lease   time.Duration
+		refused bool
+	}{
+		{"-1e-400", heldLease, true},
+		{"1e-400", heldLease, true},
+		{"59.99999999999999999999", heldLease, true},
+		{"0", 0, false},
+		{"6e1", time.Minute, false},
+		{"60.0", time.Minute, false},
+	} {
+		t.Run(tc.number, func(t *testing.T) {
+			alloc := newDurationPool(t)
+			provider := NewMCPServiceProvider(&MCPServiceProviderConfig{IPAMService: alloc})
+
+			resp := callMCPTool(t, provider, "sdn:write", "gateway_ipam_pool_update", map[string]any{
+				"pool_id": "prov", "lease_duration_seconds": json.Number(tc.number),
+			})
+
+			if tc.refused {
+				require.NotNil(t, resp.Error)
+				assert.Contains(t, resp.Error.Message, "lease_duration_seconds")
+				assert.Contains(t, resp.Error.Message, tc.number)
+			} else {
+				assert.Nil(t, resp.Error)
+			}
 			requireDurations(t, alloc, tc.lease, heldInactivity)
 		})
 	}

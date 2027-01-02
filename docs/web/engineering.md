@@ -1,6 +1,6 @@
 # Web Server — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/webserver/`, `pkg/webservice/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/webserver/`, `pkg/webservice/` · Last verified: 2026-12-28
 > Conflicts with this document are defects. Fix them here first.
 > The console that this server can serve is built in its own repository, trusted-platform-console.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
@@ -32,14 +32,18 @@ it builds with the tag (§8.1).
 
 | File | Holds |
 |---|---|
-| `webserver_v1.go` | `WebServerV1`, `NewWebServerV1`, `Run`, `Shutdown`, `buildRoutes`, `serveStaticFiles`, `serveEmbeddedFiles`, `serveFilesystemFiles`, `serveEmbeddedFile`, `findPlaceholderFallback`, `findPlaceholderFallbackFS`, `reverseProxyHandler`, `startHTTP`, `startHTTPS`, `plaintextHandler`, `redirectToTLS`, `servedHosts`, `debugRoutes`, `CertReloader`, `ReloadCertificate`, `ensureDirectoryExists`, `createDefaultIndexFile`, `addAltSvcHeader` |
+| `webserver_v1.go` | `WebServerV1`, `NewWebServerV1`, `Run`, `Shutdown`, `buildRoutes`, `serveUnclaimedPath`, `registerVirtualHosts`, `isNonSPAPath`, `reverseProxyHandler`, `startHTTP`, `startHTTPS`, `plaintextHandler`, `redirectToTLS`, `servedHosts`, `debugRoutes`, `CertReloader`, `ReloadCertificate`, `ensureDirectoryExists`, `createDefaultIndexFile`, `addAltSvcHeader` |
+| `console.go` (`webui`) | `serveConsole`, which serves the embedded console; `findPlaceholderFallbackIn`, `serveEmbeddedFile` |
+| `console_headless.go` (`!webui`) | `serveConsole`, which answers an unknown path |
+| `documentation.go` | `serveDocumentation`: `/swagger/` from `<home>/swagger` |
+| `static.go` | The files of a virtual host: `validateVirtualHostHomes`, `serveStaticFiles`, `findPlaceholderFallbackFS`; `rewritePath` for every caller |
 | `types.go` | `DefaultConfig`, `DefaultConfigRSA`, `DefaultConfigECDSA`, `DefaultConfigEd25519` |
 | `edge.go` | Surface and listener limits: `resolveSurface`, `resolveLimits`, `ListenerLimits`, the `Edge*` defaults, the rate limiter, `misdirectedUnlessServed`; `ErrUnknownSurface`, `ErrEdgeSurfaceEmpty`, `ErrProvisioningSurfaceEmpty` |
 | `provisioning.go` | `ValidateProvisioningSurface` and its typed errors |
 | `cert_reload_errors.go` | Typed errors for certificate hot-reload |
 | `loadbalancer.go` | `LoadBalancerFunc`, `RoundRobinBalancer` |
 | `mtls_client.go`, `mtls_signer.go` | mTLS client and signer helpers |
-| `util.go`, `errors.go` | helpers; `WrappedError` |
+| `util.go`, `errors.go` | helpers; `WrappedError`, `ErrVirtualHostHome` |
 
 `pkg/webservice/v1/` — configuration, routing and middleware:
 `config.go`, `types.go`, `errors.go`, `authz.go`, `router.go`, `registry.go`,
@@ -120,22 +124,24 @@ than the default 30s needs a larger `write-timeout` on that entry.
    503 stub and record the reason, so an unconfigured service answers with
    a reason instead of a bare 404. `/platform/service-registry` is deliberately exempt —
    it would otherwise be masked by its own stub.
-5. **`isNonSPAPath` is checked before any SPA fallback**, on both the embedded
-   and the filesystem path. It is `apiPathPrefixes` (`/api/`, `/v1/`, `/v2/`,
+5. **`isNonSPAPath` is checked before any SPA fallback**, for the console and
+   for a virtual host. It is `apiPathPrefixes` (`/api/`, `/v1/`, `/v2/`,
    `/.well-known/`) plus `staticAssetPathPrefixes` (`/_next/`, `/static/`).
 6. **`isAPIPath` decides 404 shape**: an `apiPathPrefixes` path gets JSON,
    everything else gets `http.NotFound`.
 7. **The placeholder walk goes deepest-segment-first** and stops at the first
    `__placeholder__/index` that exists.
-8. **Rewrite rules are first-match-wins and then stop.** An invalid
-   `regexp` pattern is logged and skipped, never fatal. On the embedded path
-   the pattern is matched against `"/"+requestPath`; on the filesystem path
-   against the cleaned path.
-9. **Embedded serving wins whenever it is available.** `serveStaticFiles`
-   checks `embed.IsEmbedded() && embed.WebFS != nil` first, so in a
-   `webui` binary the configured `home` directory is **never read**.
-   `IsEmbedded()` is true in every `webui` binary, because the build stops
-   without a console.
+8. **Rewrite rules are first-match-wins and then stop** (`rewritePath`). The
+   pattern is matched against the cleaned request path. An invalid `regexp`
+   pattern is logged and skipped, never fatal. The rules of the entry apply in
+   both builds, before the documentation and the console.
+9. **The build decides whether a console is served, and no configuration key
+   does.** A path of a `full` listener that no route claims goes through
+   `serveUnclaimedPath`: the rewrite rules, then `/swagger/`, then
+   `serveConsole`. With the `webui` tag `serveConsole` reads the console in the
+   binary and nothing on disk. Without the tag it answers as for a path nobody
+   defined, also when a console lies in `home`. A listener serves nothing from
+   its own `home` but the documentation in `<home>/swagger`.
 10. **The plaintext port carries a redirect, or nothing.** With
     `tls-port > 0` the listener on `port` answers every request with a
     permanent redirect to the same path and query on the TLS port
@@ -165,6 +171,16 @@ than the default 30s needs a larger `write-timeout` on that entry.
 14. **`ensureDirectoryExists` runs before a virtual host that serves files is
     wired**, never for a proxied one, and creates the directory plus a templated `index.html` when missing. A failure
     logs and `continue`s to the next virtual host rather than aborting startup.
+15. **A virtual host that serves files has a directory of its own below
+    `home`, and both builds serve it.** `validateVirtualHostHomes` refuses an
+    empty `home`, `.`, `swagger`, a directory below `swagger` and a path that
+    leaves the listener's `home`. A leading `/` stands for the listener's `home`.
+    The files are read through an `os.Root`: a rewrite target that leaves the
+    directory by `..` and a link that leaves it are answered as an unknown path.
+16. **`/swagger/` is the same in both builds**: `GET` and `HEAD` read
+    `<home>/swagger` through an `os.Root`. A missing file, another method, a name
+    with `..` and a link that leaves the directory are answered as an unknown
+    path. A directory is answered with its `index.html`.
 
 ## 4. Fail-closed and fail-fast paths
 
@@ -173,9 +189,10 @@ presentation**:
 
 | Situation | Behavior |
 |---|---|
-| `_ca == nil` at construction | `logger.FatalError` — process exits |
-| Unknown `surface` value | `logger.FatalError(ErrUnknownSurface)` at construction |
-| Plaintext-only listener off loopback | `logger.FatalError(ErrPlaintextExposure)` at construction |
+| `_ca == nil` at construction | `NewWebServerV1` returns `CAErrNotInitialized` |
+| Unknown `surface` value | `NewWebServerV1` returns `ErrUnknownSurface` |
+| Plaintext-only listener off loopback | `NewWebServerV1` returns `ErrPlaintextExposure` |
+| Virtual host that serves files and has no directory of its own below `home` | `NewWebServerV1` returns `ErrVirtualHostHome` |
 | `edge` surface with no ACME server and no virtual hosts | `logger.FatalError(ErrEdgeSurfaceEmpty)` in `buildRoutes` |
 | `provisioning` surface whose route cannot mount | `logger.FatalError(ErrProvisioningSurfaceEmpty)` in `buildRoutes` |
 | TLS config or cert-reloader construction fails | `logger.FatalError` |
@@ -186,7 +203,9 @@ presentation**:
 | A service dependency is nil | 503 stub + registry entry, server starts |
 | Virtual-host directory cannot be created | logged, that host skipped, server starts |
 | Virtual host with no `hosts` | logged, that host skipped, server starts |
-| Static file missing | placeholder fallback, then SPA index, then 404 |
+| Console or virtual-host file missing | placeholder fallback, then SPA index, then 404 |
+| Console path in a build without `webui` | 404 of an unknown path |
+| Documentation file missing | 404 of an unknown path, no fallback |
 | Rewrite pattern invalid | logged, rule skipped |
 
 **Authentication itself fails closed**, but not here — it is the middleware's
@@ -200,7 +219,8 @@ port it serves only the HTTP→HTTPS redirect; without one it must be loopback
 ## 5. Error semantics
 
 `pkg/webservice` declares two package-level sentinels, `ErrLoadTlsCerts` and
-`ErrBindPort`, and `WrappedError{Msg, Err}` with `Unwrap`. In practice the
+`ErrBindPort`, and in `errors.go` `ErrVirtualHostHome{Listener, Host, Home}` and
+`WrappedError{Msg, Err}` with `Unwrap`. In practice the
 startup paths call `logger.Fatalf` / `logger.FatalError` directly rather than
 returning these — they are available to callers, not load-bearing in `Run()`.
 
@@ -211,7 +231,9 @@ services it hosts):
 |---|---|---|
 | Miss under `/api/`, `/v1/`, `/v2/` or `/.well-known/` | 404 | `{"error":"not found","path":"…","message":"the requested API endpoint does not exist"}` |
 | Miss under `/_next/` or `/static/` | 404 | `http.NotFound` plain text |
-| Miss elsewhere, no SPA index on disk | 404 | plain text |
+| Any other path nobody defined, on a build without `webui` | 404 | plain text |
+| Miss under `/swagger/` | 404 | plain text |
+| Miss on a virtual host with no index file in its directory | 404 | plain text |
 | Embedded file stat failure | 500 | `Internal Server Error` plain text |
 | Virtual-host proxy with no backends | 500 | `No backend servers configured` |
 | Virtual-host proxy backend URL unparseable | 500 | `Invalid backend URL` |
@@ -240,8 +262,8 @@ The schema is `pkg/webservice/v1.Config`. It is bound to **two** platform keys
 | Key (per entry) | Type | Default | Meaning |
 |---|---|---|---|
 | `name` | string | — | Identifies the entry |
-| `home` | path | `public_html` | Static root. **Ignored entirely when the binary embeds a console** |
-| `index` | string | **empty** | Index filename. Every shipped config sets `index.html`; the built-in `DefaultConfig` does not |
+| `home` | path | `public_html` | Holds the API documentation (`<home>/swagger`) and the directories of the virtual hosts. Nothing else in it is served, in either build |
+| `index` | string | **empty** | Index filename of a virtual host that names none. The console and the documentation always start from `index.html`. Every shipped config sets `index.html`; the built-in `DefaultConfig` does not |
 | `bind-host` | string | **empty** (every interface) | Address the HTTP, HTTPS and HTTP/3 listeners bind. An IP literal pins the address family (`tcp4`/`tcp6`, `udp4`/`udp6`); a hostname or empty leaves it to the resolver. Empty is deliberate: the webservice is the platform's intended external surface |
 | `port` | int | `8080` | Plain HTTP: a redirect to `tls-port` when one is set, the router only on a loopback `bind-host` otherwise, `0` for none; follows `bind-host` |
 | `tls-port` | int | `8443` | `0` disables HTTPS and HTTP/3; follows `bind-host` |
@@ -261,18 +283,18 @@ The schema is `pkg/webservice/v1.Config`. It is bound to **two** platform keys
 | `jwt.platform-token.introspection-client-id` / `-client-secret` / `-bearer-token` | string | — | RFC 7662 credentials |
 | `jwt.platform-token.liveness-cache-ttl-seconds` | int | `15` | Hybrid positive cache |
 | `webauthn.display-name` / `.id` / `.origins` | string / string / list | — | Relying-party parameters |
-| `acme.enabled` / `.directory` / `.terms-of-service` / `.challenges` / `.external-account-required` | — | — | Per-webservice ACME server |
+| `acme.enabled` / `.directory` / `.terms-of-service` / `.challenges` / `.external-account-required` | — | — | Per-webservice ACME server. `terms-of-service` is optional: the URL of the operator's own page |
 | `acme.device-attest.allow-not-secure` | bool | `false` | Accepts a `device-attest-01` statement of a device that is not in a secure state. Needs `device-attest-01` in `acme.challenges` (`ErrAllowNotSecureWithoutDeviceAttest`) |
 | `boot-deliver-window` | duration | `60s` | Time allowed from the TLS handshake to the quote verification of a boot delivery |
 | `cors.allowed-origins` / `.allowed-methods` / `.allowed-headers` / `.allow-credentials` | lists / bool | — | Global CORS |
-| `rewrite[].pattern` / `.target` | regexp / path | — | First match wins |
+| `rewrite[].pattern` / `.target` | regexp / path | — | First match wins. Applies to the documentation and the console |
 | `surface` | `full` \| `edge` \| `provisioning` | `full` | What the listener mounts. `edge`: virtual hosts, ACME when an ACME server exists, the TLS redirect; nothing else; unknown Host is 421. `provisioning`: `GET /api/v1/platform/devices/config` and the TLS redirect; nothing else, and no other surface mounts that route. Startup (`webservice.ValidateProvisioningSurface`, wrapped in `app.ErrWebServiceValidation`) refuses it unless `bind-host` is an IP literal inside the provisioning zone of the node's network plan, `tls-port` is set and `virtual-hosts` is empty. Any other value refuses to start |
 | `max-header-bytes` | int | Go default (1 MiB); `65536` on `edge` and `provisioning` | Request header cap on both listeners |
 | `read-timeout` / `write-timeout` / `idle-timeout` | duration | `5s` / `30s` / `120s` | Per-listener `http.Server` timeouts |
 | `max-connections` | int | unlimited; `4096` on `edge` and `provisioning` | Concurrent TCP connections per listener (`netutil.LimitListener`; HTTP/3 over UDP is not counted) |
 | `rate-limit.requests-per-second` / `.burst` | float / int | none; `50` / `100` on `edge` and `provisioning` | Per-source token bucket (`pkg/security/ratelimit`, idle buckets evicted after 5 min); `0` disables |
 | `virtual-hosts[].hosts` | list | — | `Host` names this virtual host owns: exact, or `*.suffix` matching exactly one extra label. Virtual hosts match before every path route |
-| `virtual-hosts[].home` | path | — | Joined onto the top-level `home` |
+| `virtual-hosts[].home` | path | — | Directory of the site below the top-level `home`. Required unless the host is a proxy: empty, `.`, `swagger`, a directory below `swagger` and a path that leaves `home` refuse to start (`ErrVirtualHostHome`) |
 | `virtual-hosts[].index` | string | falls back to top-level `index` | |
 | `virtual-hosts[].certificate` | `common.Identity` | — | Its common name is registered as a DNS A record at startup (`pkg/daemon/commands/serve.go`). TLS always uses the certificate of the entry |
 | `virtual-hosts[].key` | `common.KeyConfig` | — | Parsed; nothing reads it |
@@ -284,13 +306,13 @@ The schema is `pkg/webservice/v1.Config`. It is bound to **two** platform keys
 
 **`index` has no built-in default.** `DefaultConfig` sets `Home`, `Port`,
 `TLSPort`, `JWT.Expiration` and `Certificate`, and leaves `Index` empty. Set it
-explicitly; every shipped configuration does.
+here or on each virtual host that serves files; every shipped configuration does.
 
 ## 7. Persistence
 
 **None in this feature.** The server holds no state beyond its compiled router
-and the certificate reloader. Static assets are read-only, from either the
-embedded FS or disk.
+and the certificate reloader. The console is read from the binary; the
+documentation and the files of virtual hosts are read from disk.
 
 The one thing it *writes*: `createDefaultIndexFile` renders
 `defaultIndexTemplate` (`<h1>Welcome to {{.VirtualHost}}</h1>`) into a missing
@@ -301,6 +323,7 @@ The ISO installer copies a console found on the media to
 `pkg/installer/alpine.go`; `WebUIInstallPath` overrides the path), with
 directories 755, files 644, owned by root. It writes a landing page when the
 copy has no `index.html`, and skips the step when the media holds no console.
+**The server does not serve that copy**, in either build.
 
 ## 8. Build
 
@@ -320,12 +343,12 @@ there first; otherwise the target stops with
 found`. **`WITH_WEBUI` defaults to `0`.** `make build-no-web` is headless
 whatever `WITH_WEBUI` is.
 
-### 8.2 On disk
+### 8.2 On the installation media
 
-A binary without an embedded console serves the directory in `home`. Put the
-built console there, or give it to the ISO builder.
+Only a `platformd` built with `webui` serves the console. A copy on the media
+reaches the node's disk (§7) and is not served.
 
-`platformctl iso create` looks for the console in this order
+`platformctl iso create` still looks for a console, in this order
 (`resolveWebUIPath`, `pkg/cli/commands/iso/iso_builder.go`):
 
 1. the path given with `--webui`, a directory or a tarball; a missing path stops
@@ -342,7 +365,7 @@ With none of the three the ISO build stops, and the message names `--webui`.
 | `make build WITH_WEBUI=1` | Builds with the console embedded in `platformd` |
 | `make test-webui` | Tests the `webui` build on a copy of the tree: with a stub console, and that it does not build without one |
 | `make build-no-web` | Builds without the console |
-| `make swagger` | Generates the OpenAPI document into `public_html/swagger` |
+| `make swagger` | Generates the OpenAPI document into `public_html/swagger`, which the server answers under `/swagger/` |
 | `make swagger-ui` | Adds the Swagger UI files |
 | `make webservice` | Builds `platformd` with debug symbols and runs `platformd --init serve --enable-mtls` |
 | `make webservice-verify-tls` | Connects to `localhost:8443` with `openssl s_client`; needs `DOMAIN` |
@@ -355,7 +378,10 @@ With none of the three the ISO build stops, and the message names `--webui`.
 | Layer | Location | Covers |
 |---|---|---|
 | Go unit | `pkg/webserver/embed/*_test.go` | The build-tag switch |
-| Go unit | `pkg/webservice/*_test.go` | The bind address, the plaintext redirect, canonical hosts, the three surfaces, the provisioning refusals, client certificates and caller anchors, load balancing, the mTLS helpers, and the `__placeholder__` walk (`placeholder_fallback_test.go`) |
+| Go unit | `pkg/webservice/*_test.go` | The bind address, the plaintext redirect, canonical hosts, the three surfaces, the provisioning refusals, client certificates and caller anchors, load balancing, the mTLS helpers, the documentation (`documentation_test.go`), the files and homes of virtual hosts (`static_test.go`), and the `__placeholder__` walk on disk (`placeholder_fallback_test.go`) |
+| Go unit, `webui` | `pkg/webservice/console_test.go` | The console is served from the binary alone; its fallbacks |
+| Go unit, `!webui` | `pkg/webservice/console_headless_test.go` | A console path answers as an unknown path |
+| Go unit | `pkg/arch/webui_tag_test.go` | The tag reaches `platformd` alone and selects the console files and no other |
 | Go unit | `pkg/webservice/v1/*_test.go` | Route existence against `testdata/*.golden`, route authorization (`router_authz_test.go`), the handler and service registries, capabilities, the key cache |
 | Go unit | `pkg/webservice/v1/middleware/**` | CORS, mTLS, IAM auth/authz/session/JWT/platform-token, tenant context |
 | Go unit | `pkg/webservice/v1/jwt/*_test.go` | Token issue, refresh, signing method, expiry |
@@ -368,7 +394,6 @@ Server logs, through `pkg/logging`:
 
 | Level | Event |
 |---|---|
-| Info | `Serving web frontend from embedded filesystem` / `... from filesystem` (with `rootDir`) |
 | Info | `Listening for incoming HTTP (HTTP/1.1, HTTP/2) connections` (tcp) |
 | Info | `Listening for incoming HTTPS (HTTP/1.1, HTTP/2) connections` (tcp) |
 | Info | `Listening for incoming HTTP/3 connections` (udp) |
@@ -380,8 +405,8 @@ Server logs, through `pkg/logging`:
 | Warn | `Non-SPA resource not found` / `... (embedded)` |
 | Warn | `File not found`, `Embedded file not found`, `Index file already exists` |
 | Warn | `Platform router is nil - /platform routes not registered ...` |
-| Debug | `Incoming request` / `... (embedded)` — remote address, method, path |
-| Debug | `Serving static file`, `Serving directory index file`, `Serving embedded file`, `Rewrite applied`, `Fallback to SPA index file`, `Serving SPA index file`, `Proxying request to backend`, `Serving Next dynamic-route placeholder` |
+| Debug | `Incoming request` — remote address, method, path |
+| Debug | `Documentation file not served`, `Serving embedded file`, `Serving static file`, `Serving directory index file`, `Rewrite applied`, `Fallback to SPA index file` / `... (embedded)`, `Serving SPA index file`, `Proxying request to backend`, `Serving Next dynamic-route placeholder` / `... (embedded)` |
 | Error | `invalid rewrite pattern`, `failed to stat embedded file`, `Proxy error: …` |
 
 **Per-request Debug logging includes the full path** — enable `debug` only

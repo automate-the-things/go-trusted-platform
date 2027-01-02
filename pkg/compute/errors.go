@@ -186,8 +186,11 @@ type WrappedError struct {
 	Err error
 }
 
-// Error implements the error interface.
+// Error implements the error interface. Without a cause it is the message.
 func (e *WrappedError) Error() string {
+	if e.Err == nil {
+		return e.Msg
+	}
 	return e.Msg + ": " + e.Err.Error()
 }
 
@@ -203,12 +206,28 @@ type SentinelCauseError struct {
 	Cause    error
 }
 
-// Error implements the error interface.
+// Error implements the error interface. A part that is not set is left out.
 func (e *SentinelCauseError) Error() string {
-	return e.Sentinel.Error() + ": " + e.Cause.Error()
+	switch {
+	case e.Cause != nil && e.Sentinel != nil:
+		return e.Sentinel.Error() + ": " + e.Cause.Error()
+	case e.Sentinel != nil:
+		return e.Sentinel.Error()
+	case e.Cause != nil:
+		return e.Cause.Error()
+	default:
+		return "unknown error"
+	}
 }
 
-// Unwrap returns the sentinel and the cause for errors.Is / errors.As.
+// Unwrap returns the sentinel and the cause for errors.Is / errors.As,
+// without a part that is not set.
 func (e *SentinelCauseError) Unwrap() []error {
-	return []error{e.Sentinel, e.Cause}
+	parts := make([]error, 0, 2)
+	for _, err := range []error{e.Sentinel, e.Cause} {
+		if err != nil {
+			parts = append(parts, err)
+		}
+	}
+	return parts
 }

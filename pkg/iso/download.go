@@ -133,7 +133,7 @@ func DownloadISO(ctx context.Context, config *ISOConfig) error {
 		logger.Info("Checksum verification passed")
 
 		// Create verification marker
-		if err := markAsVerified(config); err != nil {
+		if err := markAsVerified(ctx, config); err != nil {
 			return &WrappedError{Msg: "failed to create verification marker", Err: err}
 		}
 	}
@@ -284,8 +284,11 @@ func downloadFile(ctx context.Context, config *ISOConfig) error {
 		return &WrappedError{Msg: "failed to write file", Err: err}
 	}
 
-	// The close can report data the disk did not take, so it comes before the
-	// rename. The temp file stays.
+	// The sync and the close can report data the disk did not take, so they
+	// come before the rename. The temp file stays.
+	if err := syncOutput(out); err != nil {
+		return &WrappedError{Msg: "failed to sync temp file", Err: err}
+	}
 	if err := closeOutput(out); err != nil {
 		return &WrappedError{Msg: "failed to close temp file", Err: err}
 	}
@@ -293,6 +296,9 @@ func downloadFile(ctx context.Context, config *ISOConfig) error {
 	// Rename temp file to final name on success
 	if err := os.Rename(config.TempPath(), targetPath); err != nil {
 		return &WrappedError{Msg: "failed to rename temp file", Err: err}
+	}
+	if err := syncFolder(targetPath); err != nil {
+		return &WrappedError{Msg: "failed to sync download folder", Err: err}
 	}
 
 	return nil
@@ -316,7 +322,7 @@ func downloadChecksum(ctx context.Context, config *ISOConfig) error {
 		return &MessageError{Msg: fmt.Sprintf("unexpected status code: %d", resp.StatusCode)}
 	}
 
-	if err := writeWholeFile(config.ChecksumPath(), 0o644, func(out *os.File) error {
+	if err := writeWholeFile(ctx, config.ChecksumPath(), 0o644, func(out *os.File) error {
 		_, err := io.Copy(out, resp.Body)
 		return err
 	}); err != nil {
@@ -376,8 +382,8 @@ func calculateSHA256(path string) (string, error) {
 }
 
 // markAsVerified creates the verification marker file
-func markAsVerified(config *ISOConfig) error {
-	return writeWholeFile(config.VerifiedMarkerPath(), 0o644, func(file *os.File) error {
+func markAsVerified(ctx context.Context, config *ISOConfig) error {
+	return writeWholeFile(ctx, config.VerifiedMarkerPath(), 0o644, func(file *os.File) error {
 		// Write timestamp to marker file
 		_, err := file.WriteString(time.Now().Format(time.RFC3339) + "\n")
 		return err

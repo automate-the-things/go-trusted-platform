@@ -19,8 +19,10 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"log/slog"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -45,6 +47,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/hostfw"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipsec"
 	ipsecconfig "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipsec/config"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/tunnel"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/trust"
 	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
 	sdkattestation "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/attestation"
@@ -925,7 +928,8 @@ func overlayPlatformdConfig(cfg *ServeConfig) proxysvc.PlatformdConfig {
 
 // buildHostRuntime assembles the dependencies of the host-programming
 // services from the serve configuration. The host filter's inventory is
-// gatewayd's own listeners: every proxy listener the proxy section binds.
+// gatewayd's own listeners: every proxy listener the proxy section binds,
+// and the ports the sections below open.
 // A proxy listener address that cannot be turned into a rule is a
 // configuration error, not a silently open port.
 func buildHostRuntime(cfg *ServeConfig, anchor *trust.Anchor, logger *slog.Logger) (*gateway.HostRuntime, error) {
@@ -959,11 +963,47 @@ func buildHostRuntime(cfg *ServeConfig, anchor *trust.Anchor, logger *slog.Logge
 	// So are the dhcp section's server port, the pxe section's boot ports and
 	// the edge section's onboarding port.
 	served := append(dhcpListeners(cfg), pxeListeners(cfg)...)
-	if served = append(served, edgeListeners(cfg)...); len(served) > 0 {
+	served = append(served, edgeListeners(cfg)...)
+	// The IKE ports of the ipsec tunnels are open to their relays alone.
+	if served = append(served, relayIKEListeners(cfg)...); len(served) > 0 {
 		inventory, _ := host.Listeners.(hostfw.StaticInventory)
 		host.Listeners = append(inventory, served...)
 	}
 	return host, nil
+}
+
+// relayIKEListeners are the IKE ports (UDP 500, and 4500 for NAT traversal)
+// open to the remote address of every ipsec tunnel, or none without such a
+// tunnel. An address that does not parse, which the gateway section's
+// validation refuses, is left out: a listener without a source would be open
+// to every address.
+func relayIKEListeners(cfg *ServeConfig) []hostfw.Listener {
+	if cfg == nil || cfg.Gateway == nil {
+		return nil
+	}
+	var relays []netip.Prefix
+	for _, tun := range cfg.Gateway.Tunnels {
+		if tun.Transport != tunnel.TransportIPsec {
+			continue
+		}
+		remote, err := netip.ParseAddr(tun.Remote)
+		if err != nil {
+			continue
+		}
+		remote = remote.Unmap()
+		relays = append(relays, netip.PrefixFrom(remote, remote.BitLen()))
+	}
+	if len(relays) == 0 {
+		return nil
+	}
+	// Two tunnels to one relay, over two uplinks, need one rule.
+	slices.SortFunc(relays, func(a, b netip.Prefix) int { return a.Addr().Compare(b.Addr()) })
+	relays = slices.Compact(relays)
+	const comment = "ike from the ipsec relays"
+	return []hostfw.Listener{
+		{Protocol: hostfw.ProtocolUDP, Port: 500, Sources: relays, Comment: comment},
+		{Protocol: hostfw.ProtocolUDP, Port: 4500, Sources: relays, Comment: comment},
+	}
 }
 
 // buildSecretResolver constructs the platform secret store from the

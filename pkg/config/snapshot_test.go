@@ -15,6 +15,8 @@ package config
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -205,6 +207,101 @@ func TestDeepCopyValue_KeepsNilAndEmpty(t *testing.T) {
 		if got := deepCopyValue(tc.in); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("deepCopyValue(%#v) = %#v, want %#v", tc.in, got, tc.want)
 		}
+	}
+}
+
+// The integer 7 and the string "7" are two entries: a Go caller sees both on
+// every read, redacted or not, and the JSON form refuses to drop one.
+func TestLoadConfigTree_KeepsKeysWithTheSameStringForm(t *testing.T) {
+	viper.Reset()
+	defer viper.Reset()
+	viper.Set("box", map[string]interface{}{"items": []map[interface{}]interface{}{
+		{7: "int", "7": "string", "password": "hunter2"},
+	}})
+
+	for _, redact := range []bool{false, true} {
+		tree := LoadConfigTree(redact)
+		items := tree.Tree["box"].(map[string]interface{})["items"].([]interface{})
+		want := map[interface{}]interface{}{7: "int", "7": "string", "password": "hunter2"}
+		if redact {
+			want["password"] = secretRedacted
+		}
+		if !reflect.DeepEqual(items[0], want) {
+			t.Errorf("redact=%v: items[0] = %#v, want %#v", redact, items[0], want)
+		}
+
+		_, err := tree.JSONTree()
+		var collision ErrConfigKeyCollision
+		if !errors.As(err, &collision) || collision.Path != "box.items[0].7" {
+			t.Errorf("redact=%v: JSONTree error = %v, want a collision at box.items[0].7", redact, err)
+		}
+		if _, err := json.Marshal(tree); !errors.As(err, &collision) {
+			t.Errorf("redact=%v: Marshal error = %v, want ErrConfigKeyCollision", redact, err)
+		}
+	}
+}
+
+func TestConfigTree_MarshalJSON_StringifiesDistinctKeys(t *testing.T) {
+	tree := ConfigTree{Tree: map[string]interface{}{
+		"m":   map[interface{}]interface{}{7: "x", true: []interface{}{map[interface{}]interface{}{1.5: "y"}}},
+		"nil": []interface{}(nil),
+	}, SecretsHidden: true}
+	body, err := json.Marshal(tree)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	var got map[string]interface{}
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	want := map[string]interface{}{
+		"m":   map[string]interface{}{"7": "x", "true": []interface{}{map[string]interface{}{"1.5": "y"}}},
+		"nil": nil,
+	}
+	if !reflect.DeepEqual(got["tree"], want) {
+		t.Errorf("tree = %#v, want %#v", got["tree"], want)
+	}
+	if got["secrets_hidden"] != true {
+		t.Errorf("secrets_hidden = %v, want true", got["secrets_hidden"])
+	}
+}
+
+// Nil and empty containers stay apart: nil is JSON null, empty is {} or [].
+func TestConfigTree_JSONTree_KeepsNilAndEmpty(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		in   interface{}
+		json string
+	}{
+		{"nil map", map[string]interface{}(nil), "null"},
+		{"nil list", []interface{}(nil), "null"},
+		{"empty map", map[string]interface{}{}, "{}"},
+		{"empty list", []interface{}{}, "[]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tree, err := ConfigTree{Tree: map[string]interface{}{"k": tc.in}}.JSONTree()
+			if err != nil {
+				t.Fatalf("JSONTree: %v", err)
+			}
+			if !reflect.DeepEqual(tree["k"], tc.in) {
+				t.Errorf("JSONTree value = %#v, want %#v", tree["k"], tc.in)
+			}
+			body, err := json.Marshal(tree)
+			if err != nil {
+				t.Fatalf("Marshal: %v", err)
+			}
+			if want := `{"k":` + tc.json + `}`; string(body) != want {
+				t.Errorf("JSON = %s, want %s", body, want)
+			}
+		})
+	}
+
+	tree, err := ConfigTree{}.JSONTree()
+	if err != nil {
+		t.Fatalf("JSONTree of a nil tree: %v", err)
+	}
+	if tree != nil {
+		t.Errorf("JSONTree of a nil tree = %#v, want nil", tree)
 	}
 }
 

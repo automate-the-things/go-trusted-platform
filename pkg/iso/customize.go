@@ -19,6 +19,7 @@ import (
 	"crypto/x509"
 	"debug/elf"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -344,7 +345,7 @@ func (c *Customizer) ModifyInitramfs(ctx context.Context) error {
 
 	// Repack initramfs
 	c.logger.Info("Repacking initramfs")
-	if err := repackInitramfs(tmpDir, initramfsPath); err != nil {
+	if err := repackInitramfs(ctx, tmpDir, initramfsPath); err != nil {
 		return &WrappedError{Msg: "failed to repack initramfs", Err: err}
 	}
 
@@ -410,7 +411,7 @@ func (c *Customizer) InstallerInitramfs(ctx context.Context, path string) error 
 	if err := c.makeInstallerInitramfs(tmpDir); err != nil {
 		return err
 	}
-	if err := repackInitramfs(tmpDir, path); err != nil {
+	if err := repackInitramfs(ctx, tmpDir, path); err != nil {
 		return &WrappedError{Msg: "failed to repack initramfs", Err: err}
 	}
 	if err := os.RemoveAll(tmpDir); err != nil {
@@ -5452,8 +5453,9 @@ func extractInitramfs(initramfsPath, outputDir string) error {
 	return nil
 }
 
-// repackInitramfs repacks the modified initramfs
-func repackInitramfs(initramfsDir, outputPath string) error {
+// repackInitramfs repacks the modified initramfs. Cancelling ctx stops the
+// archive tools and leaves the initramfs at outputPath as it was.
+func repackInitramfs(ctx context.Context, initramfsDir, outputPath string) error {
 	// Change to initramfs directory
 	oldDir, err := os.Getwd()
 	if err != nil {
@@ -5468,9 +5470,9 @@ func repackInitramfs(initramfsDir, outputPath string) error {
 	// Create cpio archive and compress with zstd. Every entry is owned by
 	// root (-R 0:0) whoever runs the build: the files are the early root
 	// filesystem's, not the builder's.
-	findCmd := exec.Command("find", ".")
-	cpioCmd := exec.Command("cpio", "-o", "-H", "newc", "-R", "0:0")
-	zstdCmd := exec.Command("zstd", "-19", "-T0")
+	findCmd := exec.CommandContext(ctx, "find", ".")
+	cpioCmd := exec.CommandContext(ctx, "cpio", "-o", "-H", "newc", "-R", "0:0")
+	zstdCmd := exec.CommandContext(ctx, "zstd", "-19", "-T0")
 
 	// Setup pipes
 	cpioCmd.Stdin, err = findCmd.StdoutPipe()
@@ -5484,7 +5486,7 @@ func repackInitramfs(initramfsDir, outputPath string) error {
 	}
 
 	// The new initramfs replaces the one on the media when it is complete.
-	return writeWholeFile(outputPath, 0o644, func(outFile *os.File) error {
+	return writeWholeFile(ctx, outputPath, 0o644, func(outFile *os.File) error {
 		zstdCmd.Stdout = outFile
 
 		// Start commands in order
@@ -5500,20 +5502,19 @@ func repackInitramfs(initramfsDir, outputPath string) error {
 			return &WrappedError{Msg: "failed to start find", Err: err}
 		}
 
-		// Wait for completion
-		if err := findCmd.Wait(); err != nil {
-			return &WrappedError{Msg: "find failed", Err: err}
+		// Wait for all three, so that none still runs when the repack
+		// returns. A cancelled build ends them, and is the error to report.
+		wait := func(name string, cmd *exec.Cmd) error {
+			if err := cmd.Wait(); err != nil {
+				return &WrappedError{Msg: name + " failed", Err: err}
+			}
+			return nil
 		}
-
-		if err := cpioCmd.Wait(); err != nil {
-			return &WrappedError{Msg: "cpio failed", Err: err}
+		err := errors.Join(wait("find", findCmd), wait("cpio", cpioCmd), wait("zstd", zstdCmd))
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
-
-		if err := zstdCmd.Wait(); err != nil {
-			return &WrappedError{Msg: "zstd failed", Err: err}
-		}
-
-		return nil
+		return err
 	})
 }
 

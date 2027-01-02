@@ -157,16 +157,16 @@ func (e ErrSwitchActionNotAcknowledged) Error() string {
 	return fmt.Sprintf("%s: switch answered status %q, not \"ok\"", e.Method, e.Status)
 }
 
-// ErrDurationClearNotSupported indicates an UpdateIPAMPool request asked to
-// set a pool duration to zero. The REST pool update keeps any duration it
-// is not given a positive value for, so the request cannot be carried.
+// ErrDurationClearNotSupported indicates an UpdateIPAMPool request with a
+// negative pool duration other than the -1 that keeps the pool's value. A
+// duration of 0 is sent, and the REST pool update stores it.
 type ErrDurationClearNotSupported struct {
 	Field string
 }
 
 // Error implements the error interface.
 func (e ErrDurationClearNotSupported) Error() string {
-	return fmt.Sprintf("REST cannot set %s to zero: the REST pool update keeps a zero duration (send -1 to keep it)", e.Field)
+	return fmt.Sprintf("REST cannot set %s to a negative duration (send 0 to clear it, -1 to keep it)", e.Field)
 }
 
 // ErrProfileConfigNotJSON indicates a DeviceProfile's config bytes are not a

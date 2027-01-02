@@ -814,7 +814,9 @@ func (o *Orchestrator) Wait(ctx context.Context, id string) (int, error) {
 	return exitCode, nil
 }
 
-// Logs returns a stream of container logs.
+// Logs returns a stream of container logs: stdout and then stderr. With Follow
+// it goes on with each line that is added, until the container ends or ctx is
+// done.
 func (o *Orchestrator) Logs(ctx context.Context, id string, opts LogOptions) (io.ReadCloser, error) {
 	if o.closed.Load() {
 		return nil, ErrOrchestratorClosed
@@ -829,7 +831,18 @@ func (o *Orchestrator) Logs(ctx context.Context, id string, opts LogOptions) (io
 		return nil, err
 	}
 
-	logs, err := o.openLog(ctx, container, opts.Follow, opts.Since)
+	if !opts.Until.IsZero() {
+		return nil, invalidLogRequest("a container's log has no line times to compare until with")
+	}
+	tail, err := logTail(opts.Tail)
+	if err != nil {
+		return nil, err
+	}
+	if opts.Follow {
+		return o.followLog(ctx, container, opts, tail)
+	}
+
+	logs, err := o.openLog(ctx, container, false, opts.Since)
 	if err != nil {
 		return nil, err
 	}
@@ -843,7 +856,7 @@ func (o *Orchestrator) Logs(ctx context.Context, id string, opts LogOptions) (io
 		combined = append(combined, logs.Stderr...)
 	}
 
-	return io.NopCloser(bytes.NewReader(combined)), nil
+	return io.NopCloser(bytes.NewReader(lastLines(combined, tail))), nil
 }
 
 // Attest performs TPM attestation for a container.

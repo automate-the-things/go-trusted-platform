@@ -13,6 +13,7 @@
 package daemon
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"io"
@@ -31,6 +32,10 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
+
+// maxStreamedLineBytes is the longest part of a container's line in one entry
+// of a stream.
+const maxStreamedLineBytes = 64 << 10
 
 // containerLogReader is the orchestrator capability required for reading a
 // container's log in pages.
@@ -153,30 +158,28 @@ func (s *ComputeGRPCService) GetContainerLogs(req *platformv1.GetContainerLogsRe
 	}
 	defer reader.Close()
 
-	buf := make([]byte, 4096)
+	// Each entry is one line, as in a page; a line that is longer than the
+	// buffer is more than one. Bytes that are not UTF-8 would end the stream.
+	lines := bufio.NewReaderSize(reader, maxStreamedLineBytes)
 	for {
-		select {
-		case <-stream.Context().Done():
-			return stream.Context().Err()
-		default:
-			n, readErr := reader.Read(buf)
-			if n > 0 {
-				entry := &platformv1.LogEntry{
-					Timestamp: timestamppb.Now(),
-					Level:     "INFO",
-					Message:   string(buf[:n]),
-					Source:    containerID,
-				}
-				if sendErr := stream.Send(entry); sendErr != nil {
-					return status.Error(codes.Internal, "failed to send log entry: "+sendErr.Error())
-				}
-			}
-			if readErr != nil {
-				if errors.Is(readErr, io.EOF) {
-					return nil
-				}
-				return containerLogsErrToStatus(readErr)
-			}
+		line, _, readErr := lines.ReadLine()
+		if err := stream.Context().Err(); err != nil {
+			return err
+		}
+		if errors.Is(readErr, io.EOF) {
+			return nil
+		}
+		if readErr != nil {
+			return containerLogsErrToStatus(readErr)
+		}
+		entry := &platformv1.LogEntry{
+			Timestamp: timestamppb.Now(),
+			Level:     "INFO",
+			Message:   strings.ToValidUTF8(string(line), "\uFFFD"),
+			Source:    containerID,
+		}
+		if sendErr := stream.Send(entry); sendErr != nil {
+			return status.Error(codes.Internal, "failed to send log entry: "+sendErr.Error())
 		}
 	}
 }
