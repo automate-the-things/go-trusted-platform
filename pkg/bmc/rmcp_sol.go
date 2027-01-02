@@ -700,7 +700,8 @@ func (sol *SOLSession) waitLoop() {
 func (sol *SOLSession) waitWriter() {
 	sol.logger.Debug("bmc: SOL close waits for the writer")
 	sol.writeMu.Lock()
-	defer sol.writeMu.Unlock()
+	sol.logger.Debug("bmc: SOL writer has ended")
+	sol.writeMu.Unlock()
 }
 
 // Close deactivates the SOL payload and cleans up resources.
