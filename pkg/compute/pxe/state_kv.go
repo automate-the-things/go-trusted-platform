@@ -19,6 +19,8 @@ import (
 	"fmt"
 	"net"
 	"time"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 )
 
 // pxeSystemTenant is the tenant a PXE device carries until enrolment. The
@@ -140,6 +142,21 @@ func (sm *StateManager) SetTenant(deviceID, tenantID string) error {
 	}
 }
 
+// storedAnyway turns the error of a write whose record is stored into
+// success, so the change is not reported failed and repeated, and logs the
+// step that failed: an index entry left behind is dropped by Query, and the
+// device's next write puts its entries in again. A create that cannot vouch
+// for its MAC keeps its error.
+func storedAnyway(err error) error {
+	var stored errDeviceStored
+	if !errors.As(err, &stored) || stored.MACUnverified {
+		return err
+	}
+	logging.DefaultLogger().Warn("PXE device record stored, but a later step failed",
+		"device_id", stored.DeviceID, "version", stored.Version, "error", stored.Cause)
+	return nil
+}
+
 // swapEntry replaces cur with next for deviceID. Without a KV store it is
 // commit: the DeviceStore write, if any, then the in-memory CompareAndSwap. With a store the store's version CAS decides:
 // on a version conflict the cache is refreshed from the store and swapEntry
@@ -155,7 +172,7 @@ func (sm *StateManager) swapEntry(deviceID string, cur, next *deviceEntry) (bool
 	}
 	ctx := context.Background()
 	rec := recordFromEntry(next)
-	err := sm.kv.CompareAndSwap(ctx, rec, int64(cur.version))
+	err := storedAnyway(sm.kv.CompareAndSwap(ctx, rec, int64(cur.version)))
 	var conflict ErrVersionConflict
 	switch {
 	case err == nil:

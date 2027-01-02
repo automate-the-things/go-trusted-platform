@@ -203,6 +203,7 @@ func (s *Service) Reconcile(ctx context.Context) error {
 			s.installed = false
 			return s.lastErr
 		}
+		s.installed = true
 		s.lastErr = &OpError{Op: "rollback", Err: err}
 		return s.lastErr
 	}

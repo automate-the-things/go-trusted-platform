@@ -284,6 +284,12 @@ func downloadFile(ctx context.Context, config *ISOConfig) error {
 		return &WrappedError{Msg: "failed to write file", Err: err}
 	}
 
+	// The close can report data the disk did not take, so it comes before the
+	// rename. The temp file stays.
+	if err := closeOutput(out); err != nil {
+		return &WrappedError{Msg: "failed to close temp file", Err: err}
+	}
+
 	// Rename temp file to final name on success
 	if err := os.Rename(config.TempPath(), targetPath); err != nil {
 		return &WrappedError{Msg: "failed to rename temp file", Err: err}
@@ -310,15 +316,10 @@ func downloadChecksum(ctx context.Context, config *ISOConfig) error {
 		return &MessageError{Msg: fmt.Sprintf("unexpected status code: %d", resp.StatusCode)}
 	}
 
-	// Create the checksum file
-	out, err := os.Create(config.ChecksumPath())
-	if err != nil {
-		return &WrappedError{Msg: "failed to create checksum file", Err: err}
-	}
-	defer out.Close()
-
-	_, err = io.Copy(out, resp.Body)
-	if err != nil {
+	if err := writeWholeFile(config.ChecksumPath(), 0o644, func(out *os.File) error {
+		_, err := io.Copy(out, resp.Body)
+		return err
+	}); err != nil {
 		return &WrappedError{Msg: "failed to write checksum file", Err: err}
 	}
 
@@ -376,15 +377,11 @@ func calculateSHA256(path string) (string, error) {
 
 // markAsVerified creates the verification marker file
 func markAsVerified(config *ISOConfig) error {
-	file, err := os.Create(config.VerifiedMarkerPath())
-	if err != nil {
+	return writeWholeFile(config.VerifiedMarkerPath(), 0o644, func(file *os.File) error {
+		// Write timestamp to marker file
+		_, err := file.WriteString(time.Now().Format(time.RFC3339) + "\n")
 		return err
-	}
-	defer file.Close()
-
-	// Write timestamp to marker file
-	_, err = file.WriteString(time.Now().Format(time.RFC3339) + "\n")
-	return err
+	})
 }
 
 // copyWithContext copies data from src to dst with context cancellation support

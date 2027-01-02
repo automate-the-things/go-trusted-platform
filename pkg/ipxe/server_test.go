@@ -320,6 +320,26 @@ func TestServer_StopWhenNotRunning(t *testing.T) {
 	}
 }
 
+// TestServer_StopReportsServicesStillRunning checks that Stop is an error
+// while a service has not ended, and is not once it has.
+func TestServer_StopReportsServicesStillRunning(t *testing.T) {
+	server, err := NewServer(createMinimalConfig(t), logging.DefaultLogger())
+	if err != nil {
+		t.Fatalf("NewServer() error: %v", err)
+	}
+	server.stopTimeout = 10 * time.Millisecond
+	server.running.Store(true)
+	server.wg.Add(1)
+	if err := server.Stop(); err == nil {
+		t.Error("Stop() reported success while a service still runs")
+	}
+	server.wg.Done()
+	server.stopTimeout = ipxeDeadline
+	if err := server.Stop(); err != nil {
+		t.Errorf("Stop() error after the service ended: %v", err)
+	}
+}
+
 func TestServer_StartAlreadyRunning(t *testing.T) {
 	config := &ServerConfig{
 		LocalFilesDir:   t.TempDir(),

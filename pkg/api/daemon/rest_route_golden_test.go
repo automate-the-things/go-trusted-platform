@@ -14,7 +14,6 @@
 package daemon
 
 import (
-	"flag"
 	"os"
 	"sort"
 	"strings"
@@ -25,10 +24,9 @@ import (
 
 	restapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil/publicnames"
 	restiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/iam"
 )
-
-var updateRoutes = flag.Bool("update", false, "rewrite the route golden files from the code (make update-public-surface)")
 
 // daemonRouteGoldenPath holds every "METHOD /template" a handler serves on the
 // daemon's REST server with every route-mounting setter wired (switch ports
@@ -56,7 +54,7 @@ func TestDaemonREST_EveryRouteStillExists(t *testing.T) {
 		"the route walk enumerated only %d routes, below the %d vacuity floor: the fixture failed to build the table",
 		len(built), minimumDaemonRoutes)
 
-	if *updateRoutes {
+	if publicnames.Updating() {
 		require.NoError(t, os.WriteFile(daemonRouteGoldenPath, testutil.RenderLines(built), 0o600))
 	}
 	added, removed := diffDaemonRouteGolden(t, built)

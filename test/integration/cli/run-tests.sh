@@ -3,7 +3,7 @@
 #
 # This script runs the root-level CLI multi-protocol integration tests.
 # Tests commands: version, status, health, config, context, service, completion
-# Tests all protocols: CLI, REST, gRPC, QUIC, MCP, Unix Socket
+# Tests the CLI adapter, the only adapter of this suite
 #
 # Usage:
 #   ./run-tests.sh           # Run all tests (default)

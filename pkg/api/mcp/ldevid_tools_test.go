@@ -16,6 +16,7 @@ package mcp
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
 )
 
@@ -43,6 +44,31 @@ func TestLDevIDToolRegistered(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("idevid_create_ldevid tool was not registered")
+	}
+}
+
+// TestLDevIDToolNumberArguments checks that idevid_create_ldevid refuses a
+// number its field does not hold before the provider is called. A handle uses
+// all 32 bits.
+func TestLDevIDToolNumberArguments(t *testing.T) {
+	create := func(field func(*CreateLDevIDMCPRequest) uint32) func(func(uint64)) *ToolRegistry {
+		return func(got func(uint64)) *ToolRegistry {
+			return NewToolRegistry(&ldevidMockProvider{
+				mockServiceProvider: newMockServiceProvider(),
+				createFunc: func(_ context.Context, req *CreateLDevIDMCPRequest) (interface{}, error) {
+					got(uint64(field(req)))
+					return map[string]interface{}{}, nil
+				},
+			}, newTestLogger())
+		}
+	}
+	for _, arg := range []numberArgument{
+		{tool: "idevid_create_ldevid", name: "handle", top: math.MaxUint32,
+			registry: create(func(req *CreateLDevIDMCPRequest) uint32 { return req.Handle })},
+		{tool: "idevid_create_ldevid", name: "validity_days", top: math.MaxUint32,
+			registry: create(func(req *CreateLDevIDMCPRequest) uint32 { return req.ValidityDays })},
+	} {
+		t.Run(arg.name, func(t *testing.T) { checkNumberArgument(t, arg) })
 	}
 }
 

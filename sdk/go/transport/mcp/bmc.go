@@ -37,6 +37,7 @@ var bmcToolMap = map[string]string{
 	platformv1.BMCService_VirtualMediaStatus_FullMethodName:    "platform_bmc_virtual_media_status",
 	platformv1.BMCService_GetSensors_FullMethodName:            "platform_bmc_get_sensors",
 	platformv1.BMCService_GetSystemInfo_FullMethodName:         "platform_bmc_get_system_info",
+	platformv1.BMCService_DiscoverMACs_FullMethodName:          "platform_bmc_discover_macs",
 	platformv1.BMCService_Provision_FullMethodName:             "platform_bmc_provision",
 	platformv1.BMCService_ProvisionStatus_FullMethodName:       "platform_bmc_provision_status",
 	platformv1.BMCService_GetWebCertificate_FullMethodName:     "platform_bmc_get_web_certificate",

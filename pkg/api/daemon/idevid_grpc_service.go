@@ -472,24 +472,13 @@ func (s *IDevIDGRPCService) InstallIDevIDCertificate(ctx context.Context, req *p
 		return nil, status.Error(codes.InvalidArgument, "invalid certificate: "+err.Error())
 	}
 
-	issuers, err := parseIDevIDIssuers(rest)
-	if err != nil {
+	if err := s.installIDevIDChain(s.tpm2Service, cert, rest); err != nil {
+		var refused *idevidProvisionError
+		if errors.As(err, &refused) {
+			s.logger.Error(refused.cause, "Failed to install IDevID certificate")
+			return nil, s.mapTPM2Error(refused.cause, "install IDevID certificate")
+		}
 		return nil, err
-	}
-	keptChain, err := s.stageIDevIDChain(cert, issuers)
-	if err != nil {
-		return nil, err
-	}
-	defer keptChain.Discard()
-
-	// Install using TPM2
-	if err := s.tpm2Service.ProvisionIDevIDCert(cert); err != nil {
-		s.logger.Error(err, "Failed to install IDevID certificate")
-		return nil, s.mapTPM2Error(err, "install IDevID certificate")
-	}
-	if err := keptChain.Commit(); err != nil {
-		s.logger.Error(err, "IDevID certificate installed without its issuers")
-		return nil, status.Error(codes.Internal, "IDevID certificate installed, but its issuers are not kept: "+err.Error())
 	}
 
 	s.logger.Info("IDevID certificate installed", "subject", cert.Subject.CommonName)

@@ -120,20 +120,20 @@ func WriteSuccessStatus(w http.ResponseWriter, r *http.Request, writer response.
 // service" no matter which producer answered — and never has to
 // pattern-match operator-facing prose.
 func notConfiguredService(st *status.Status) (string, bool) {
+	metadata, ok := errorInfo(st, response.ReasonServiceNotConfigured)
+	return metadata["service"], ok
+}
+
+// errorInfo returns the metadata of the platform's google.rpc.ErrorInfo
+// detail with the given reason, if the status has one.
+func errorInfo(st *status.Status, reason string) (map[string]string, bool) {
 	for _, detail := range st.Details() {
 		info, ok := detail.(*errdetails.ErrorInfo)
-		if !ok {
-			continue
+		if ok && info.GetReason() == reason && info.GetDomain() == response.ErrorInfoDomain {
+			return info.GetMetadata(), true
 		}
-		if info.GetReason() != response.ReasonServiceNotConfigured {
-			continue
-		}
-		if info.GetDomain() != response.ErrorInfoDomain {
-			continue
-		}
-		return info.GetMetadata()["service"], true
 	}
-	return "", false
+	return nil, false
 }
 
 // writeServiceNotConfigured writes the canonical 503 for a surface that
@@ -190,6 +190,11 @@ func WriteError(w http.ResponseWriter, r *http.Request, writer response.HttpWrit
 	case codes.OK:
 		writer.Success200(w, r, nil)
 	case codes.InvalidArgument, codes.OutOfRange:
+		if metadata, gone := errorInfo(st, response.ReasonLogPositionGone); gone {
+			writer.Write(w, r, http.StatusBadRequest,
+				response.NewLogPositionGoneResponse(metadata[response.MetadataOldestPosition], err.Error()))
+			return
+		}
 		writer.Error400(w, r, err)
 	case codes.Unauthenticated:
 		writer.Error401(w, r, err)

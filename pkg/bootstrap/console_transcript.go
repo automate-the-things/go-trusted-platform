@@ -144,32 +144,43 @@ type consoleOpener func(ctx context.Context, cfg *bmc.Config) (io.ReadCloser, er
 // openSOLConsole activates SOL on a BMC client of its own. The SOL
 // receive loop takes over the client's RMCP+ socket (it rebinds to the
 // SOL port and consumes every packet), so the console can never share
-// the client the power and boot commands go through.
+// the client the power and boot commands go through. It holds the
+// machine's one console session until the console is closed.
 func (o *Orchestrator) openSOLConsole(ctx context.Context, cfg *bmc.Config) (io.ReadCloser, error) {
+	release, err := bmc.ClaimConsole(cfg)
+	if err != nil {
+		return nil, err
+	}
 	client, err := o.bmcFactory.NewClient(cfg)
 	if err != nil {
+		release()
 		return nil, err
 	}
 	sol, err := client.Console(ctx)
 	if err != nil {
 		client.Close()
+		release()
 		return nil, err
 	}
-	return &solConsole{sol: sol, client: client}, nil
+	return &solConsole{sol: sol, client: client, release: release}, nil
 }
 
-// solConsole is an open SOL session and the client it was activated on;
-// closing it deactivates the payload and releases the client.
+// solConsole is an open SOL session, the client it was activated on and
+// the claim on the machine's console; closing it deactivates the payload
+// and releases the client and the claim.
 type solConsole struct {
-	sol    *bmc.SOLSession
-	client bmc.Client
+	sol     *bmc.SOLSession
+	client  bmc.Client
+	release func()
 }
 
 func (s *solConsole) Read(p []byte) (int, error) { return s.sol.Read(p) }
 
-// Close deactivates SOL and closes the client. Closing the client is
-// what unblocks the session's receive loop, so both always run.
+// Close deactivates SOL, closes the client and frees the machine's
+// console. Closing the client is what unblocks the session's receive
+// loop, so both always run.
 func (s *solConsole) Close() error {
+	defer s.release()
 	solErr := s.sol.Close()
 	clientErr := s.client.Close()
 	if solErr != nil {

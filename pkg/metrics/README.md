@@ -148,6 +148,134 @@ Storage backend operations:
 - `trusted_platform_storage_size_bytes` - Storage size by backend
 - `trusted_platform_storage_latency_seconds` - Storage operation latency
 
+## Integration Examples
+
+### With an HTTP Server
+
+The examples below are helper functions of the caller. Each takes the
+`*metrics.Metrics` that `collector.Metrics()` returns.
+
+```go
+import (
+    "net/http"
+    "strconv"
+    "time"
+
+    "github.com/jeremyhahn/go-trusted-platform/pkg/metrics"
+)
+
+// responseRecorder keeps the status and the size of a response.
+type responseRecorder struct {
+    http.ResponseWriter
+    status int
+    bytes  int
+}
+
+func (r *responseRecorder) WriteHeader(status int) {
+    r.status = status
+    r.ResponseWriter.WriteHeader(status)
+}
+
+func (r *responseRecorder) Write(p []byte) (int, error) {
+    n, err := r.ResponseWriter.Write(p)
+    r.bytes += n
+    return n, err
+}
+
+func metricsMiddleware(m *metrics.Metrics, next http.Handler) http.Handler {
+    return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+        start := time.Now()
+
+        // Count active requests
+        m.HTTPActiveRequests.Inc()
+        defer m.HTTPActiveRequests.Dec()
+
+        // Wrap the response writer to capture the status and the size
+        rec := &responseRecorder{ResponseWriter: w, status: http.StatusOK}
+        next.ServeHTTP(rec, r)
+
+        // Record metrics
+        duration := time.Since(start).Seconds()
+        status := strconv.Itoa(rec.status)
+
+        m.HTTPRequests.WithLabelValues(r.Method, r.URL.Path, status).Inc()
+        m.HTTPRequestDuration.WithLabelValues(r.Method, r.URL.Path).Observe(duration)
+        if r.ContentLength >= 0 { // -1 means the size is unknown
+            m.HTTPRequestSize.WithLabelValues(r.Method, r.URL.Path).Observe(float64(r.ContentLength))
+        }
+        m.HTTPResponseSize.WithLabelValues(r.Method, r.URL.Path).Observe(float64(rec.bytes))
+    })
+}
+```
+
+### With SDN Operations
+
+```go
+import (
+    "strconv"
+    "time"
+
+    "github.com/jeremyhahn/go-trusted-platform/pkg/metrics"
+)
+
+func recordPortState(m *metrics.Metrics, portID, from, to, bridge string) {
+    m.SDNPortStateChanges.WithLabelValues(portID, from, to, bridge).Inc()
+}
+
+// recordFlowInstall runs install and records its duration and result.
+func recordFlowInstall(m *metrics.Metrics, bridge string, table, priority int, install func() error) error {
+    start := time.Now()
+    err := install()
+
+    // Record duration
+    m.SDNFlowDuration.WithLabelValues("install", bridge).Observe(time.Since(start).Seconds())
+
+    // Record result
+    status := "success"
+    if err != nil {
+        status = "failure"
+        m.SDNFlowErrors.WithLabelValues("install", "error", bridge).Inc()
+    }
+    m.SDNFlowInstallations.WithLabelValues(
+        bridge,
+        strconv.Itoa(table),
+        strconv.Itoa(priority),
+        status,
+    ).Inc()
+
+    return err
+}
+```
+
+### With Certificate Authority
+
+```go
+import (
+    "time"
+
+    "github.com/jeremyhahn/go-trusted-platform/pkg/metrics"
+)
+
+// recordEnrollment runs enroll and records its duration and result.
+func recordEnrollment(m *metrics.Metrics, caName, certType string, enroll func() error) error {
+    start := time.Now()
+    err := enroll()
+
+    // Record duration
+    m.CertOperationDuration.WithLabelValues("enroll", caName).Observe(time.Since(start).Seconds())
+
+    // Record result
+    status := "success"
+    if err != nil {
+        status = "failure"
+        m.CertIssuanceErrors.WithLabelValues(caName, "enrollment_failed").Inc()
+    }
+    m.CertEnrollments.WithLabelValues(caName, certType, status).Inc()
+
+    return err
+}
+```
+
 ## Prometheus Configuration
 
 Example Prometheus scrape configuration:

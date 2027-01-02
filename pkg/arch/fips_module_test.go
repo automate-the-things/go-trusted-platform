@@ -54,6 +54,7 @@ func fipsMake(t *testing.T, args ...string) string {
 }
 
 func TestMakefilePinsOneFIPSModule(t *testing.T) {
+	t.Parallel()
 	makefile := string(readFile(t, filepath.Join(repoRoot(t), "Makefile")))
 	require.Len(t, regexp.MustCompile(`(?m)^[ \t]*(export[ \t]+)?FIPS_MODULE[ \t]*[:?+]?=`).FindAllString(makefile, -1), 1,
 		"the Makefile sets FIPS_MODULE once")
@@ -75,6 +76,7 @@ func TestMakefilePinsOneFIPSModule(t *testing.T) {
 }
 
 func TestMakefileExportsTheFIPSModuleOnlyToAFIPSBuild(t *testing.T) {
+	t.Parallel()
 	probe := func(args ...string) string {
 		return fipsMake(t, append(args, "--eval", `_fips-env: ; @echo "[$$GOFIPS140]"`, "_fips-env")...)
 	}
@@ -86,6 +88,7 @@ func TestMakefileExportsTheFIPSModuleOnlyToAFIPSBuild(t *testing.T) {
 }
 
 func TestReleaseAssetsChecksTheFIPSModuleOfABinary(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	const tagged = "\tbuild\t-tags=iam,fips,codec_json\n"
 	const untagged = "\tbuild\t-tags=iam,codec_json\n"
@@ -129,11 +132,14 @@ func TestReleaseAssetsChecksTheFIPSModuleOfABinary(t *testing.T) {
 // The whole release check refuses a binary that holds a module: no release
 // asset is a FIPS build.
 func TestReleaseAssetsCheckRefusesAFIPSModuleInAStandardAsset(t *testing.T) {
+	t.Parallel()
 	const v = "1.2.3-alpha"
 	mod := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(mod, "go.mod"), []byte("module example.com/repro\n\ngo 1.27\n"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(mod, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o600))
-	good := reproBuild(t, mod, "good", "-trimpath", "-buildvcs=false")
+	good := filepath.Join(t.TempDir(), "good")
+	goodData, err := reproBuild(mod, good, "-trimpath", "-buildvcs=false")
+	require.NoError(t, err)
 
 	pinned := filepath.Join(t.TempDir(), "pinned")
 	build := exec.Command("go", "build", "-trimpath", "-buildvcs=false", "-o", pinned, ".")
@@ -143,8 +149,8 @@ func TestReleaseAssetsCheckRefusesAFIPSModuleInAStandardAsset(t *testing.T) {
 	require.NoError(t, err, "go build: %s", out)
 
 	server := reproServerArchive(t, v, map[string][]byte{
-		"platformd":   readFile(t, good),
-		"platformctl": readFile(t, good),
+		"platformd":   goodData,
+		"platformctl": goodData,
 	})
 	asset := "platformd-" + v + "-linux-amd64"
 	msg, err := reproCheck(t, v, reproRelease(t, good, map[string]string{asset: pinned}, server), t.TempDir())

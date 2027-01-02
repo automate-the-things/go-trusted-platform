@@ -2,9 +2,9 @@ package tenant
 
 import (
 	"context"
-	"encoding/base64"
 	"net"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -16,17 +16,16 @@ import (
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
-// TestRunBarrierUnseal_KeyArguments covers the key decoding that runs before
+// TestRunBarrierUnseal_RefusedKeySources covers the refusals that run before
 // any connection is made.
-func TestRunBarrierUnseal_KeyArguments(t *testing.T) {
+func TestRunBarrierUnseal_RefusedKeySources(t *testing.T) {
 	tests := []struct {
 		name   string
-		keyHex string
-		keyB64 string
+		secret barrierSecretFlags
 	}{
-		{name: "both keys", keyHex: "00", keyB64: "AA=="},
-		{name: "bad hex", keyHex: "zz"},
-		{name: "bad base64", keyB64: "!!not-base64"},
+		{name: "two sources", secret: barrierSecretFlags{passphraseFile: secretFile(t, "pass"), keyFile: secretFile(t, "key")}},
+		{name: "empty key file", secret: barrierSecretFlags{keyFile: secretFile(t, "")}},
+		{name: "key file too long", secret: barrierSecretFlags{keyFile: secretFile(t, strings.Repeat("k", maxBarrierSecretBytes+1))}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -34,7 +33,7 @@ func TestRunBarrierUnseal_KeyArguments(t *testing.T) {
 			f := flags(cli.OutputFormatJSON)
 			require.NoError(t, runTenantCreate(f, &createTenantOptions{Name: "acme"}))
 
-			err := runBarrierUnseal(secretCmd(""), f, "acme", &barrierSecretFlags{keyHex: tc.keyHex, keyBase64: tc.keyB64})
+			err := runBarrierUnseal(secretCmd(""), f, "acme", &tc.secret)
 			var want ErrInvalidArguments
 			require.ErrorAs(t, err, &want)
 			assert.Contains(t, err.Error(), "invalid arguments: ")
@@ -43,25 +42,25 @@ func TestRunBarrierUnseal_KeyArguments(t *testing.T) {
 	}
 }
 
-// TestRunBarrierUnseal_Base64Key asserts a base64 key unseals the barrier
-// and that the "0x" hex prefix is accepted.
-func TestRunBarrierUnseal_Base64Key(t *testing.T) {
+// TestRunBarrierUnseal_KeyFile asserts a key unseals the barrier from a file
+// and from standard input.
+func TestRunBarrierUnseal_KeyFile(t *testing.T) {
 	srv, flags := startUnsealRecordingServer(t)
 	f := flags(cli.OutputFormatJSON)
-	require.NoError(t, runTenantCreate(f, &createTenantOptions{Name: "b64"}))
-	tenantID := srv.tenantIDByName(t, "b64")
+	require.NoError(t, runTenantCreate(f, &createTenantOptions{Name: "keyed"}))
+	tenantID := srv.tenantIDByName(t, "keyed")
 
 	want := []byte{0x00, 0x11, 0x22, 0x33}
-	key := base64.StdEncoding.EncodeToString(want)
-	require.NoError(t, runBarrierUnseal(secretCmd(""), f, "b64", &barrierSecretFlags{keyBase64: key}))
-	require.NoError(t, runBarrierUnseal(secretCmd(""), f, "b64", &barrierSecretFlags{keyHex: "0x00112233"}))
-	assert.ErrorAs(t, runBarrierUnseal(secretCmd(""), f, "ghost", &barrierSecretFlags{keyBase64: key}), new(ErrTenantNotFound))
+	path := secretFile(t, string(want))
+	require.NoError(t, runBarrierUnseal(secretCmd(""), f, "keyed", &barrierSecretFlags{keyFile: path}))
+	require.NoError(t, runBarrierUnseal(secretCmd(string(want)), f, "keyed", &barrierSecretFlags{keyFile: stdinPath}))
+	assert.ErrorAs(t, runBarrierUnseal(secretCmd(""), f, "ghost", &barrierSecretFlags{keyFile: path}), new(ErrTenantNotFound))
 
 	reqs := srv.unsealRequests()
 	require.Len(t, reqs, 2, "one unseal RPC per accepted key, none for an unknown tenant")
-	for i, input := range []string{"base64", "prefixed hex"} {
+	for i, input := range []string{"file", "standard input"} {
 		assert.Equal(t, tenantID, reqs[i].GetTenantId(), "%s: tenant ID", input)
-		assert.Equal(t, want, reqs[i].GetKey(), "%s: decoded key bytes", input)
+		assert.Equal(t, want, reqs[i].GetKey(), "%s: key bytes", input)
 	}
 }
 

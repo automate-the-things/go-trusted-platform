@@ -52,6 +52,7 @@ var webUIOldNameElsewhere = map[string]string{
 }
 
 func TestWebUITag_OldNameIsGone(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	scanned := 0
 	for _, rel := range trackedFiles(t, root) {
@@ -117,9 +118,11 @@ func webUIPrograms(t *testing.T, root, target, withWebUI string) map[string]bool
 }
 
 func TestWebUITag_ReachesPlatformdOnly(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	for _, target := range []string{"build", "build-debug", "build-arm64", "build-arm64-debug"} {
 		t.Run(target, func(t *testing.T) {
+			t.Parallel()
 			for program, tagged := range webUIPrograms(t, root, target, "1") {
 				require.Equal(t, program == "platformd", tagged,
 					"make %s WITH_WEBUI=1: the webui tag belongs to platformd alone, checked on %s", target, program)
@@ -131,6 +134,7 @@ func TestWebUITag_ReachesPlatformdOnly(t *testing.T) {
 	}
 
 	t.Run("build-no-web is headless", func(t *testing.T) {
+		t.Parallel()
 		for program, tagged := range webUIPrograms(t, root, "build-no-web", "1") {
 			require.False(t, tagged, "make build-no-web WITH_WEBUI=1 builds %s with the webui tag", program)
 		}
@@ -138,6 +142,7 @@ func TestWebUITag_ReachesPlatformdOnly(t *testing.T) {
 
 	// The lint and test targets take their tags from these variables.
 	t.Run("common tag sets", func(t *testing.T) {
+		t.Parallel()
 		for _, name := range []string{"BUILD_TAGS", "TEST_BUILD_TAGS", "GO_BUILD_TAGS_CSV"} {
 			valueWith := func(withWebUI string) string {
 				return webUIMake(t, root, "-s", "--eval", `_webui-print-%: ; @echo "$($*)"`,

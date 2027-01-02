@@ -28,6 +28,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/local"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
@@ -570,6 +571,115 @@ func TestTenantGRPCServer_ListTenants_ShowsIsolationClass(t *testing.T) {
 			}
 			if got := resp.GetTenants()[0].GetIsolationClass(); got != tt.want {
 				t.Errorf("IsolationClass = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// mapNetwork is a tenant.NetworkIdentity over a map. It gives each tenant the
+// next L3VNI.
+type mapNetwork struct {
+	vrfs map[string]tenant.VRFInfo
+}
+
+func (n *mapNetwork) Attach(_ context.Context, tenantID string) (tenant.VRFInfo, error) {
+	vrf := tenant.VRFInfo{Name: "vrf-" + tenantID, L3VNI: 50001 + uint32(len(n.vrfs))}
+	n.vrfs[tenantID] = vrf
+	return vrf, nil
+}
+
+func (n *mapNetwork) Detach(_ context.Context, tenantID string) error {
+	delete(n.vrfs, tenantID)
+	return nil
+}
+
+func (n *mapNetwork) Get(_ context.Context, tenantID string) (tenant.VRFInfo, error) {
+	vrf, ok := n.vrfs[tenantID]
+	if !ok {
+		return tenant.VRFInfo{}, tenant.ErrVRFNotAttached{TenantID: tenantID}
+	}
+	return vrf, nil
+}
+
+// serverWithVRFs returns a server holding one tenant with a VRF and one
+// without, the VRF, and the ids of the two tenants.
+func serverWithVRFs(t *testing.T) (server *TenantGRPCServer, want *platformv1.TenantVRF, with, without string) {
+	t.Helper()
+	network := &mapNetwork{vrfs: make(map[string]tenant.VRFInfo)}
+	cfg := tenant.DefaultConfig()
+	cfg.EnableDEKIsolation = false
+	manager, err := tenant.NewManager(&tenant.ManagerConfig{
+		IAMTenantClient: newMockIAMClientForServer(),
+		IAMRoleClient:   newMockIAMClientForServer(),
+		Network:         network,
+		Config:          cfg,
+		Logger:          slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("NewManager() error = %v", err)
+	}
+	server = NewTenantGRPCServer(WithTenantLogger(slog.New(slog.DiscardHandler)))
+	server.SetManager(manager)
+
+	created := make([]*platformv1.Tenant, 0, 2)
+	for _, name := range []string{"routed", "unrouted"} {
+		resp, err := server.CreateTenant(operatorContext(), &platformv1.CreateTenantRequest{Name: name})
+		if err != nil {
+			t.Fatalf("CreateTenant(%q) error = %v", name, err)
+		}
+		created = append(created, resp.GetTenant())
+	}
+	with, without = created[0].GetId(), created[1].GetId()
+	delete(network.vrfs, without)
+	want = &platformv1.TenantVRF{Name: "vrf-" + with, L3Vni: 50001}
+	if !proto.Equal(created[0].GetVrf(), want) {
+		t.Errorf("CreateTenant() VRF = %v, want %v", created[0].GetVrf(), want)
+	}
+	return server, want, with, without
+}
+
+// TestTenantGRPCServer_GetTenant_CarriesVRF checks that each tenant read
+// returns the tenant's VRF, and no VRF message for a tenant without one.
+func TestTenantGRPCServer_GetTenant_CarriesVRF(t *testing.T) {
+	server, vrf, with, without := serverWithVRFs(t)
+	ctx := operatorContext()
+
+	list, err := server.ListTenants(ctx, &platformv1.ListTenantsRequest{})
+	if err != nil {
+		t.Fatalf("ListTenants() error = %v", err)
+	}
+	listed := make(map[string]*platformv1.Tenant)
+	for _, got := range list.GetTenants() {
+		listed[got.GetId()] = got
+	}
+
+	for _, tt := range []struct {
+		name, id string
+		want     *platformv1.TenantVRF
+	}{
+		{"routed", with, vrf},
+		{"unrouted", without, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			byID, err := server.GetTenant(ctx, &platformv1.GetTenantRequest{TenantId: tt.id})
+			if err != nil {
+				t.Fatalf("GetTenant() error = %v", err)
+			}
+			byName, err := server.GetTenantByName(ctx, &platformv1.GetTenantByNameRequest{Name: tt.name})
+			if err != nil {
+				t.Fatalf("GetTenantByName() error = %v", err)
+			}
+			for call, got := range map[string]*platformv1.Tenant{
+				"GetTenant":       byID.GetTenant(),
+				"GetTenantByName": byName.GetTenant(),
+				"ListTenants":     listed[tt.id],
+			} {
+				if got.GetId() != tt.id {
+					t.Errorf("%s returned tenant %q, want %q", call, got.GetId(), tt.id)
+				}
+				if !proto.Equal(got.GetVrf(), tt.want) {
+					t.Errorf("%s VRF = %v, want %v", call, got.GetVrf(), tt.want)
+				}
 			}
 		})
 	}

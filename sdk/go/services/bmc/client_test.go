@@ -16,6 +16,7 @@ package bmc
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -64,6 +65,8 @@ type fakeBMCClient struct {
 	sensorsErr        error
 	systemInfoResp    *platformv1.BMCGetSystemInfoResponse
 	systemInfoErr     error
+	macsResp          *platformv1.BMCDiscoverMACsResponse
+	macsErr           error
 	provisionResp     *platformv1.BMCProvisionResponse
 	provisionErr      error
 	provisionStatResp *platformv1.BMCProvisionStatusResponse
@@ -97,6 +100,7 @@ type fakeBMCClient struct {
 	lastVMediaStatus  *platformv1.BMCVirtualMediaStatusRequest
 	lastSensors       *platformv1.BMCGetSensorsRequest
 	lastSystemInfo    *platformv1.BMCGetSystemInfoRequest
+	lastDiscoverMACs  *platformv1.BMCDiscoverMACsRequest
 	lastProvision     *platformv1.BMCProvisionRequest
 	lastProvisionStat *platformv1.BMCProvisionStatusRequest
 	lastCert          *platformv1.BMCGetWebCertificateRequest
@@ -166,6 +170,11 @@ func (f *fakeBMCClient) GetSensors(ctx context.Context, in *platformv1.BMCGetSen
 func (f *fakeBMCClient) GetSystemInfo(ctx context.Context, in *platformv1.BMCGetSystemInfoRequest, opts ...grpc.CallOption) (*platformv1.BMCGetSystemInfoResponse, error) {
 	f.lastSystemInfo = in
 	return f.systemInfoResp, f.systemInfoErr
+}
+
+func (f *fakeBMCClient) DiscoverMACs(ctx context.Context, in *platformv1.BMCDiscoverMACsRequest, opts ...grpc.CallOption) (*platformv1.BMCDiscoverMACsResponse, error) {
+	f.lastDiscoverMACs = in
+	return f.macsResp, f.macsErr
 }
 
 func (f *fakeBMCClient) Provision(ctx context.Context, in *platformv1.BMCProvisionRequest, opts ...grpc.CallOption) (*platformv1.BMCProvisionResponse, error) {
@@ -600,6 +609,30 @@ func TestBMCClientGetSystemInfo_HappyPath(t *testing.T) {
 	}
 	if info.Manufacturer != "Supermicro" || info.Product != "X10" || info.PowerState != PowerStateOn {
 		t.Errorf("info = %+v", info)
+	}
+}
+
+func TestBMCClientDiscoverMACs_HappyPath(t *testing.T) {
+	want := []string{"00:25:90:aa:bb:01", "00:25:90:aa:bb:02"}
+	fc := &fakeBMCClient{macsResp: &platformv1.BMCDiscoverMACsResponse{Macs: want}}
+	macs, err := NewClientFromGRPC(fc).DiscoverMACs(context.Background(), 7)
+	if err != nil {
+		t.Fatalf("DiscoverMACs: %v", err)
+	}
+	if !slices.Equal(macs, want) {
+		t.Errorf("macs = %v, want %v", macs, want)
+	}
+	if got := fc.lastDiscoverMACs.GetProfileId(); got != 7 {
+		t.Errorf("profile id = %d, want 7", got)
+	}
+}
+
+func TestBMCClientDiscoverMACs_ErrorWrapped(t *testing.T) {
+	cause := errors.New("x")
+	_, err := NewClientFromGRPC(&fakeBMCClient{macsErr: cause}).DiscoverMACs(context.Background(), 7)
+	var typed *ErrDiscoverMACsFailed
+	if !errors.As(err, &typed) || typed.ProfileID != 7 || !errors.Is(err, cause) {
+		t.Fatalf("err = %v", err)
 	}
 }
 

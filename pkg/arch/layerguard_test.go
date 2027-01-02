@@ -238,8 +238,9 @@ var skipDirs = map[string]bool{
 	"vendor":       true,
 }
 
-// moduleRoot resolves the module root from this file's location
-// (pkg/arch/layerguard_test.go) and verifies go.mod is present.
+// moduleRoot resolves the module root as ../.. of the working directory,
+// which go test sets to the package directory (pkg/arch), and verifies
+// go.mod is present.
 func moduleRoot(t *testing.T) string {
 	t.Helper()
 
@@ -355,6 +356,7 @@ func writeImportFile(t *testing.T, root, name, importPath string) {
 // reached through pkg/memguard.MemoryEnclave, which is itself backed by that
 // SDK.
 func TestLayerBoundary_NoForbiddenUpstreamImports(t *testing.T) {
+	t.Parallel()
 	root := moduleRoot(t)
 	imports := collectImports(t, root)
 	if len(imports) == 0 {
@@ -379,6 +381,7 @@ func TestLayerBoundary_NoForbiddenUpstreamImports(t *testing.T) {
 // exists and still holds the import it is exempt for, so an exemption cannot
 // outlive its need.
 func TestLayerBoundary_ExemptionsAreInUse(t *testing.T) {
+	t.Parallel()
 	root := moduleRoot(t)
 	imports := collectImports(t, root)
 

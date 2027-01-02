@@ -48,6 +48,7 @@ var bmcQUICHandlers = map[byte]appQUICHandler{
 	quicwire.BMCSubVirtualMediaStatus:    appQUICCall("BMCVirtualMediaStatus", quicBMCServer, platformv1.BMCServiceServer.VirtualMediaStatus),
 	quicwire.BMCSubGetSensors:            appQUICCall("BMCGetSensors", quicBMCServer, platformv1.BMCServiceServer.GetSensors),
 	quicwire.BMCSubGetSystemInfo:         appQUICCall("BMCGetSystemInfo", quicBMCServer, platformv1.BMCServiceServer.GetSystemInfo),
+	quicwire.BMCSubDiscoverMACs:          appQUICCall("BMCDiscoverMACs", quicBMCServer, platformv1.BMCServiceServer.DiscoverMACs),
 	quicwire.BMCSubProvision:             appQUICCall("BMCProvision", quicBMCServer, platformv1.BMCServiceServer.Provision),
 	quicwire.BMCSubProvisionStatus:       appQUICCall("BMCProvisionStatus", quicBMCServer, platformv1.BMCServiceServer.ProvisionStatus),
 	quicwire.BMCSubGetWebCertificate:     appQUICCall("BMCGetWebCertificate", quicBMCServer, platformv1.BMCServiceServer.GetWebCertificate),

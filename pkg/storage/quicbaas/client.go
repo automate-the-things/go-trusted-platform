@@ -510,7 +510,7 @@ func (c *Client) List(ctx context.Context, entityType string, pageSize uint64, p
 		})
 	}
 
-	return entities, resp.NextPageToken, nil
+	return entities, NextPageToken(pageSize, len(resp.Entities), resp.NextPageToken), nil
 }
 
 // Query searches for entities using secondary indexes.

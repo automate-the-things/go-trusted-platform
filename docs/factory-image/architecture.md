@@ -350,7 +350,7 @@ What persists: the image, the staged media directory, the U-Boot output
 ## 8. Measurement manifest
 
 A measured image can carry a **measurement manifest**: a signed CoRIM
-([draft-ietf-rats-corim-11](../reference/rats/draft-ietf-rats-corim-11.txt))
+([draft-ietf-rats-corim-12](../reference/rats/draft-ietf-rats-corim-12.txt))
 of the PCR values the image determines. A verifier that holds it knows what a
 node booted from that image must quote before the node first boots; it does not
 have to learn the values from the node.

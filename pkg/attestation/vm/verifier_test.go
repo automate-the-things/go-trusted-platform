@@ -28,8 +28,10 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math/big"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -555,6 +557,40 @@ func TestVMVerifier_VerifyQuote(t *testing.T) {
 			t.Error("Expected error for canceled context")
 		}
 	})
+}
+
+func TestVMVerifier_VerifyQuote_PCRMismatchNamesTheIndex(t *testing.T) {
+	ca := newTestCA()
+	for _, index := range []int{0, 9, 10, 14, 23} {
+		t.Run(fmt.Sprintf("PCR %d", index), func(t *testing.T) {
+			verifier := NewVMVerifier()
+			if err := verifier.Initialize(context.Background(), &VerifierConfig{PlatformCACert: ca.cert}); err != nil {
+				t.Fatalf("Initialize: %v", err)
+			}
+			aikPrivKey, err := testRSAKey()
+			if err != nil {
+				t.Fatalf("testRSAKey: %v", err)
+			}
+			ekCert, _ := ca.issueEKCertificate("vm-123.example.internal", &aikPrivKey.PublicKey)
+			nonce := []byte{0x01, 0x02, 0x03, 0x04}
+
+			result, err := verifier.VerifyQuote(context.Background(), &VerifyRequest{
+				Quote: createTestQuote(aikPrivKey, nonce, []PCRValue{
+					{Index: index, Value: bytes.Repeat([]byte{0x01}, 32), Algorithm: HashAlgorithmSHA256},
+				}),
+				Identity:       &VMIdentity{VMID: "vm-123", EKCertificate: ekCert},
+				ExpectedNonce:  nonce,
+				ExpectedPCRs:   map[int][]byte{index: bytes.Repeat([]byte{0x02}, 32)},
+				PlatformCACert: ca.cert,
+			})
+			if err != nil {
+				t.Fatalf("VerifyQuote: %v", err)
+			}
+			if want := fmt.Sprintf("PCR %d mismatch", index); !slices.Contains(result.Errors, want) {
+				t.Errorf("errors = %q, want one that reads %q", result.Errors, want)
+			}
+		})
+	}
 }
 
 // TestVMVerifier_VerifyQuote_AnyCommonName proves the EK certificate's subject

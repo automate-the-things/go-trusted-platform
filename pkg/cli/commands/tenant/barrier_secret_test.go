@@ -15,6 +15,8 @@ package tenant
 
 import (
 	"bytes"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"io"
 	"io/fs"
@@ -233,9 +235,6 @@ func TestBarrierSecret_EmptyRefused(t *testing.T) {
 		"unseal, empty key file":        {"unseal", "acme", "--key-file", empty},
 		"unseal, empty standard input":  {"unseal", "acme", "--key-file", "-"},
 		"unseal, empty key file flag":   {"unseal", "acme", "--key-file", ""},
-		"unseal, empty hex":             {"unseal", "acme", "--key-hex", ""},
-		"unseal, only a hex prefix":     {"unseal", "acme", "--key-hex", "0x"},
-		"unseal, empty base64":          {"unseal", "acme", "--key-base64", ""},
 		"unseal, empty answer":          {"unseal", "acme"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -257,8 +256,6 @@ func TestBarrierSecret_BothSourcesRefused(t *testing.T) {
 	sources := [][2]string{
 		{"--passphrase-file", secretFile(t, "secret-pass")},
 		{"--key-file", secretFile(t, "secret-key")},
-		{"--key-hex", "c0ffee"},
-		{"--key-base64", "c2VjcmV0"},
 	}
 	for i, first := range sources {
 		for _, second := range sources[i+1:] {
@@ -272,10 +269,41 @@ func TestBarrierSecret_BothSourcesRefused(t *testing.T) {
 	}
 }
 
-// TestBarrierSecret_BadEncodingNotQuoted keeps the bytes of a mistyped key out
-// of the error text.
-func TestBarrierSecret_BadEncodingNotQuoted(t *testing.T) {
-	_, err := runBarrierVerb(noDaemon(t), "", "unseal", "acme", "--key-hex", "00Z1")
-	require.ErrorAs(t, err, new(ErrInvalidArguments))
-	assert.NotContains(t, err.Error(), "Z")
+// TestBarrierSecret_RefusedKeyNotQuoted keeps the bytes of a refused key out of
+// the error text, for a file and for standard input.
+func TestBarrierSecret_RefusedKeyNotQuoted(t *testing.T) {
+	key := strings.Repeat("Z", maxBarrierSecretBytes+1)
+	for path, stdin := range map[string]string{secretFile(t, key): "", "-": key} {
+		stderr, err := runBarrierVerb(noDaemon(t), stdin, "unseal", "acme", "--key-file", path)
+		require.ErrorAs(t, err, new(ErrInvalidArguments))
+		assert.NotContains(t, stderr+err.Error(), "Z")
+	}
+}
+
+// TestBarrierUnseal_TakesNoKeyArgument refuses a key given as an argument of
+// the command: neither flag exists, nothing is sent to the daemon, and the
+// value appears neither in the error nor in the output.
+func TestBarrierUnseal_TakesNoKeyArgument(t *testing.T) {
+	for flag, value := range map[string]string{
+		"--key-hex":    hex.EncodeToString([]byte("sample")),
+		"--key-base64": base64.StdEncoding.EncodeToString([]byte("sample")),
+	} {
+		for form, given := range map[string][]string{
+			"separate value": {flag, value},
+			"joined value":   {flag + "=" + value},
+		} {
+			t.Run(flag+" "+form, func(t *testing.T) {
+				daemon := noDaemon(t)
+				cmd := NewBarrierCommand(func() *cli.CommonFlags { return daemon })
+				var output bytes.Buffer
+				cmd.SetOut(&output)
+				cmd.SetErr(&output)
+				cmd.SetArgs(append([]string{"unseal", "acme"}, given...))
+
+				err := cmd.Execute()
+				require.EqualError(t, err, "unknown flag: "+flag)
+				assert.NotContains(t, output.String(), value)
+			})
+		}
+	}
 }

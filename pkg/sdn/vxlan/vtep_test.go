@@ -69,6 +69,7 @@ func (f *fakeOVS) AddVXLANPortWithName(_ context.Context, _, port string, cfg *o
 		IsFlowRemote: cfg.RemoteFlow,
 		IsFlowKey:    cfg.Key == 0,
 		DstPort:      cfg.DstPort,
+		LocalIP:      cfg.LocalIP,
 	}
 	f.preload(port, p)
 	return p, nil
@@ -201,9 +202,11 @@ func TestVTEPManager_StartAdoptsMatchingPort(t *testing.T) {
 
 func TestVTEPManager_StartRefusesForeignPort(t *testing.T) {
 	tests := map[string]*ovs.VXLANPort{
-		"fixed remote":   {IsFlowRemote: false, IsFlowKey: true, RemoteIP: netip.MustParseAddr("192.0.2.9")},
-		"fixed key":      {IsFlowRemote: true, IsFlowKey: false, Key: 100},
-		"other UDP port": {IsFlowRemote: true, IsFlowKey: true, DstPort: 8472},
+		"fixed remote":        {IsFlowRemote: false, IsFlowKey: true, RemoteIP: netip.MustParseAddr("192.0.2.9")},
+		"fixed key":           {IsFlowRemote: true, IsFlowKey: false, Key: 100},
+		"other UDP port":      {IsFlowRemote: true, IsFlowKey: true, DstPort: 8472, LocalIP: netip.MustParseAddr("192.0.2.1")},
+		"other local address": {IsFlowRemote: true, IsFlowKey: true, DstPort: DefaultVXLANPort, LocalIP: netip.MustParseAddr("192.0.2.7")},
+		"no local address":    {IsFlowRemote: true, IsFlowKey: true, DstPort: DefaultVXLANPort},
 	}
 	for name, existing := range tests {
 		t.Run(name, func(t *testing.T) {

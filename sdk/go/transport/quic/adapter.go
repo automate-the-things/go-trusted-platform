@@ -494,7 +494,7 @@ var categorySubOpcodeMap = map[string]byte{
 	"/platform.v1.DNSService/UpdateZone": quicwire.OpDNSUpdateZone,
 
 	// Ceremony Service — OpCeremonyCategory (0x9A)
-	// Server dispatcher: pkg/api/daemon/phase35_quic.go::ceremonyQUICDispatch
+	// Server dispatcher: pkg/api/daemon/ceremony_piv_luks_fido2_quic.go::ceremonyQUICDispatch
 	"/platform.v1.CeremonyService/Init":               quicwire.CeremonySubInit,
 	"/platform.v1.CeremonyService/Status":             quicwire.CeremonySubStatus,
 	"/platform.v1.CeremonyService/ClaimCertBegin":     quicwire.CeremonySubClaimCertBegin,
@@ -519,7 +519,7 @@ var categorySubOpcodeMap = map[string]byte{
 	"/platform.v1.TPMService/GetAK":                 quicwire.SubOpTPM2GetIAK,
 
 	// PIV Service — OpPIVCategory (0x9B)
-	// Server dispatcher: pkg/api/daemon/phase35_quic.go::pivQUICDispatch
+	// Server dispatcher: pkg/api/daemon/ceremony_piv_luks_fido2_quic.go::pivQUICDispatch
 	"/platform.v1.PIVService/ListDevices": quicwire.PIVSubListDevices,
 	"/platform.v1.PIVService/ListSlots":   quicwire.PIVSubListSlots,
 	"/platform.v1.PIVService/SlotInfo":    quicwire.PIVSubSlotInfo,
@@ -530,7 +530,7 @@ var categorySubOpcodeMap = map[string]byte{
 	"/platform.v1.PIVService/Reset":       quicwire.PIVSubReset,
 
 	// LUKS Service — OpLUKSCategory (0x9C)
-	// Server dispatcher: pkg/api/daemon/phase35_quic.go::luksQUICDispatch
+	// Server dispatcher: pkg/api/daemon/ceremony_piv_luks_fido2_quic.go::luksQUICDispatch
 	"/platform.v1.LUKSService/Status":           quicwire.LUKSSubStatus,
 	"/platform.v1.LUKSService/ListSlots":        quicwire.LUKSSubListSlots,
 	"/platform.v1.LUKSService/Info":             quicwire.LUKSSubInfo,
@@ -543,7 +543,7 @@ var categorySubOpcodeMap = map[string]byte{
 	"/platform.v1.LUKSService/ChangePassphrase": quicwire.LUKSSubChangePassphrase,
 
 	// FIDO2 Service — OpFIDO2Category (0x9D)
-	// Server dispatcher: pkg/api/daemon/phase35_quic.go::fido2QUICDispatch
+	// Server dispatcher: pkg/api/daemon/ceremony_piv_luks_fido2_quic.go::fido2QUICDispatch
 	"/platform.v1.FIDO2Service/ListDevices":  quicwire.FIDO2SubListDevices,
 	"/platform.v1.FIDO2Service/WaitDevice":   quicwire.FIDO2SubWaitDevice,
 	"/platform.v1.FIDO2Service/Info":         quicwire.FIDO2SubInfo,

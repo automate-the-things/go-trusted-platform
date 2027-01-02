@@ -13,19 +13,17 @@
 
 //go:build integration
 
-// Package cli provides multi-protocol integration tests for root-level CLI commands.
-// These tests verify that root commands (version, status, health, config, context,
-// service, completion) work consistently across all protocol adapters (CLI, REST,
-// gRPC, QUIC, MCP, Unix) using a unified CLICommands interface.
+// Package cli provides integration tests for root-level CLI commands.
+// These tests verify the root commands (version, status, health, config, context,
+// service, completion) through the CLI adapter of the CLICommands interface.
 //
 // Run tests via:
 //
 //	make integration-test-cli
 //
-// The multiprotocol pattern enables:
-//   - Testing all protocols against the same test scenarios
-//   - Ensuring API consistency across transport layers
-//   - Easy addition of new protocol adapters
+// The scenarios are written against the CLICommands interface, so an adapter for
+// another protocol runs them unchanged. Only the CLI adapter exists: no adapter
+// for REST, gRPC, QUIC, MCP or Unix does, and no scenario here covers them.
 package cli
 
 import (
@@ -46,21 +44,15 @@ import (
 // Multi-Protocol Test Entry Point
 // =============================================================================
 
-// TestCLIMultiProtocol runs the complete CLI test suite against all protocol adapters.
-// Each adapter implements the CLICommands interface, enabling unified testing across
-// CLI, REST, gRPC, QUIC, MCP, and Unix protocols.
+// TestCLIMultiProtocol runs the CLI test suite against each adapter of the
+// CLICommands interface. The CLI adapter is the only one.
 func TestCLIMultiProtocol(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 
-	// Get all protocol adapters that implement CLICommands
+	// The protocol adapters that implement CLICommands
 	adapters := []CLICommands{
 		NewCLIAdapter(),
-		// NewRESTAdapter(),  // TODO: Implement
-		// NewGRPCAdapter(),  // TODO: Implement
-		// NewQUICAdapter(),  // TODO: Implement
-		// NewMCPAdapter(),   // TODO: Implement
-		// NewUnixAdapter(),  // TODO: Implement
 	}
 
 	gate := helpers.NewAdapterGate(t, "cli", helpers.AdapterNames(adapters)...)

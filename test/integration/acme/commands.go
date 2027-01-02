@@ -11,9 +11,8 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// Package acme provides multi-protocol integration tests for ACME certificate services.
-// Each protocol adapter (CLI, REST, gRPC, QUIC, MCP, Unix) implements the ACMECommands
-// interface, enabling unified testing across all transport layers.
+// Package acme provides integration tests for ACME certificate services, written
+// against the ACMECommands interface. The CLI adapter is the only one that implements it.
 
 //go:build integration
 
@@ -25,8 +24,8 @@ import (
 )
 
 // ACMECommands defines the central command set for ACME integration testing.
-// Each protocol adapter (CLI, REST, gRPC, QUIC, MCP, Unix) implements this interface.
-// Tests are written once against this interface and run against all protocols.
+// Tests are written once against this interface and run against each adapter that
+// implements it. The CLI adapter is the only one.
 type ACMECommands interface {
 	// Protocol identification and lifecycle
 	Name() string

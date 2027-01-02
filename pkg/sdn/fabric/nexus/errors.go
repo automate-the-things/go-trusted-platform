@@ -12,7 +12,7 @@
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package nexus implements the fabric Driver for Cisco Nexus switches
-// using SSH CLI commands.
+// with CLI commands, which a transport of pkg/switch/transport carries.
 package nexus
 
 import "fmt"
@@ -76,9 +76,8 @@ func (e ErrInvalidConfig) Error() string {
 	return fmt.Sprintf("nexus: invalid config: %s", e.Reason)
 }
 
-// ErrSSHKeyLoad is returned when the SSH private key or known-hosts
-// store at the configured path cannot be loaded into the xkms ssh
-// enclave-backed stack.
+// ErrSSHKeyLoad is returned when the transport cannot load the private key,
+// or open the store of pinned host keys, at the configured path.
 type ErrSSHKeyLoad struct {
 	Path  string
 	Cause error

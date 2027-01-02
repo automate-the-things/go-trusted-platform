@@ -354,3 +354,76 @@ func TestEvaluateCondition(t *testing.T) {
 		assert.True(t, evaluateCondition(entity, cond))
 	})
 }
+
+// roundTripDAO saves an entity built by the DAO's own entity constructor and
+// reads it back, asserting the storage key and tenant the DAO sends.
+func roundTripDAO[E trustedca.DAOEntity](t *testing.T, store *recordingStore, dao trustedca.GenericDAO[E], daoErr error, newEntity func() E, wantKey, wantTenant string) {
+	t.Helper()
+	require.NoError(t, daoErr)
+	ctx := context.Background()
+
+	entity := newEntity()
+	entity.SetEntityID(5)
+	require.NoError(t, dao.Save(ctx, entity))
+	assert.Equal(t, wantKey, store.lastPut.Key)
+	assert.Equal(t, wantTenant, store.lastPut.TenantID)
+
+	got, err := dao.Get(ctx, 5)
+	require.NoError(t, err)
+	assert.Equal(t, uint64(5), got.EntityID())
+	assert.Equal(t, wantKey, store.lastGet.Key)
+	assert.Equal(t, wantTenant, store.lastGet.TenantID)
+}
+
+func TestCoverage964_FactoryDAOs_RoundTripUnderTenantKeys(t *testing.T) {
+	store := newRecordingStore()
+	f, err := NewTenantFactory(store, "t1")
+	require.NoError(t, err)
+
+	account := func() *trustedca.ACMEAccountEntity { return &trustedca.ACMEAccountEntity{} }
+	order := func() *trustedca.ACMEOrderEntity { return &trustedca.ACMEOrderEntity{} }
+	authz := func() *trustedca.ACMEAuthorizationEntity { return &trustedca.ACMEAuthorizationEntity{} }
+	challenge := func() *trustedca.ACMEChallengeEntity { return &trustedca.ACMEChallengeEntity{} }
+	cert := func() *trustedca.ACMECertificateEntity { return &trustedca.ACMECertificateEntity{} }
+	nonce := func() *trustedca.ACMENonceEntity { return &trustedca.ACMENonceEntity{} }
+	eab := func() *trustedca.ACMEExternalAccountBinding { return &trustedca.ACMEExternalAccountBinding{} }
+
+	t.Run("Factory", func(t *testing.T) {
+		accountDAO, err := f.AccountDAO()
+		roundTripDAO(t, store, accountDAO, err, account, "acme:accounts/5", "t1")
+		orderDAO, err := f.OrderDAO(3)
+		roundTripDAO(t, store, orderDAO, err, order, "acme:orders-3/5", "t1")
+		authzDAO, err := f.AuthorizationDAO(3)
+		roundTripDAO(t, store, authzDAO, err, authz, "acme:authorizations-3/5", "t1")
+		challengeDAO, err := f.ChallengeDAO(3)
+		roundTripDAO(t, store, challengeDAO, err, challenge, "acme:challenges-3/5", "t1")
+		certDAO, err := f.CertificateDAO()
+		roundTripDAO(t, store, certDAO, err, cert, "acme:certificates/5", "t1")
+		nonceDAO, err := f.NonceDAO()
+		roundTripDAO(t, store, nonceDAO, err, nonce, "acme:nonces/5", "t1")
+		eabDAO, err := f.ExternalAccountBindingDAO()
+		roundTripDAO(t, store, eabDAO, err, eab, "acme:eab/5", "t1")
+	})
+
+	t.Run("ForTenant", func(t *testing.T) {
+		taf, err := NewTenantAwareFactory(store)
+		require.NoError(t, err)
+		scoped, err := taf.ForTenant("t2")
+		require.NoError(t, err)
+
+		accountDAO, err := scoped.AccountDAO()
+		roundTripDAO(t, store, accountDAO, err, account, "acme/tenants/t2/accounts/5", "t2")
+		orderDAO, err := scoped.OrderDAO(3)
+		roundTripDAO(t, store, orderDAO, err, order, "acme/tenants/t2/orders/3/5", "t2")
+		authzDAO, err := scoped.AuthorizationDAO(3)
+		roundTripDAO(t, store, authzDAO, err, authz, "acme/tenants/t2/authorizations/3/5", "t2")
+		challengeDAO, err := scoped.ChallengeDAO(3)
+		roundTripDAO(t, store, challengeDAO, err, challenge, "acme/tenants/t2/challenges/3/5", "t2")
+		certDAO, err := scoped.CertificateDAO()
+		roundTripDAO(t, store, certDAO, err, cert, "acme/tenants/t2/certificates/5", "t2")
+		nonceDAO, err := scoped.NonceDAO()
+		roundTripDAO(t, store, nonceDAO, err, nonce, "acme/tenants/t2/nonces/5", "t2")
+		eabDAO, err := scoped.ExternalAccountBindingDAO()
+		roundTripDAO(t, store, eabDAO, err, eab, "acme/tenants/t2/eab/5", "t2")
+	})
+}

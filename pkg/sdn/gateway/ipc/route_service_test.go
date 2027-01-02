@@ -51,7 +51,15 @@ type fakeRoutes struct {
 	syncTable  int
 	ended      []rib.Producer
 	lost       chan rib.Producer
-	err        error
+	// session is the answer to a registration.
+	session rib.Session
+	// originated are the prefixes of the last EndOfSync that named any.
+	originated []netip.Prefix
+	// feed is what WatchInstalled sends before it returns feedErr. Without
+	// a feedErr the feed stays open.
+	feed    []rib.FeedEvent
+	feedErr error
+	err     error
 }
 
 func newFakeRoutes() *fakeRoutes {
@@ -68,11 +76,12 @@ func (f *fakeRoutes) Lost(p rib.Producer) error {
 	return f.err
 }
 
-func (f *fakeRoutes) Register(p rib.Producer) error {
-	if f.err == nil {
-		f.registered[p] = true
+func (f *fakeRoutes) StartSession(p rib.Producer) (rib.Session, error) {
+	if f.err != nil {
+		return rib.Session{}, f.err
 	}
-	return f.err
+	f.registered[p] = true
+	return f.session, nil
 }
 
 func (f *fakeRoutes) SyncRoutes(p rib.Producer, table int, routes []rib.Route, rules []rib.Rule) ([]rib.RouteStatus, error) {
@@ -112,6 +121,30 @@ func (f *fakeRoutes) EndOfSync(p rib.Producer) error {
 	return f.err
 }
 
+func (f *fakeRoutes) EndOfSyncOriginating(p rib.Producer, originated []netip.Prefix) error {
+	f.originated = originated
+	return f.err
+}
+
+func (f *fakeRoutes) WatchInstalled(ctx context.Context, p rib.Producer, send func(rib.FeedEvent) error) error {
+	if f.err != nil {
+		return f.err
+	}
+	if !f.registered[p] {
+		return &rib.ErrNotRegistered{Producer: p}
+	}
+	for _, event := range f.feed {
+		if err := send(event); err != nil {
+			return err
+		}
+	}
+	if f.feedErr != nil {
+		return f.feedErr
+	}
+	<-ctx.Done()
+	return ctx.Err()
+}
+
 func (f *fakeRoutes) ListRoutes() ([]rib.RouteStatus, error) {
 	if f.err != nil {
 		return nil, f.err
@@ -129,6 +162,12 @@ func (f *fakeRoutes) ListRoutes() ([]rib.RouteStatus, error) {
 // registered there as service. An empty service registers none.
 func serveRoutes(t *testing.T, owner RouteOwner, service string) *Client {
 	t.Helper()
+	_, client := routeServer(t, owner, service)
+	return client
+}
+
+func routeServer(t *testing.T, owner RouteOwner, service string) (*Server, *Client) {
+	t.Helper()
 	identity := parentIdentity(t)
 	if service != "" {
 		_, self := pidfdOf(t, os.Getpid())
@@ -142,10 +181,11 @@ func serveRoutes(t *testing.T, owner RouteOwner, service string) *Client {
 	if owner != nil {
 		server.SetServices(Services{Routes: func() (RouteOwner, error) { return owner, nil }})
 	}
-	return client
+	return server, client
 }
 
-// producerCalls runs every unary producer method of the client.
+// producerCalls runs every producer method of the client. The feed is one the
+// owner ends or refuses.
 func producerCalls(ctx context.Context, c *Client) map[string]error {
 	key := rib.RouteKey{Table: rib.MainTable, Prefix: netip.MustParsePrefix("192.0.2.0/24")}
 	_, syncErr := c.SyncRoutes(ctx, rib.MainTable, nil, nil)
@@ -156,6 +196,7 @@ func producerCalls(ctx context.Context, c *Client) map[string]error {
 		"AddRoutes":      addErr,
 		"WithdrawRoutes": c.WithdrawRoutes(ctx, []rib.RouteKey{key}, nil),
 		"EndOfSync":      c.EndOfSync(ctx),
+		"WatchInstalled": c.WatchInstalled(ctx, func(rib.FeedEvent) error { return nil }),
 	}
 }
 
@@ -172,11 +213,6 @@ func TestRoutePolicy_HostfwRefusedAsTunnels(t *testing.T) {
 		for method, err := range producerCalls(ctx, client) {
 			requireCode(t, err, codes.PermissionDenied, method+" from "+service)
 		}
-		stream, err := client.routes.WatchInstalled(ctx, &ipcv1.WatchInstalledRequest{})
-		if err == nil {
-			_, err = stream.Recv()
-		}
-		requireCode(t, err, codes.PermissionDenied, "WatchInstalled from "+service)
 	}
 	if len(owner.registered) != 0 || len(owner.ended) != 0 {
 		t.Fatalf("a refused call reached the route owner: registered %v, ended %v", owner.registered, owner.ended)
@@ -235,7 +271,7 @@ func TestRouteService_CarriesEveryField(t *testing.T) {
 	tunnels := serveRoutes(t, owner, "datapath")
 	routes := []rib.Route{
 		{Table: 100, Prefix: netip.MustParsePrefix("192.0.2.0/24"), NextHops: []rib.NextHop{{Interface: "wg0"}}},
-		{Table: 100, Prefix: netip.MustParsePrefix("2001:db8::/32"), Internal: true, NextHops: []rib.NextHop{
+		{Table: 100, Prefix: netip.MustParsePrefix("2001:db8::/32"), Internal: true, Advertised: true, NextHops: []rib.NextHop{
 			{Gateway: netip.MustParseAddr("fe80::1"), Interface: "eth0"},
 			{Gateway: netip.MustParseAddr("2001:db8::1")},
 		}},
@@ -373,15 +409,9 @@ func TestRouteService_ErrorCodes(t *testing.T) {
 		requireCode(t, err, tc.want, "ListRoutes without an owner: "+tc.err.Error())
 	}
 
-	// A process that is not rib hosts no route owner, and the feed is not
-	// served yet.
+	// A process that is not rib hosts no route owner.
 	client := serveRoutes(t, nil, "datapath")
 	for method, err := range producerCalls(ctx, client) {
 		requireCode(t, err, codes.FailedPrecondition, method+" without a route owner")
 	}
-	stream, err := client.routes.WatchInstalled(ctx, &ipcv1.WatchInstalledRequest{})
-	if err == nil {
-		_, err = stream.Recv()
-	}
-	requireCode(t, err, codes.Unimplemented, "WatchInstalled")
 }

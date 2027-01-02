@@ -19,6 +19,7 @@ import (
 // itself adds to the registry, and a GitHub-made commit the API does not
 // vouch for (or cannot be asked about).
 func TestSignaturesVerifier(t *testing.T) {
+	t.Parallel()
 	script := signaturesVerifierScript(t)
 
 	const (
@@ -272,7 +273,7 @@ func runSignaturesVerifier(t *testing.T, script string, r *sigRepo, base, head, 
 	if curl == "" {
 		curl = "#!/bin/sh\necho 'fake curl: not expected in this case' >&2\nexit 7\n"
 	}
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "curl"), []byte(curl), 0o755))
+	require.NoError(t, writeExecutable(filepath.Join(bin, "curl"), []byte(curl), 0o755))
 
 	cmd := exec.Command("bash", "-c", script)
 	cmd.Dir = r.dir

@@ -18,6 +18,9 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"google.golang.org/grpc/codes"
@@ -377,6 +380,243 @@ func TestIAMPolicyMissingName_RejectedBeforeTheWire(t *testing.T) {
 			}
 			if apiHits != 0 {
 				t.Errorf("server saw %d API hits; want 0 -- the request must not leave the client", apiHits)
+			}
+		})
+	}
+}
+
+// iamPolicyNameRequests builds, for each method that carries {id} in its
+// path, the request that names policy.
+func iamPolicyNameRequests(policy string) []iamPolicyRouteCase {
+	return []iamPolicyRouteCase{
+		{
+			name:       "GetPolicy",
+			grpcMethod: platformv1.PlatformIAMService_GetPolicy_FullMethodName,
+			req:        &platformv1.GetIAMPolicyRequest{TenantId: "t1", PolicyName: policy},
+			resp:       &platformv1.IAMPolicyResponse{},
+			reply:      iamPolicyReply,
+		},
+		{
+			name:       "UpdatePolicy",
+			grpcMethod: platformv1.PlatformIAMService_UpdatePolicy_FullMethodName,
+			req:        &platformv1.UpdateIAMPolicyRequest{TenantId: "t1", PolicyName: policy, Priority: 1},
+			resp:       &platformv1.IAMPolicyResponse{},
+			reply:      iamPolicyReply,
+		},
+		{
+			name:       "DeletePolicy",
+			grpcMethod: platformv1.PlatformIAMService_DeletePolicy_FullMethodName,
+			req:        &platformv1.DeleteIAMPolicyRequest{TenantId: "t1", PolicyName: policy},
+			resp:       &platformv1.DeleteIAMPolicyResponse{},
+			reply:      `{"status":{"success":true}}`,
+		},
+	}
+}
+
+// iamPolicyCreateRequest builds the request that creates a policy of name.
+func iamPolicyCreateRequest(name string) iamPolicyRouteCase {
+	return iamPolicyRouteCase{
+		name:       "CreatePolicy",
+		grpcMethod: platformv1.PlatformIAMService_CreatePolicy_FullMethodName,
+		req:        &platformv1.CreateIAMPolicyRequest{TenantId: "t1", Name: name, SpecYaml: []byte("rules: []\n")},
+		resp:       &platformv1.IAMPolicyResponse{},
+		reply:      iamPolicyReply,
+	}
+}
+
+// requireRefusedBeforeTheWire sends tc and requires InvalidArgument with
+// wantMessage in its text and no API request at the server.
+func requireRefusedBeforeTheWire(t *testing.T, tc iamPolicyRouteCase, wantMessage string) {
+	t.Helper()
+	var apiHits atomic.Int64
+	a, _ := adapterAgainst(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/health/live" {
+			apiHits.Add(1)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(tc.reply))
+	})
+
+	err := a.Connection().Invoke(context.Background(), tc.grpcMethod, tc.req, tc.resp)
+	if status.Code(err) != codes.InvalidArgument {
+		t.Errorf("err = %v, want InvalidArgument", err)
+	}
+	if err != nil && !strings.Contains(err.Error(), wantMessage) {
+		t.Errorf("err = %q, want it to contain %q", err, wantMessage)
+	}
+	if n := apiHits.Load(); n != 0 {
+		t.Errorf("server saw %d API requests, want 0", n)
+	}
+}
+
+// TestIAMPolicyPathSegments_RejectedBeforeTheWire: a router resolves the
+// segments ".", ".." and "" to another path, so a policy name with one of
+// them is refused with the reason before anything is sent. A name with dots among other
+// characters, or of three dots, is an ordinary segment.
+func TestIAMPolicyPathSegments_RejectedBeforeTheWire(t *testing.T) {
+	for _, policy := range []string{".", "..", "a/..", "./a", "a//b", "a/", "/"} {
+		for _, tc := range iamPolicyNameRequests(policy) {
+			t.Run(tc.name+" "+policy, func(t *testing.T) {
+				requireRefusedBeforeTheWire(t, tc, strconv.Quote(policy)+" cannot be used as a path segment")
+			})
+		}
+	}
+	for _, policy := range []string{"a.b", "...", ".a", "a.."} {
+		for _, tc := range iamPolicyNameRequests(policy) {
+			t.Run(tc.name+" "+policy, func(t *testing.T) {
+				rec := &policyBodyRecorder{}
+				a, _ := adapterAgainst(t, rec.handler(t, tc.reply))
+				if err := a.Connection().Invoke(context.Background(), tc.grpcMethod, tc.req, tc.resp); err != nil {
+					t.Fatalf("Invoke: %v", err)
+				}
+				if want := "/api/v1/iam/tenants/t1/policies/" + policy; rec.path != want {
+					t.Errorf("path = %q, want %q", rec.path, want)
+				}
+			})
+		}
+	}
+}
+
+// TestIAMPolicyCreateName_RefusedWhenNoPathCarriesIt: the server accepts any
+// non-empty name, and a policy whose name no path can carry could not be read
+// or deleted over REST, so Create refuses the names the other methods refuse.
+func TestIAMPolicyCreateName_RefusedWhenNoPathCarriesIt(t *testing.T) {
+	create := iamPolicyCreateRequest
+	for _, name := range []string{".", "..", "a/..", "./a", "a//b", "a/", "/"} {
+		t.Run("refused "+name, func(t *testing.T) {
+			requireRefusedBeforeTheWire(t, create(name), "name "+strconv.Quote(name)+" cannot be used as a path segment")
+		})
+	}
+	for _, name := range []string{"a.b", "...", "p1"} {
+		t.Run("sent "+name, func(t *testing.T) {
+			tc := create(name)
+			rec := &policyBodyRecorder{}
+			a, _ := adapterAgainst(t, rec.handler(t, tc.reply))
+			if err := a.Connection().Invoke(context.Background(), tc.grpcMethod, tc.req, tc.resp); err != nil {
+				t.Fatalf("Invoke: %v", err)
+			}
+			if got, want := string(rec.body["name"]), strconv.Quote(name); got != want {
+				t.Errorf("name = %s, want %s", got, want)
+			}
+		})
+	}
+}
+
+// TestIAMPolicyName_InvalidUTF8Refused: Create sends the name as a JSON
+// string, in which bytes that are not UTF-8 would be replaced, and the other
+// methods send it in the path, which carries them as they are. Every method
+// refuses such a name before anything is sent, so they all name one policy. A
+// valid name with characters outside ASCII arrives unchanged.
+func TestIAMPolicyName_InvalidUTF8Refused(t *testing.T) {
+	for _, name := range []string{"caf\xe9", "\xff", "a\xc3", "\xed\xa0\x80", "../\xff"} {
+		create := iamPolicyCreateRequest(name)
+		t.Run(create.name+" "+strconv.Quote(name), func(t *testing.T) {
+			requireRefusedBeforeTheWire(t, create, "name "+strconv.Quote(name)+" is not valid UTF-8")
+		})
+		for _, tc := range iamPolicyNameRequests(name) {
+			t.Run(tc.name+" "+strconv.Quote(name), func(t *testing.T) {
+				requireRefusedBeforeTheWire(t, tc, "policy_name "+strconv.Quote(name)+" is not valid UTF-8")
+			})
+		}
+	}
+	for _, name := range []string{"café", "方針", "\U0001F512", "a\u2028b", "\uFFFD", "<&>"} {
+		create := iamPolicyCreateRequest(name)
+		t.Run(create.name+" sent "+strconv.Quote(name), func(t *testing.T) {
+			rec := &policyBodyRecorder{}
+			a, _ := adapterAgainst(t, rec.handler(t, create.reply))
+			if err := a.Connection().Invoke(context.Background(), create.grpcMethod, create.req, create.resp); err != nil {
+				t.Fatalf("Invoke: %v", err)
+			}
+			var got string
+			if err := json.Unmarshal(rec.body["name"], &got); err != nil {
+				t.Fatalf("name %s is not a JSON string: %v", rec.body["name"], err)
+			}
+			if got != name {
+				t.Errorf("name = %q, want %q", got, name)
+			}
+		})
+		for _, tc := range iamPolicyNameRequests(name) {
+			t.Run(tc.name+" sent "+strconv.Quote(name), func(t *testing.T) {
+				rec := &policyBodyRecorder{}
+				a, _ := adapterAgainst(t, rec.handler(t, tc.reply))
+				if err := a.Connection().Invoke(context.Background(), tc.grpcMethod, tc.req, tc.resp); err != nil {
+					t.Fatalf("Invoke: %v", err)
+				}
+				if want := "/api/v1/iam/tenants/t1/policies/" + name; rec.path != want {
+					t.Errorf("path = %q, want %q", rec.path, want)
+				}
+			})
+		}
+	}
+}
+
+// TestIAMPolicyEmptyName_RefusedBeforeTheWire: Create has the name in its body
+// only, so its check refuses an empty one. The route of the other methods
+// refuses it as a path parameter that is not set.
+func TestIAMPolicyEmptyName_RefusedBeforeTheWire(t *testing.T) {
+	create := iamPolicyCreateRequest("")
+	t.Run(create.name, func(t *testing.T) {
+		requireRefusedBeforeTheWire(t, create, "name is not set")
+	})
+	for _, tc := range iamPolicyNameRequests("") {
+		t.Run(tc.name, func(t *testing.T) {
+			requireRefusedBeforeTheWire(t, tc, "requires non-zero policy_name for templated REST route")
+		})
+	}
+}
+
+// iamPolicySpecRequests builds, for each method that sends a policy
+// document, the request that carries spec.
+func iamPolicySpecRequests(spec []byte) []iamPolicyRouteCase {
+	return []iamPolicyRouteCase{
+		{
+			name:       "CreatePolicy",
+			grpcMethod: platformv1.PlatformIAMService_CreatePolicy_FullMethodName,
+			req:        &platformv1.CreateIAMPolicyRequest{TenantId: "t1", Name: "p1", SpecYaml: spec},
+			resp:       &platformv1.IAMPolicyResponse{},
+			reply:      iamPolicyReply,
+		},
+		{
+			name:       "UpdatePolicy",
+			grpcMethod: platformv1.PlatformIAMService_UpdatePolicy_FullMethodName,
+			req:        &platformv1.UpdateIAMPolicyRequest{TenantId: "t1", PolicyName: "p1", SpecYaml: spec},
+			resp:       &platformv1.IAMPolicyResponse{},
+			reply:      iamPolicyReply,
+		},
+		{
+			name:       "ValidatePolicy",
+			grpcMethod: platformv1.PlatformIAMService_ValidatePolicy_FullMethodName,
+			req:        &platformv1.ValidateIAMPolicyRequest{TenantId: "t1", SpecYaml: spec},
+			resp:       &platformv1.ValidateIAMPolicyResponse{},
+			reply:      `{"valid":true}`,
+		},
+	}
+}
+
+// TestIAMPolicySpecYAML_InvalidUTF8Refused: the document travels as a JSON
+// string, in which bytes that are not UTF-8 would be replaced, so such a
+// document is refused before anything is sent. A valid document with
+// characters outside ASCII arrives unchanged.
+func TestIAMPolicySpecYAML_InvalidUTF8Refused(t *testing.T) {
+	for _, tc := range iamPolicySpecRequests([]byte("rules: [] # caf\xe9\n")) {
+		t.Run(tc.name+" invalid", func(t *testing.T) {
+			requireRefusedBeforeTheWire(t, tc, "spec_yaml is not valid UTF-8")
+		})
+	}
+	const doc = "rules: [] # café, 方針, \U0001F512, \u2028, \uFFFD <&>\n"
+	for _, tc := range iamPolicySpecRequests([]byte(doc)) {
+		t.Run(tc.name+" valid", func(t *testing.T) {
+			rec := &policyBodyRecorder{}
+			a, _ := adapterAgainst(t, rec.handler(t, tc.reply))
+			if err := a.Connection().Invoke(context.Background(), tc.grpcMethod, tc.req, tc.resp); err != nil {
+				t.Fatalf("Invoke: %v", err)
+			}
+			var got string
+			if err := json.Unmarshal(rec.body["spec_yaml"], &got); err != nil {
+				t.Fatalf("spec_yaml %s is not a JSON string: %v", rec.body["spec_yaml"], err)
+			}
+			if got != doc {
+				t.Errorf("spec_yaml = %q, want %q", got, doc)
 			}
 		})
 	}

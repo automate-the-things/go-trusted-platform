@@ -35,7 +35,7 @@ layer via the netlinkOps interface to avoid requiring root privileges.
 Usage:
 
 	mgr := tunnel.NewManager(logger)
-	defer mgr.Close()
+	defer mgr.Close(ctx)
 
 	err := mgr.EnsureTunnel(ctx, tunnel.TunnelConfig{
 		Name:     "gre1",

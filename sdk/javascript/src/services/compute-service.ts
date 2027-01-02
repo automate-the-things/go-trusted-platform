@@ -115,22 +115,23 @@ function logPageQuery(request: ReadVMLogsRequest): QueryParams {
   };
 }
 
-const LOG_POSITION_GONE = 'log position is gone: the oldest position left is ';
+/** The reason in the error body of a log read whose position is gone. */
+const LOG_POSITION_GONE = 'LOG_POSITION_GONE';
 
 /**
  * Returns the oldest position left when a log page was refused because its
  * cursor names a part of the log that is no longer kept, and undefined for any
  * other error. Pass it as the `cursor` of the next read to go on from there.
+ * It reads the reason and the position in the error details, not the message.
  */
 export function oldestLogPosition(
-  error: Pick<ApiErrorResponse, 'message'> | undefined
+  error: Pick<ApiErrorResponse, 'message' | 'details'> | undefined
 ): string | undefined {
-  const message = error?.message ?? '';
-  const at = message.indexOf(LOG_POSITION_GONE);
-  if (at < 0) {
+  if (error?.details?.reason !== LOG_POSITION_GONE) {
     return undefined;
   }
-  return message.slice(at + LOG_POSITION_GONE.length) || undefined;
+  const oldest = error.details.context?.oldest_position;
+  return typeof oldest === 'string' && oldest !== '' ? oldest : undefined;
 }
 
 /**

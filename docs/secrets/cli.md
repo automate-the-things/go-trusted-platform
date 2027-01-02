@@ -188,14 +188,14 @@ platformctl bootstrap secrets migrate --config /etc/trusted-platform/config.yaml
    (regex plus an indentation-aware nested scan), then separately for `file://`.
 2. **Resolve** each — `env://` and `file://` only; see §6.
 3. **Encrypt** each resolved value with `kmsClient.EncryptDomain(ctx, keyID,
-   value, []byte(kmsPath), nil)`. The output calls this step "store"; the
-   ciphertext is discarded.
+   value, []byte(kmsPath), nil)`. The ciphertext is discarded, and the output
+   warns that the values are not stored, also with `--dry-run`.
 4. **Back up** the config file unless `--no-backup`. The copy lies beside it as
    `<name>.<YYYYMMDD-HHMMSS>.backup<ext>` (UTC), with mode `0600`.
 5. **Rewrite** the YAML nodes to `kms://config/<dotted.path.with.slashes>`,
    atomically. **If the rewrite fails and a backup exists, it is restored.**
 6. **Verify** by encrypting a probe value for each new path.
-7. **Summarise**: total, resolved, stored, verified, skipped-already-KMS,
+7. **Summarise**: total, resolved, encrypted, verified, skipped-already-KMS,
    failed, plus the backup path.
 
 `bmc.password` becomes `kms://config/bmc/password`.

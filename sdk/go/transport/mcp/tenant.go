@@ -235,6 +235,7 @@ type tenantWire struct {
 	DisplayName    string                   `json:"display_name"`
 	State          string                   `json:"state"`
 	IsolationClass string                   `json:"isolation_class"`
+	VRF            *platformv1.TenantVRF    `json:"vrf"`
 	DekPath        string                   `json:"dek_path"`
 	ComputeQuota   *platformv1.ComputeQuota `json:"compute_quota"`
 	NetworkQuota   *platformv1.NetworkQuota `json:"network_quota"`
@@ -260,6 +261,7 @@ func (w *tenantWire) toPb() (*platformv1.Tenant, error) {
 		DisplayName:    w.DisplayName,
 		State:          state,
 		IsolationClass: tenantIsolationClassesByName[w.IsolationClass],
+		Vrf:            w.VRF,
 		DekPath:        w.DekPath,
 		ComputeQuota:   w.ComputeQuota,
 		NetworkQuota:   w.NetworkQuota,
