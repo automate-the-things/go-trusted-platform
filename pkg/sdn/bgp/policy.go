@@ -14,11 +14,17 @@
 package bgp
 
 import (
+	"context"
+	"log/slog"
+	"maps"
 	"math"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	api "github.com/osrg/gobgp/v4/api"
 	gobgp "github.com/osrg/gobgp/v4/pkg/packet/bgp"
@@ -49,8 +55,20 @@ import (
 // global assignment made once at Start keeps resolving to the current
 // statements: GoBGP's SetPolicies re-applies the existing assignments by
 // name after it reloads the definitions.
+//
+// The export gate. A speaker with a route owner advertises a learned unicast
+// route only while the owner names it installed. Each peer then has a second
+// pair of prefix sets, which hold the installed prefixes its allowlist
+// matches, and only their statements accept a learned path; the allowlist
+// statements accept only paths the speaker originates. The sets start empty,
+// before the first session. EVPN is not gated. GoBGP evaluates a changed set
+// for the next update of a path only, so applyInstalled asks for an outbound
+// soft reset after it.
 
 const (
+	// allPeers is GoBGP's name for every peer in a reset request.
+	allPeers = "all"
+
 	// policyPrefixImport and policyPrefixExport name the two global
 	// policies, and prefix every per-peer statement and defined set.
 	policyPrefixImport = "tp-import"
@@ -105,7 +123,6 @@ func (s *Speaker) policySet() (*api.SetPoliciesRequest, error) {
 		return req, nil
 	}
 
-	announce := s.announcePrefixes()
 	for i := range s.config.Neighbors {
 		n := &s.config.Neighbors[i]
 		neighbors := &api.DefinedSet{
@@ -115,10 +132,7 @@ func (s *Speaker) policySet() (*api.SetPoliciesRequest, error) {
 		}
 		req.DefinedSets = append(req.DefinedSets, neighbors)
 
-		exportAllow := n.Policy.ExportAllow
-		if len(exportAllow) == 0 {
-			exportAllow = announce
-		}
+		exportAllow := s.exportAllow(n)
 		for _, dir := range []peerDirection{
 			{
 				name:          policyName(policyPrefixImport, n.Address),
@@ -134,10 +148,15 @@ func (s *Speaker) policySet() (*api.SetPoliciesRequest, error) {
 				routeTargets:  n.Policy.ExportRouteTargets,
 				attributes:    n.Policy.Export,
 				defaultAccept: n.Policy.ExportDefaultAccept,
+				gated:         s.routeOwner != nil,
 				policy:        exportPolicy,
 			},
 		} {
 			sets := prefixDefinedSetsByFamily(dir.name+prefixSetSuffix, dir.prefixes)
+			var installed []*api.DefinedSet
+			if dir.gated {
+				installed = prefixDefinedSetsByFamily(dir.name+installedSetSuffix, s.installedFor(dir.prefixes, dir.defaultAccept))
+			}
 			rts, err := routeTargetDefinedSet(dir.name+routeTargetSuffix, dir.routeTargets)
 			if err != nil {
 				return nil, err
@@ -145,9 +164,9 @@ func (s *Speaker) policySet() (*api.SetPoliciesRequest, error) {
 			if rts != nil {
 				sets = append(sets, rts)
 			}
-			req.DefinedSets = append(req.DefinedSets, sets...)
+			req.DefinedSets = append(append(req.DefinedSets, sets...), installed...)
 			dir.policy.Statements = append(dir.policy.Statements,
-				peerStatements(dir, neighbors.GetName(), sets, s.addressFamilyToAPI(AFamilyEVPN), s.config.ASN)...)
+				peerStatements(dir, neighbors.GetName(), sets, installed, s.addressFamilyToAPI(AFamilyEVPN), s.config.ASN)...)
 		}
 	}
 	return req, nil
@@ -160,7 +179,9 @@ type peerDirection struct {
 	routeTargets  []string
 	attributes    *PeerAttributesConfig
 	defaultAccept bool
-	policy        *api.Policy
+	// gated accepts a learned unicast path only from the installed sets.
+	gated  bool
+	policy *api.Policy
 }
 
 // globalAssignments assigns the two global policies to the global RIB with
@@ -180,6 +201,166 @@ func globalAssignments() []*api.PolicyAssignment {
 			DefaultAction: api.RouteAction_ROUTE_ACTION_REJECT,
 		},
 	}
+}
+
+// installedSetSuffix names the prefix sets of the export gate.
+const installedSetSuffix = "-installed"
+
+// exportGateWait is how long the gate gathers changes before it applies them.
+// It starts with the first change after a quiet time, so a peer sees at most
+// one pass of its routes in that time.
+const exportGateWait = time.Second
+
+// exportGate gathers the prefixes the route owner names installed and hands
+// them on in batches: a changed prefix set costs an outbound soft reset of
+// every peer.
+type exportGate struct {
+	logger *slog.Logger
+	mu     sync.Mutex
+	// installed is the newest set.
+	installed map[netip.Prefix]struct{}
+	// changed holds one token after a change.
+	changed chan struct{}
+}
+
+func newExportGate(logger *slog.Logger) *exportGate {
+	return &exportGate{logger: logger, installed: make(map[netip.Prefix]struct{}), changed: make(chan struct{}, 1)}
+}
+
+// set records whether the route of one prefix is installed.
+func (g *exportGate) set(prefix netip.Prefix, installed bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if _, held := g.installed[prefix]; held == installed {
+		return
+	}
+	if installed {
+		g.installed[prefix] = struct{}{}
+	} else {
+		delete(g.installed, prefix)
+	}
+	g.notify()
+}
+
+// replace makes installed the whole set. The gate keeps the map.
+func (g *exportGate) replace(installed map[netip.Prefix]struct{}) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if maps.Equal(g.installed, installed) {
+		return
+	}
+	g.installed = installed
+	g.notify()
+}
+
+func (g *exportGate) notify() {
+	select {
+	case g.changed <- struct{}{}:
+	default:
+	}
+}
+
+// run applies the set until ctx ends: exportGateWait after the first change,
+// with every change of that time. A set that could not be applied is tried
+// again after the same wait.
+func (g *exportGate) run(ctx context.Context, apply func(context.Context, map[netip.Prefix]struct{}) error) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-g.changed:
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(exportGateWait):
+		}
+		select {
+		case <-g.changed:
+		default:
+		}
+		g.mu.Lock()
+		installed := maps.Clone(g.installed)
+		g.mu.Unlock()
+		if err := apply(ctx, installed); err != nil && ctx.Err() == nil {
+			g.logger.Warn("bgp: the installed routes did not reach the export policy, trying again", slog.Any("error", err))
+			g.notify()
+		}
+	}
+}
+
+// matches reports whether the entry covers prefix, by the rule GoBGP applies
+// to the entry in a prefix set.
+func (m PrefixMatch) matches(prefix netip.Prefix) bool {
+	longest := max(m.Prefix.Bits(), int(m.MaxLength))
+	return m.Prefix.Contains(prefix.Addr()) && prefix.Bits() >= m.Prefix.Bits() && prefix.Bits() <= longest
+}
+
+// exportAllow returns the prefixes n may be sent: its export allowlist, or
+// the speaker's own Announce prefixes when it has none.
+func (s *Speaker) exportAllow(n *NeighborConfig) []PrefixMatch {
+	if len(n.Policy.ExportAllow) > 0 {
+		return n.Policy.ExportAllow
+	}
+	return s.announcePrefixes()
+}
+
+// admitsInstalled reports whether an installed prefix may be sent to a peer
+// with this allowlist.
+func admitsInstalled(allow []PrefixMatch, defaultAccept bool, prefix netip.Prefix) bool {
+	return defaultAccept || slices.ContainsFunc(allow, func(m PrefixMatch) bool { return m.matches(prefix) })
+}
+
+// installedFor returns the applied installed prefixes that may be sent to a
+// peer with this allowlist, as exact-match entries. Callers hold s.mu.
+func (s *Speaker) installedFor(allow []PrefixMatch, defaultAccept bool) []PrefixMatch {
+	out := make([]PrefixMatch, 0, len(s.installed))
+	for prefix := range s.installed {
+		if admitsInstalled(allow, defaultAccept, prefix) {
+			out = append(out, PrefixMatch{Prefix: prefix})
+		}
+	}
+	slices.SortFunc(out, func(a, b PrefixMatch) int { return comparePrefixes(a.Prefix, b.Prefix) })
+	return out
+}
+
+// applyInstalled puts installed into the export policy and asks for one
+// outbound soft reset, which sends what entered the sets and withdraws what
+// left them. A change that no peer may be sent asks for none.
+func (s *Speaker) applyInstalled(ctx context.Context, installed map[netip.Prefix]struct{}) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	before := s.installed
+	s.installed = installed
+	for i := range s.config.Neighbors {
+		if s.resetOwed {
+			break
+		}
+		n := &s.config.Neighbors[i]
+		allow := s.exportAllow(n)
+		differs := func(a, b map[netip.Prefix]struct{}) bool {
+			for prefix := range a {
+				if _, held := b[prefix]; !held && admitsInstalled(allow, n.Policy.ExportDefaultAccept, prefix) {
+					return true
+				}
+			}
+			return false
+		}
+		s.resetOwed = differs(before, installed) || differs(installed, before)
+	}
+	if !s.resetOwed {
+		return nil
+	}
+	if err := s.installPolicies(ctx); err != nil {
+		return err
+	}
+	if err := s.server.ResetPeer(ctx, &api.ResetPeerRequest{
+		Address: allPeers, Soft: true, Direction: api.ResetPeerRequest_DIRECTION_OUT,
+	}); err != nil {
+		return &ErrServerOperationFailed{Operation: "reset_peers", Cause: err}
+	}
+	s.resetOwed = false
+	return nil
 }
 
 // announcePrefixes returns the configured Announce prefixes as exact-match
@@ -341,7 +522,12 @@ func parseRouteTarget(rt string) (gobgp.ExtendedCommunityInterface, error) {
 // statement is restricted to evpn (the l2vpn-evpn family), so a unicast
 // path carrying a route target is not admitted by it. Anything no statement
 // accepts falls through to the reject default.
-func peerStatements(dir peerDirection, neighborSet string, sets []*api.DefinedSet, evpn *api.Family, localASN uint32) []*api.Statement {
+//
+// In a gated direction the prefix statements and the accept-by-default match
+// only paths the speaker originates, and one statement per installed set
+// accepts the learned ones. Accept-by-default then names evpn on its own,
+// which is not gated.
+func peerStatements(dir peerDirection, neighborSet string, sets, installed []*api.DefinedSet, evpn *api.Family, localASN uint32) []*api.Statement {
 	forPeer := func() *api.Conditions {
 		return &api.Conditions{NeighborSet: &api.MatchSet{Type: api.MatchSet_TYPE_ANY, Name: neighborSet}}
 	}
@@ -356,14 +542,29 @@ func peerStatements(dir peerDirection, neighborSet string, sets []*api.DefinedSe
 		switch set.GetDefinedType() {
 		case api.DefinedType_DEFINED_TYPE_PREFIX:
 			cond.PrefixSet = &api.MatchSet{Type: api.MatchSet_TYPE_ANY, Name: set.GetName()}
+			if dir.gated {
+				cond.RouteType = api.Conditions_ROUTE_TYPE_LOCAL
+			}
 		case api.DefinedType_DEFINED_TYPE_EXT_COMMUNITY:
 			cond.AfiSafiIn = []*api.Family{evpn}
 			cond.ExtCommunitySet = &api.MatchSet{Type: api.MatchSet_TYPE_ANY, Name: set.GetName()}
 		}
 		out = append(out, &api.Statement{Name: set.GetName() + "-accept", Conditions: cond, Actions: accept})
 	}
+	for _, set := range installed {
+		cond := forPeer()
+		cond.PrefixSet = &api.MatchSet{Type: api.MatchSet_TYPE_ANY, Name: set.GetName()}
+		out = append(out, &api.Statement{Name: set.GetName() + "-accept", Conditions: cond, Actions: accept})
+	}
 	if dir.defaultAccept {
-		out = append(out, &api.Statement{Name: dir.name + "-default-accept", Conditions: forPeer(), Actions: accept})
+		cond := forPeer()
+		if dir.gated {
+			cond.RouteType = api.Conditions_ROUTE_TYPE_LOCAL
+			learnedEVPN := forPeer()
+			learnedEVPN.AfiSafiIn = []*api.Family{evpn}
+			out = append(out, &api.Statement{Name: dir.name + "-default-accept-evpn", Conditions: learnedEVPN, Actions: accept})
+		}
+		out = append(out, &api.Statement{Name: dir.name + "-default-accept", Conditions: cond, Actions: accept})
 	}
 	return out
 }
