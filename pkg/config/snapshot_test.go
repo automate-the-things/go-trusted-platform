@@ -266,6 +266,45 @@ func TestConfigTree_MarshalJSON_StringifiesDistinctKeys(t *testing.T) {
 	}
 }
 
+// Nil and empty containers stay apart: nil is JSON null, empty is {} or [].
+func TestConfigTree_JSONTree_KeepsNilAndEmpty(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		in   interface{}
+		json string
+	}{
+		{"nil map", map[string]interface{}(nil), "null"},
+		{"nil list", []interface{}(nil), "null"},
+		{"empty map", map[string]interface{}{}, "{}"},
+		{"empty list", []interface{}{}, "[]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tree, err := ConfigTree{Tree: map[string]interface{}{"k": tc.in}}.JSONTree()
+			if err != nil {
+				t.Fatalf("JSONTree: %v", err)
+			}
+			if !reflect.DeepEqual(tree["k"], tc.in) {
+				t.Errorf("JSONTree value = %#v, want %#v", tree["k"], tc.in)
+			}
+			body, err := json.Marshal(tree)
+			if err != nil {
+				t.Fatalf("Marshal: %v", err)
+			}
+			if want := `{"k":` + tc.json + `}`; string(body) != want {
+				t.Errorf("JSON = %s, want %s", body, want)
+			}
+		})
+	}
+
+	tree, err := ConfigTree{}.JSONTree()
+	if err != nil {
+		t.Fatalf("JSONTree of a nil tree: %v", err)
+	}
+	if tree != nil {
+		t.Errorf("JSONTree of a nil tree = %#v, want nil", tree)
+	}
+}
+
 func TestIsSecretKey(t *testing.T) {
 	secrets := []string{"password", "PASSWORD", "api_key", "Token", "client_secret", "pin"}
 	for _, k := range secrets {
