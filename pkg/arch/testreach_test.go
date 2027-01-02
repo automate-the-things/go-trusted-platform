@@ -723,12 +723,17 @@ func TestInternalPackagesAreInEveryList(t *testing.T) {
 }
 
 // TestDiscoveryListsReadsEachBranch pins that a recipe split by make
-// conditionals gives one list for each branch, with that branch's roots only.
+// conditionals gives one list for each branch, with that branch's roots only,
+// and that a branch has the shared discovery's roots when it expands it.
 func TestDiscoveryListsReadsEachBranch(t *testing.T) {
 	const (
 		complete = "\tgo test $$(go list ./pkg/... ./cmd/... ./internal/...)\n"
 		partial  = "\tgo test $$(go list ./pkg/... ./cmd/...)\n"
 		next     = "\n.PHONY: other\nother:\n\tgo list ./other/...\n"
+
+		expands       = "\t$(" + sharedDiscovery + "); go test $$pkgs\n"
+		sharedAll     = "\n" + sharedDiscovery + " = \\\n" + complete
+		sharedPartial = "\n" + sharedDiscovery + " = \\\n" + partial
 	)
 	all := []string{"pkg", "cmd", "internal"}
 	noInternal := []string{"pkg", "cmd"}
@@ -760,6 +765,14 @@ func TestDiscoveryListsReadsEachBranch(t *testing.T) {
 		{"conditional around the rule", "ifdef P\ntest:\n" + complete + "else\n" + partial + "endif\n",
 			[]discoveryList{{"test", 2, all}}},
 		{"no discovery", "test:\nifdef P\n\t@echo p\nelse\n\t@echo q\nendif\n" + next, nil},
+		{"both branches expand the shared discovery", "test:\nifneq ($(P),)\n" + expands + "\t@echo p\nelse\n# note\n" + expands + "endif\n" + sharedAll,
+			[]discoveryList{{"test", 2, all}, {"test", 5, all}, {sharedDiscovery, 10, all}}},
+		{"one branch expands the shared discovery", "test:\nifneq ($(P),)\n" + expands + "else\n" + partial + "endif\n" + sharedAll,
+			[]discoveryList{{"test", 2, all}, {"test", 4, noInternal}, {sharedDiscovery, 8, all}}},
+		{"the shared discovery lacks internal", "test:\nifneq ($(P),)\n" + complete + "else\n" + expands + "endif\n" + sharedPartial,
+			[]discoveryList{{"test", 2, all}, {"test", 4, noInternal}, {sharedDiscovery, 8, noInternal}}},
+		{"a comment names the shared discovery", "test:\nifneq ($(P),)\n" + complete + "else\n\t# $(" + sharedDiscovery + ")\n\t@echo q\nendif\n" + sharedAll,
+			[]discoveryList{{"test", 2, all}, {"test", 4, nil}, {sharedDiscovery, 9, all}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require.Equal(t, tc.want, discoveryLists(tc.makefile))

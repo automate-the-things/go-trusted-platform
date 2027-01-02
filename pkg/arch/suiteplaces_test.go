@@ -91,7 +91,7 @@ type scriptRun struct {
 var scriptRuns = []scriptRun{
 	{"test-scripts", "scripts/template-suites.sh", regexp.MustCompile(`^testdata/[^/]*-tests\.py$`)},
 	{"test-scripts", "scripts/repro-compare_test.sh", regexp.MustCompile(`^scripts/repro-compare_test\.sh$`)},
-	{"test-webui", "scripts/build-webui_test.sh", regexp.MustCompile(`^(scripts/build-webui_test\.sh|pkg/webserver/embed/embed_web_test\.go)$`)},
+	{"test-webui", "scripts/build-webui_test.sh", regexp.MustCompile(`^(scripts/build-webui_test\.sh|pkg/webserver/embed/embed_web_test\.go|pkg/webservice/console_test\.go)$`)},
 	{"check-devcontainer-goproxy", "scripts/devcontainer-goproxy-test.sh", regexp.MustCompile(`^scripts/devcontainer-goproxy-test\.sh$`)},
 	{"test-sdk-js", "npm test", regexp.MustCompile(`^sdk/javascript/src/.*\.(test|spec)\.ts$`)},
 }
