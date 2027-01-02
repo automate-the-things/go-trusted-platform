@@ -149,6 +149,13 @@ type RIB struct {
 	// notifications is the running watch of the kernel, read by watchers.
 	notifications kernelWatch
 	watchers      sync.WaitGroup
+	// suspected: a notification read since the queue was last empty could
+	// mean a lost route, and with linkSuspected a link that took it.
+	suspected, linkSuspected bool
+	// ownPuts and ownDeletes are the writes of rib whose notifications may
+	// still wait. The queue once empty, there are none.
+	ownPuts    map[ownWrite]struct{}
+	ownDeletes map[ownWrite]int
 	// uncompared: a comparison with the kernel's routes is due at compareAt,
 	// and a second one after it if compareAgain is set.
 	uncompared, compareAgain bool
@@ -241,6 +248,8 @@ func newRIB(cfg Config, nl netlinkOps, clk clock) (*RIB, error) {
 		originated: map[Producer][]netip.Prefix{},
 		changedAt:  map[Producer]map[Family]time.Duration{},
 		evidence:   map[Producer]*evidence{},
+		ownPuts:    map[ownWrite]struct{}{},
+		ownDeletes: map[ownWrite]int{},
 	}, nil
 }
 
@@ -355,8 +364,11 @@ func (r *RIB) StartSession(p Producer) (Session, error) {
 	if err := r.knownLocked(p); err != nil {
 		return Session{}, err
 	}
-	if r.registered[p] {
-		// Not lost: nothing shows when the earlier session ended.
+	// The watcher may not have read a change that was made before this
+	// registration, and a loss sent later does not undo the answer.
+	if !r.readAllLocked() || r.registered[p] {
+		// Not read to the end, or not lost: then nothing shows when the
+		// earlier session ended.
 		r.forgetLocked(p)
 	}
 	// A recovery deadline that has passed holds although its timer is late.
@@ -383,8 +395,14 @@ func (r *RIB) Lost(p Producer) error {
 	delete(r.registered, p)
 	r.endFeedsLocked(p, &ErrNotRegistered{Producer: p})
 	r.markStaleLocked(p)
+	// The evidence begins with an empty queue: until then the kernel may
+	// drop notifications without a word.
+	read := r.readAllLocked()
 	now := r.clock.now()
 	r.openEvidenceLocked(p, now)
+	if !read {
+		r.forgetLocked(p)
+	}
 	r.record.lose(p, now)
 	r.settleLocked()
 	return nil
@@ -524,7 +542,7 @@ func (r *RIB) change(p Producer, routes []Route, rules []Rule, table *int) ([]Ro
 		r.routes[key][p] = &entry{route: route}
 		touched, named[key] = append(touched, key), true
 	}
-	r.sentLocked(p, named, table)
+	r.sentLocked(p, named)
 	kernel := &kernelView{rib: r}
 	for _, key := range touched {
 		errs = append(errs, r.reconcileLocked(key, kernel))
@@ -535,7 +553,7 @@ func (r *RIB) change(p Producer, routes []Route, rules []Rule, table *int) ([]Ro
 		errs = append(errs, r.addRuleLocked(p, rule))
 	}
 	if table != nil {
-		errs = append(errs, r.removeLocked(p, kernel,
+		errs = append(errs, r.giveUpLocked(p, kernel,
 			func(key RouteKey, _ *entry) bool { return key.Table == *table && !named[key] },
 			func(rule Rule, _ bool) bool { return rule.Table == *table && !namedRules[rule] }))
 	}
@@ -561,8 +579,7 @@ func (r *RIB) WithdrawRoutes(p Producer, keys []RouteKey, rules []Rule) error {
 	for _, key := range keys {
 		named[key] = true
 	}
-	r.withdrawnLocked(p, named)
-	return r.removeLocked(p, &kernelView{rib: r},
+	return r.giveUpLocked(p, &kernelView{rib: r},
 		func(key RouteKey, _ *entry) bool { return named[key] },
 		func(rule Rule, _ bool) bool { return slices.Contains(rules, rule) })
 }
@@ -731,6 +748,9 @@ func (r *RIB) deleteRoute(key RouteKey, metric int, p Producer) error {
 	if err != nil && !errors.Is(err, unix.ESRCH) {
 		return &ErrKernel{Operation: "delete", Subject: "route " + key.Prefix.String(), Cause: err}
 	}
+	if err == nil {
+		r.ownDeleteLocked(key, metric, p)
+	}
 	return nil
 }
 
@@ -761,6 +781,7 @@ func (r *RIB) putLocked(key RouteKey, p Producer, route Route, metric int, kerne
 		r.installed[key] = map[int]Producer{}
 	}
 	r.installed[key][metric] = p
+	r.ownPuts[ownWrite{kernelKey{RouteKey: key, metric: metric}, p.protocol()}] = struct{}{}
 	return nil
 }
 

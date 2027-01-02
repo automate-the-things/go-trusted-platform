@@ -4168,7 +4168,7 @@ type WatchInstalledResponse_Removed struct {
 
 type WatchInstalledResponse_PreservedLost struct {
 	// preserved_lost is a family of RegisterResponse.preserved whose kernel
-	// routes changed since. It is sent once and never taken back.
+	// routes changed since. Each stream sends it once; it is never taken back.
 	PreservedLost AddressFamily `protobuf:"varint,5,opt,name=preserved_lost,json=preservedLost,proto3,enum=gatewayd.ipc.v1.AddressFamily,oneof"`
 }
 

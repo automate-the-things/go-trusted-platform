@@ -15,8 +15,10 @@ package rib
 
 import (
 	"errors"
+	"maps"
 	"net"
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 
@@ -56,7 +58,12 @@ const unadvertised = "10.77.0.0/16"
 
 func inSync(t *testing.T, kernel ...netlink.Route) *preservedLife {
 	t.Helper()
-	nl := &fakeNetlink{routes: append([]netlink.Route{inKernel(announced, "192.0.2.9", unix.RTPROT_STATIC, 0)}, kernel...)}
+	return inSyncOn(t, &fakeNetlink{routes: kernel})
+}
+
+func inSyncOn(t *testing.T, nl *fakeNetlink) *preservedLife {
+	t.Helper()
+	nl.routes = append([]netlink.Route{inKernel(announced, "192.0.2.9", unix.RTPROT_STATIC, 0)}, nl.routes...)
 	clk := &fakeClock{at: time.Hour}
 	r, err := newRIB(configOf(Tunnels, BGP), nl, clk)
 	require.NoError(t, err)
@@ -273,6 +280,70 @@ func TestPreserved_EnobufsLosesEveryFamily(t *testing.T) {
 	assert.Equal(t, FeedEvent{Sequence: 6, PreservedLost: IPv6}, feed.read())
 }
 
+// TestPreserved_RegistrationReadsWhatWaits: a registration can come before the
+// watcher is woken for a change that was made earlier. The answer counts it.
+func TestPreserved_RegistrationReadsWhatWaits(t *testing.T) {
+	for name, tc := range map[string]struct {
+		waits func(*fakeWatch)
+		want  []Family
+	}{
+		"nothing":     {func(*fakeWatch) {}, []Family{IPv4, IPv6}},
+		"a deletion":  {func(w *fakeWatch) { w.send(told(true, routeKey(MainTable, announced))) }, []Family{IPv6}},
+		"lost notice": {func(w *fakeWatch) { w.fail(unix.ENOBUFS) }, nil},
+		"a change undone": {func(w *fakeWatch) {
+			w.send(bgpNotice(true, protocolBGP))
+			w.send(bgpNotice(false, protocolBGP))
+		}, []Family{IPv6}},
+		"one after another family's": {func(w *fakeWatch) {
+			w.send(told(true, routeKey(MainTable, dest6)))
+			w.send(told(true, routeKey(MainTable, announced)))
+		}, nil},
+		"more than it reads": {func(w *fakeWatch) { w.endless = true }, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := inSyncOn(t, &fakeNetlink{asleep: true})
+			l.lose()
+			tc.waits(l.nl.notices)
+			assert.Equal(t, tc.want, l.register().Preserved)
+		})
+	}
+}
+
+// TestPreserved_RegistrationFindsTheLostRoute: what a registration reads leads
+// to the same comparison with the kernel as what the watcher reads.
+func TestPreserved_RegistrationFindsTheLostRoute(t *testing.T) {
+	l := inSyncOn(t, &fakeNetlink{asleep: true})
+	l.lose()
+	l.nl.routes = l.nl.routes[:1]
+	l.nl.notices.send(bgpNotice(true, protocolBGP))
+	l.register()
+	list, err := l.ListRoutes()
+	require.NoError(t, err)
+	require.NotEmpty(t, list)
+	for _, st := range list {
+		assert.False(t, st.Installed, "%s", st.Route.Prefix)
+	}
+}
+
+// TestPreserved_LossReadsWhatWaits: notifications lost before the producer are
+// no gap that the evidence can begin in, as the kernel drops more of them
+// until the queue was empty once.
+func TestPreserved_LossReadsWhatWaits(t *testing.T) {
+	for name, waits := range map[string]func(*fakeWatch){
+		"lost notifications": func(w *fakeWatch) { w.fail(unix.ENOBUFS) },
+		"more than it reads": func(w *fakeWatch) { w.endless = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := inSyncOn(t, &fakeNetlink{asleep: true})
+			waits(l.nl.notices)
+			l.lose()
+			l.nl.notices.endless = false
+			assert.Empty(t, l.nl.notices.queue)
+			assert.Empty(t, l.register().Preserved)
+		})
+	}
+}
+
 func TestPreserved_NewRibPreservesNothing(t *testing.T) {
 	l := inSync(t)
 	l.lose()
@@ -397,6 +468,84 @@ func TestPreserved_LossIsSentOnceAndNeverTakenBack(t *testing.T) {
 	assert.NotNil(t, feed.read().Removed)
 }
 
+// events is what a feed opened now has waiting after its snapshot.
+func (l *preservedLife) events(f *feed) []FeedEvent {
+	l.t.Helper()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	require.NoError(l.t, f.ended)
+	require.True(l.t, f.snapshot[len(f.snapshot)-1].SnapshotEnd)
+	return slices.Clone(f.changes)
+}
+
+// TestPreserved_ReopenedFeedRepeatsTheLoss: a message that was queued may never
+// have reached the producer, so each new feed has the losses so far.
+func TestPreserved_ReopenedFeedRepeatsTheLoss(t *testing.T) {
+	behind := routeKey(MainTable, announced)
+	open := func(l *preservedLife) *feed {
+		f, err := l.openFeed(BGP)
+		require.NoError(l.t, err)
+		return f
+	}
+	want := []FeedEvent{{PreservedLost: IPv4}}
+	for name, over := range map[string]func(*preservedLife, *feed){
+		"closed before it was read": func(l *preservedLife, f *feed) { l.closeFeed(f) },
+		"ended as the producer was behind": func(l *preservedLife, f *feed) {
+			l.mu.Lock()
+			l.feedBound = 1
+			l.mu.Unlock()
+			_, err := l.AddRoutes(BGP, []Route{advertised(dest6, "2001:db8::2")}, nil)
+			require.NoError(l.t, err)
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			var behind *ErrFeedBehind
+			require.ErrorAs(l.t, f.ended, &behind)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := inSync(t)
+			l.lose()
+			require.Len(t, l.register().Preserved, 2)
+			first := open(l)
+			assert.Empty(t, l.events(first))
+			l.preservedNow(told(true, behind))
+			require.Equal(t, want, l.events(first))
+			over(l, first)
+			second := open(l)
+			assert.Equal(t, want, l.events(second))
+			l.closeFeed(second)
+			assert.Equal(t, want, l.events(open(l)))
+		})
+	}
+
+	t.Run("lost with no feed open", func(t *testing.T) {
+		l := inSync(t)
+		l.lose()
+		require.Len(t, l.register().Preserved, 2)
+		l.preservedNow(told(true, behind))
+		first := open(l)
+		assert.Equal(t, want, l.events(first))
+		l.closeFeed(first)
+		assert.Equal(t, want, l.events(open(l)))
+	})
+	t.Run("lost before the registration", func(t *testing.T) {
+		l := inSync(t)
+		l.lose()
+		l.preservedNow(told(true, behind))
+		// The answer to the registration said so.
+		require.Equal(t, []Family{IPv6}, l.register().Preserved)
+		assert.Empty(t, l.events(open(l)))
+	})
+	t.Run("in sync again", func(t *testing.T) {
+		l := inSync(t)
+		l.lose()
+		require.Len(t, l.register().Preserved, 2)
+		l.preservedNow(told(true, behind))
+		l.sync(announced)
+		assert.Empty(t, l.events(open(l)))
+	})
+}
+
 // TestPreserved_WithdrawalOfItsOwnIsNoLoss: the producer's requests take
 // their prefixes out of the evidence, a whole table's included.
 func TestPreserved_WithdrawalOfItsOwnIsNoLoss(t *testing.T) {
@@ -411,6 +560,85 @@ func TestPreserved_WithdrawalOfItsOwnIsNoLoss(t *testing.T) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	assert.Equal(t, map[Family]bool{IPv4: true, IPv6: true}, l.evidence[BGP].preserved)
+}
+
+// preservedNow is what rib holds as preserved for BGP after it has handled
+// the notices.
+func (l *preservedLife) preservedNow(notices ...kernelNotice) map[Family]bool {
+	l.t.Helper()
+	l.nl.notices.send(notices...)
+	l.processed()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return maps.Clone(l.evidence[BGP].preserved)
+}
+
+// TestPreserved_WithdrawalKeepsTheOriginatedWatch: a prefix the producer
+// originates is watched until the sync ends, whatever it withdraws.
+func TestPreserved_WithdrawalKeepsTheOriginatedWatch(t *testing.T) {
+	both, onlyIPv6 := map[Family]bool{IPv4: true, IPv6: true}, map[Family]bool{IPv6: true}
+	behind := routeKey(MainTable, announced)
+
+	t.Run("a route it does not hold", func(t *testing.T) {
+		l := inSync(t)
+		l.lose()
+		require.Len(t, l.register().Preserved, 2)
+		require.NoError(t, l.WithdrawRoutes(BGP, []RouteKey{behind}, nil))
+		assert.Equal(t, both, l.preservedNow())
+		assert.Equal(t, onlyIPv6, l.preservedNow(told(true, behind)))
+	})
+	t.Run("the route behind it", func(t *testing.T) {
+		l := inSync(t)
+		l.sync(dest)
+		l.lose()
+		require.Len(t, l.register().Preserved, 2)
+		// Sent again first: that alone is no change.
+		_, err := l.AddRoutes(BGP, []Route{advertised(dest, "192.0.2.1")}, nil)
+		require.NoError(t, err)
+		assert.Equal(t, both, l.preservedNow())
+		require.NoError(t, l.WithdrawRoutes(BGP, []RouteKey{destKey()}, nil))
+		assert.Equal(t, onlyIPv6, l.preservedNow())
+	})
+}
+
+// TestPreserved_RefusedWithdrawalKeepsTheWatch: a learned route is watched
+// until the kernel has given it up.
+func TestPreserved_RefusedWithdrawalKeepsTheWatch(t *testing.T) {
+	both, onlyIPv6 := map[Family]bool{IPv4: true, IPv6: true}, map[Family]bool{IPv6: true}
+	withdraw := map[string]func(*preservedLife) error{
+		"by key": func(l *preservedLife) error { return l.WithdrawRoutes(BGP, []RouteKey{destKey()}, nil) },
+		"by a whole table": func(l *preservedLife) error {
+			_, err := l.SyncRoutes(BGP, MainTable, []Route{advertised(dest6, "2001:db8::1")}, nil)
+			return err
+		},
+	}
+	for name, withdraw := range withdraw {
+		t.Run(name, func(t *testing.T) {
+			l := inSync(t)
+			l.lose()
+			require.Len(t, l.register().Preserved, 2)
+			l.setDelErr(unix.ENOBUFS)
+			require.ErrorIs(t, withdraw(l), unix.ENOBUFS)
+			assert.Equal(t, both, l.preservedNow())
+			assert.Equal(t, onlyIPv6, l.preservedNow(bgpNotice(true, protocolBGP)))
+		})
+		t.Run(name+", given up at the second request", func(t *testing.T) {
+			l := inSync(t)
+			l.lose()
+			require.Len(t, l.register().Preserved, 2)
+			l.setDelErr(unix.ENOBUFS)
+			require.ErrorIs(t, withdraw(l), unix.ENOBUFS)
+			l.setDelErr(nil)
+			require.NoError(t, withdraw(l))
+			assert.Equal(t, both, l.preservedNow(told(false, destKey())))
+		})
+	}
+}
+
+func (l *preservedLife) setDelErr(err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.nl.delErr = err
 }
 
 // TestPreserved_ResentRouteStaysEvidence: a notification can come after the
@@ -437,6 +665,102 @@ func TestPreserved_ResentRouteStaysEvidence(t *testing.T) {
 			assert.Equal(t, tc.want, l.evidence[BGP].preserved)
 		})
 	}
+}
+
+// bgpNoticeAt is bgpNotice for the route with the distance of an external or
+// an internal peer.
+func bgpNoticeAt(deleted, internal bool) kernelNotice {
+	notice := bgpNotice(deleted, protocolBGP)
+	notice.key.metric = BGP.distance(internal)
+	return notice
+}
+
+// TestPreserved_ChangedDistanceIsNoLoss: a route sent again with another
+// distance is a new kernel route, and rib deletes the old one. Only those two
+// writes are the producer's own.
+func TestPreserved_ChangedDistanceIsNoLoss(t *testing.T) {
+	const gone, internal = true, true
+	both, onlyIPv6 := map[Family]bool{IPv4: true, IPv6: true}, map[Family]bool{IPv6: true}
+	own := []kernelNotice{bgpNoticeAt(!gone, internal), bgpNoticeAt(gone, !internal)}
+	for name, tc := range map[string]struct {
+		before, after []kernelNotice
+		want          map[Family]bool
+	}{
+		"its own two writes":             {nil, nil, both},
+		"the new route deleted":          {nil, []kernelNotice{bgpNoticeAt(gone, internal)}, onlyIPv6},
+		"the old route deleted again":    {nil, []kernelNotice{bgpNoticeAt(gone, !internal)}, onlyIPv6},
+		"the old route added again":      {nil, []kernelNotice{bgpNoticeAt(!gone, !internal)}, onlyIPv6},
+		"the old route deleted before":   {[]kernelNotice{bgpNoticeAt(gone, !internal)}, nil, onlyIPv6},
+		"another program's in its place": {nil, []kernelNotice{told(false, destKey())}, onlyIPv6},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// The test reads the notifications itself, when all are there.
+			l := inSyncOn(t, &fakeNetlink{asleep: true})
+			l.lose()
+			require.Len(t, l.register().Preserved, 2)
+			route := advertised(dest, "192.0.2.1")
+			route.Internal = internal
+			missing, err := l.AddRoutes(BGP, []Route{route}, nil)
+			require.NoError(t, err)
+			require.Empty(t, missing)
+			l.nl.notices.send(slices.Concat(tc.before, own, tc.after)...)
+			assert.Equal(t, tc.want, l.preservedRead())
+
+			// The record of the two writes ends with the queue.
+			if tc.want[IPv4] {
+				l.nl.notices.send(own[1])
+				assert.Equal(t, onlyIPv6, l.preservedRead())
+			}
+		})
+	}
+
+	t.Run("the old route was gone already", func(t *testing.T) {
+		l := inSyncOn(t, &fakeNetlink{asleep: true})
+		l.lose()
+		require.Len(t, l.register().Preserved, 2)
+		// Another program deletes it, and then there is nothing to delete.
+		l.nl.routes = slices.DeleteFunc(l.nl.routes, func(r netlink.Route) bool { return prefixOf(&r).String() == dest })
+		route := advertised(dest, "192.0.2.1")
+		route.Internal = internal
+		_, err := l.AddRoutes(BGP, []Route{route}, nil)
+		require.NoError(t, err)
+		l.nl.notices.send(bgpNoticeAt(gone, !internal), bgpNoticeAt(!gone, internal))
+		assert.Equal(t, onlyIPv6, l.preservedRead())
+	})
+	t.Run("the new route was refused", func(t *testing.T) {
+		// Another program has the place of the new one, so none is left.
+		l := inSyncOn(t, &fakeNetlink{asleep: true, routes: []netlink.Route{
+			inKernel(dest, "192.0.2.9", unix.RTPROT_STATIC, BGP.distance(internal)),
+		}})
+		l.lose()
+		require.Len(t, l.register().Preserved, 2)
+		route := advertised(dest, "192.0.2.1")
+		route.Internal = internal
+		missing, err := l.AddRoutes(BGP, []Route{route}, nil)
+		require.NoError(t, err)
+		require.Len(t, missing, 1)
+		l.nl.notices.send(bgpNoticeAt(gone, !internal))
+		assert.Equal(t, onlyIPv6, l.preservedRead())
+	})
+	t.Run("just before the loss", func(t *testing.T) {
+		l := inSyncOn(t, &fakeNetlink{asleep: true})
+		route := advertised(dest, "192.0.2.1")
+		route.Internal = internal
+		_, err := l.AddRoutes(BGP, []Route{route}, nil)
+		require.NoError(t, err)
+		l.nl.notices.send(own...)
+		l.lose()
+		assert.Equal(t, []Family{IPv4, IPv6}, l.register().Preserved)
+	})
+}
+
+// preservedRead is preservedNow for a rib whose watcher sleeps.
+func (l *preservedLife) preservedRead() map[Family]bool {
+	l.t.Helper()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	require.True(l.t, l.readAllLocked())
+	return maps.Clone(l.evidence[BGP].preserved)
 }
 
 func TestPreserved_NoticeNamesTheLinkAndTheSource(t *testing.T) {

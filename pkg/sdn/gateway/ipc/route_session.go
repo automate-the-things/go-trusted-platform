@@ -59,6 +59,15 @@ func (s *Server) registerProducer(ctx context.Context, owner RouteOwner, produce
 		return rib.Session{}, status.Error(codes.Unavailable, "the connection has ended")
 	default:
 	}
+	if earlier := s.routes.conns[producer]; earlier != nil && earlier != conn {
+		select {
+		case <-earlier.ended:
+			// Its loss comes before this registration, also if
+			// awaitProducerEnd has not run yet.
+			s.loseProducerLocked(owner, producer)
+		default:
+		}
+	}
 	session, err := owner.StartSession(producer)
 	if err != nil {
 		return rib.Session{}, routeError(err)
@@ -82,10 +91,20 @@ func (s *Server) awaitProducerEnd(producer rib.Producer, conn *boundConn) {
 	if s.routes.conns[producer] != conn {
 		return
 	}
-	delete(s.routes.conns, producer)
-	// Without a running route owner there is no registration to lose, and
-	// that is also the only refusal of Lost for a producer it registered.
-	if owner, err := s.routeOwner(); err == nil {
-		_ = owner.Lost(producer)
+	owner, err := s.routeOwner()
+	if err != nil {
+		// Without a running route owner there is no registration to lose.
+		delete(s.routes.conns, producer)
+		return
 	}
+	s.loseProducerLocked(owner, producer)
+}
+
+// loseProducerLocked reports producer as lost with the connection it registered
+// on last. The caller holds routes.mu.
+func (s *Server) loseProducerLocked(owner RouteOwner, producer rib.Producer) {
+	delete(s.routes.conns, producer)
+	// The one refusal for a producer it registered is that the owner does not
+	// run, and then it holds no registration.
+	_ = owner.Lost(producer)
 }

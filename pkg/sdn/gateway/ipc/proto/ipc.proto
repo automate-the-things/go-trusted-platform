@@ -667,7 +667,7 @@ message WatchInstalledResponse {
     // removed is a route rib no longer holds.
     RouteKey removed = 4;
     // preserved_lost is a family of RegisterResponse.preserved whose kernel
-    // routes changed since. It is sent once and never taken back.
+    // routes changed since. Each stream sends it once; it is never taken back.
     AddressFamily preserved_lost = 5;
   }
 }
