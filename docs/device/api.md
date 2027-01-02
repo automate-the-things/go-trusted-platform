@@ -344,7 +344,8 @@ is keyed by method and path, so a CRUD alias on one of those paths is still
 caught. The seeder's third route, `GET /platform/devices/config`, is served only by the
 provisioning listener (§5).
 
-The daemon's REST listener serves the same singular routes and, in addition,
+The daemon's REST listener serves the same singular routes, the seeder's two plural
+`POST` routes and, in addition,
 `POST`/`GET /api/v1/platform/devices/profiles` and `GET`/`PUT`/`DELETE
 /api/v1/platform/devices/profiles/{id}` (`pkg/api/rest`). Use the singular paths: they
 work on both listeners and they are the only ones with count, match, lookup,
@@ -710,10 +711,11 @@ is; the id of one of the caller's own profiles replaces that profile.
 `tenantTemplateService` (`pkg/webservice/v1/device/template_handlers.go`) holds
 this rule for all of them, and for the seeder's two plural routes (§4.1).
 
-**The webservice's profile routes are held to the same tenant.** On
-`/api/v1/device/profiles` of the webservice, get, update, delete, assign and
-unassign answer another tenant's profile as an unknown id (`404`). List, count
-and the find and match routes read the caller's profiles only.
+**The singular profile routes are held to the same tenant.** On
+`/api/v1/device/profiles` of the webservice and of the daemon's REST listener,
+get, update, delete, assign and unassign answer another tenant's profile as an
+unknown id (`404`). List, count and the find and match routes read the caller's
+profiles only.
 
 **A template reply holds no BMC password.** gRPC, Unix, QUIC and MCP leave
 `password` out of the template's `bmc`, and a REST reply has no `bmc` at all. An
@@ -808,7 +810,9 @@ pins which handler answers the plural `POST`.
 
 **An administrator calls it.** The webservice serves the seeder's two plural
 `POST` routes behind the same administrator gate as the singular ones: without a
-credential the answer is `401`, without the administrator role `403`. Both act in
+credential the answer is `401`, without the administrator role `403`. The
+daemon's REST listener serves the same two routes and asks for scope
+`device:write`, as it does on the singular ones. On both listeners they act in
 the caller's tenant only (§4): an upload stores or replaces the caller's own
 template of that role, and create-profile answers another tenant's template with
 `404` and a hostname whose profile id another tenant's profile has with `409`.

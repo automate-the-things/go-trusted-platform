@@ -764,7 +764,8 @@ func requireInvalidRequest(t *testing.T, adapter DeviceCommands, err error) {
 // ============================================================================
 
 func testProfileLookups(t *testing.T, ctx context.Context, adapter DeviceCommands) {
-	tenantID := DefaultTenantID()
+	// The lookups read the profiles of the caller's tenant.
+	tenantID := helpers.HarnessTenantID
 	testID := uuid.New().String()[:8]
 
 	t.Run("FindProfileByMACAddress", func(t *testing.T) {
@@ -999,7 +1000,8 @@ func forgedQuoteEvidenceWithNonce(t *testing.T, testID string, nonce []byte) []b
 }
 
 func testAttestation(t *testing.T, ctx context.Context, adapter DeviceCommands) {
-	tenantID := DefaultTenantID()
+	// The fixture's profile is looked up in the caller's tenant.
+	tenantID := helpers.HarnessTenantID
 	testID := uuid.New().String()[:8]
 
 	t.Run("RecordAttestCertRefusedWithoutEnrolledKey", func(t *testing.T) {
