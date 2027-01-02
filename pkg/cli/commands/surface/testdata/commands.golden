@@ -1379,6 +1379,7 @@ command platformctl diskimage netboot
   flag --alpine-version string default="3.22.2"
   flag --apk-mirror string default=""
   flag --arm64-binaries-dir string default=""
+  flag --boot-server-url string default=""
   flag --builder-dir string default="build/docker/diskimage-builder"
   flag --builder-image string default="trusted-platform-diskimage-builder"
   flag --ca-bundle string default=""

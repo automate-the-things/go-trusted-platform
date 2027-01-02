@@ -14,7 +14,9 @@
 package container
 
 import (
+	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -26,6 +28,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/disklessroot"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ipxe"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/uki"
 )
 
 // MediaSetDescriptor is the file that makes a directory under
@@ -72,6 +75,10 @@ type MediaSet struct {
 	// a node whose boot_model is diskless boots it diskless; the root hash is
 	// in the signed manifest alone, never here.
 	Diskless bool `yaml:"diskless,omitempty"`
+	// UKI is the file name of a diskless set's boot image: signed with the
+	// Secure Boot DB key, its command line states this set's root and where
+	// it is served.
+	UKI string `yaml:"uki,omitempty"`
 
 	// dir is the set's directory in the container; urlPath its path on
 	// the HTTP server (under /data); payload its payload list, verified
@@ -114,6 +121,9 @@ func LoadMediaSets(root, urlRoot string) ([]MediaSet, error) {
 		set.dir = filepath.Join(root, d.Name())
 		set.urlPath = path.Join(urlRoot, d.Name())
 		if err := set.validate(d.Name()); err != nil {
+			return nil, err
+		}
+		if err := set.checkUKI(); err != nil {
 			return nil, err
 		}
 		sets = append(sets, set)
@@ -189,6 +199,79 @@ func (m *MediaSet) loadPayload() error {
 		}
 	}
 	m.payload = entries
+	return nil
+}
+
+// checkUKI refuses a boot image that would not boot this set: one made for
+// another set or another build of it, or one whose command line does not say
+// it was served, which would let a node's own disk into the boot. The node
+// checks the signature; this keeps a mix-up from reaching it. A set that names
+// no image has nothing to check.
+func (m *MediaSet) checkUKI() error {
+	if m.UKI == "" {
+		return nil
+	}
+	descriptor := filepath.Join(m.dir, MediaSetDescriptor)
+	if !m.Diskless {
+		return ErrMediaSet{Path: descriptor, Reason: "names a uki, and the set is not diskless"}
+	}
+	if strings.ContainsAny(m.UKI, "/\\") {
+		return ErrMediaSet{Path: descriptor, Reason: fmt.Sprintf("uki must be a file name in the set's directory, got %q", m.UKI)}
+	}
+	imagePath := filepath.Join(m.dir, m.UKI)
+	image, err := uki.NewParser(nil).ParseFile(imagePath)
+	if err != nil {
+		return ErrMediaSet{Path: imagePath, Reason: "cannot read the boot image", Err: err}
+	}
+	defer image.Close()
+	params, diskless, err := disklessroot.ParamsFromCmdline(image.Cmdline)
+	if err != nil {
+		return ErrMediaSet{Path: imagePath, Reason: "unusable command line", Err: err}
+	}
+	if !diskless || params.BootImage != disklessroot.BootImageNetwork {
+		return ErrMediaSet{Path: imagePath, Reason: "its command line lacks " + disklessroot.ParamBootImage + "=" + disklessroot.BootImageNetwork}
+	}
+	for raw, file := range map[string]string{params.RootFSURL: disklessroot.RootFSFile, params.VerityURL: disklessroot.VerityFile} {
+		if !m.serves(raw, file) {
+			return ErrMediaSet{Path: imagePath, Reason: fmt.Sprintf("boots %s, which is not this set's %s", raw, file)}
+		}
+	}
+	return m.checkUKIRoot(imagePath, params)
+}
+
+// serves reports whether raw is where the container serves file of this set.
+// Loaded without a URL root, the set knows only its own directory's name.
+func (m *MediaSet) serves(raw, file string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	if path.IsAbs(m.urlPath) {
+		return u.Path == path.Join(m.urlPath, file)
+	}
+	return path.Base(u.Path) == file && path.Base(path.Dir(u.Path)) == m.Name
+}
+
+// checkUKIRoot compares the root the image boots with the set's manifest.
+func (m *MediaSet) checkUKIRoot(imagePath string, params disklessroot.BootParams) error {
+	dest := path.Join(disklessroot.Dir, disklessroot.ManifestFile)
+	i := slices.IndexFunc(m.payload, func(e PayloadEntry) bool { return e.Dest == dest })
+	if i < 0 {
+		return ErrMediaSet{Path: imagePath, Reason: "the set has no " + dest + " to check it against"}
+	}
+	manifestPath := filepath.Join(m.dir, m.payload[i].Src)
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return ErrMediaSet{Path: manifestPath, Reason: "cannot read", Err: err}
+	}
+	var manifest disklessroot.Manifest
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		return ErrMediaSet{Path: manifestPath, Reason: "cannot parse", Err: err}
+	}
+	if params.RootHash != manifest.RootHash || params.Salt != manifest.Salt ||
+		params.RootFSSize != manifest.RootFSSize || params.VeritySize != manifest.VeritySize {
+		return ErrMediaSet{Path: imagePath, Reason: "boots another root than the set's " + dest + " names"}
+	}
 	return nil
 }
 

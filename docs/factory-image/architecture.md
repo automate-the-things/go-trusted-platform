@@ -218,6 +218,21 @@ dm-verity with the pinned parameters before any mount, mounts the verified
 squashfs read-only under a tmpfs overlay, and fails before mounting root on
 any mismatch.
 
+Each diskless set also holds `diskless.efi`, the image a diskless node boots
+over the network: the installed root's own kernel, initramfs and EFI stub as
+one unified kernel image. It is put together on the host, after the builder
+container has ended, because the DB key never enters the container: the key
+stays in the KMS, which is sent only digests. The key signs the kernel first,
+since U-Boot checks it on its own, and then the whole image. Its command line,
+covered by that signature, states the root hash, salt, sizes and the two
+addresses under `--boot-server-url`, plus `platform_boot_image=network`, by
+which the node knows that its image was served and not installed. An image
+therefore boots one root from one address: a boot server that moves needs new
+media. The set's descriptor names the image as `uki`. The bootstrap container
+refuses to start with a set whose image names another root than the set's
+manifest, another path than the set's, or lacks `platform_boot_image=network`;
+a set without `uki` loads as before.
+
 The build is reproducible: `mksquashfs -reproducible` with every timestamp
 set to `SOURCE_DATE_EPOCH`, and the verity salt derived from
 `SOURCE_DATE_EPOCH` and the platform version, so the same inputs give the

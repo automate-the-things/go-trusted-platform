@@ -187,8 +187,8 @@ platformctl diskimage create --target rpi --model rpi4 \
 Builds a netboot media build (`container.NetbootMedia`, layout in
 [engineering.md §6](engineering.md)): one media set per architecture and board
 — `x86_64`, `aarch64-rpi`, `aarch64-virt` — plus the Raspberry Pi TFTP tree,
-the db-signed arm64 iPXE, and — with `--diskless` — the diskless root of every
-set that installs a target image.
+the db-signed arm64 iPXE, and — with `--diskless` — the diskless root and its signed
+boot image of every set that installs a target image.
 `bootstrap.yaml`'s `deployer.netboot_media_dir`
 points at the output. It takes every **Media** flag of `create`, and these
 **Build** flags: `--builder-image`, `--builder-dir`, `--container-runtime`,
@@ -207,7 +207,8 @@ at install. It also takes:
 | `--x86-ipxe` | string | `build/docker/ipxe-builder/output/bin-x86_64-efi/ipxe.efi` | the x86-64 iPXE to sign when an x86_64 set is built (`make ipxe-build` on an x86-64 host; checked against its `SHA256SUMS`). An absent default is left out with a logged warning; any other absent path is an error |
 | `--model` | string | `rpi4` | board the TFTP tree's `config.txt` is written for |
 | `--sets` | strings | all | sets to build; an unknown name is `ErrUnknownMediaSet` |
-| `--diskless` | bool | `false` | also build the diskless root: `rootfs.squashfs` and `rootfs.verity` in the set, and `cdrom/diskless/manifest.json` (+ `.sig`) signed by the DB key; needs Secure Boot and a platform version. With no `--sets`, sets that have no diskless image (x86_64) are left out of the defaults with a logged notice; naming one in `--sets` fails with `UnsupportedDisklessSetError` |
+| `--diskless` | bool | `false` | also build the diskless root: `rootfs.squashfs` and `rootfs.verity` in the set, and `cdrom/diskless/manifest.json` (+ `.sig`) signed by the DB key, and `diskless.efi`, the DB-signed image that boots that root; needs Secure Boot, a platform version and `--boot-server-url`. With no `--sets`, sets that have no diskless image (x86_64) are left out of the defaults with a logged notice; naming one in `--sets` fails with `UnsupportedDisklessSetError` |
+| `--boot-server-url` | string | `""` | the boot server's address as nodes reach it, `http://<host>:<port>` (or `https`), with no path or user; signed into every `diskless.efi` as where its root is served. Required with `--diskless`: a missing or other address is a `BootServerURLError` before anything is built |
 | `--fleet-key` | string | `""` | `kms://` reference of the RSA-2048 fleet key that signs the Pi's HTTP `boot.sig`; turns HTTP boot on (needs the `aarch64-rpi` set and a board with an EEPROM, not the 3B+) |
 | `--fleet-cert` | string | the `--fleet-key` id | `kms://` reference of the fleet key's certificate, which carries its public key; `kms://<ref>#sha256=<fingerprint>` pins it |
 | `--source-date-epoch` | int | for `--diskless`, `$SOURCE_DATE_EPOCH`; for `boot.sig`, now | the build time as a Unix time: the diskless root's every timestamp and, with the platform version, its verity salt, and `boot.sig`'s `ts`; with `--diskless`, missing or invalid is `ErrSourceDateEpoch` |
