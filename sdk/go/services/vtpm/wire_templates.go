@@ -27,6 +27,7 @@ import (
 	"time"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/internal/requesttext"
 )
 
 // errRequiredWireField is returned when a request lacks a field the route
@@ -42,11 +43,14 @@ func (e *errRequiredWireField) Error() string {
 // EncodeCreateTemplateRequest flattens a CreateTemplateRequest into the body
 // POST /api/v1/vtpm/templates takes. An empty id is refused, an unspecified EK
 // algorithm is left out so the server applies its default, and an unknown one
-// is refused.
+// is refused. So is an id or a description that is not valid UTF-8.
 func EncodeCreateTemplateRequest(req *platformv1.CreateTemplateRequest) (map[string]interface{}, error) {
 	opts := req.GetOptions()
 	if opts.GetId() == "" {
 		return nil, &errRequiredWireField{Field: "options.id"}
+	}
+	if err := requesttext.Check(req); err != nil {
+		return nil, err
 	}
 	body := map[string]interface{}{
 		"id":                  opts.GetId(),
