@@ -89,17 +89,19 @@ func TestCIGateScriptPassesAGoScopeSkipOnlyOnAPullRequest(t *testing.T) {
 	require.NoError(t, err)
 
 	scoped := map[string]string{}
-	var otherDocsVar string
+	var otherVar string
 	for _, c := range checks {
 		switch {
 		case goScopedJobs[c.Job]:
 			scoped[c.EnvVar] = "skipped"
-		case c.Tier == tierDocs && otherDocsVar == "":
-			otherDocsVar = c.EnvVar
+		case (c.Tier == tierDocs || c.Tier == tierPR) && c.Job != scheduleGuardJobID && c.Job != toolchainJobID && otherVar == "":
+			// A job every ready pull request runs, web-only ones included. The
+			// toolchain job is not one: it skips when its image exists.
+			otherVar = c.EnvVar
 		}
 	}
 	require.Len(t, scoped, len(goScopedJobs), "the gate checks every Go-only job")
-	require.NotEmpty(t, otherDocsVar, "the gate checks a docs-tier job outside the scope")
+	require.NotEmpty(t, otherVar, "the gate checks a pr-tier or docs-tier job outside the scope")
 	// A pull request that is not ci:full skips the full and nightly tiers.
 	withSkips := func(over map[string]string) map[string]string {
 		results := map[string]string{}
@@ -125,7 +127,7 @@ func TestCIGateScriptPassesAGoScopeSkipOnlyOnAPullRequest(t *testing.T) {
 	for k, v := range scoped {
 		otherSkipped[k] = v
 	}
-	otherSkipped[otherDocsVar] = "skipped"
+	otherSkipped[otherVar] = "skipped"
 
 	cases := []struct {
 		name        string
@@ -141,7 +143,7 @@ func TestCIGateScriptPassesAGoScopeSkipOnlyOnAPullRequest(t *testing.T) {
 		{"skipped on a ci:full pull request", "true", "true", "false", scoped, false},
 		{"skipped on a merge_group run", "false", "true", "false", scoped, false},
 		{"skipped on a run whose PULL_REQUEST did not render", "", "false", "false", withSkips(scoped), false},
-		{"another docs-tier job skipped on a web/ pull request", "true", "false", "false", withSkips(otherSkipped), false},
+		{"a job outside the scope skipped on a web/ pull request", "true", "false", "false", withSkips(otherSkipped), false},
 		{"a Go-only job failed on a web/ pull request", "true", "false", "false", withSkips(oneScopedFailed), false},
 	}
 	for _, tc := range cases {
@@ -198,5 +200,31 @@ func TestMQProofNeverTakesAScopeSkip(t *testing.T) {
 		require.NotNil(t, name, "%s has no name", id)
 		require.True(t, strings.HasPrefix(name.Value, prefix),
 			"MQ_PROOF_JOBS %s=%q does not name job %s (%q): the proof would not see its skip", id, prefix, id, name.Value)
+	}
+
+	// #3857: every queue-tier job is skipped on an ordinary pull request. Its
+	// prefix names it, so the proof reads the skip and the queue runs the job.
+	_, checks := loadGateStep(t)
+	for _, c := range checks {
+		if c.Tier != tierQueue {
+			continue
+		}
+		prefix, listed := prefixes[c.Job]
+		if !listed {
+			continue
+		}
+		require.NotEmpty(t, prefix, "%s: an empty prefix names every job", c.Job)
+		name := mappingValue(mappingValue(jobs, c.Job), "name")
+		require.NotNil(t, name, "%s has no name", c.Job)
+		require.True(t, strings.HasPrefix(name.Value, prefix),
+			"MQ_PROOF_JOBS %s=%q does not name job %s (%q): the proof would not see its skip", c.Job, prefix, c.Job, name.Value)
+	}
+
+	// The unit tests of the touched packages prove no job of the queue.
+	require.NotContains(t, prefixes, unitJobID)
+	unit := mappingValue(mappingValue(jobs, unitJobID), "name")
+	require.NotNil(t, unit, "%s has no name", unitJobID)
+	for key, prefix := range prefixes {
+		require.False(t, strings.HasPrefix(unit.Value, prefix), "the proof of %s would read the %s job", key, unitJobID)
 	}
 }

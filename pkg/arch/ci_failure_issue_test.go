@@ -176,7 +176,7 @@ func TestCIWorkflowCancelsOnlyPullRequestRuns(t *testing.T) {
 // failureIssueFixtureJob is the fixture's failure-issue caller: every
 // fixture job, ci-gate included, in its needs.
 const failureIssueFixtureJob = `  failure-issue:
-    needs: [lint, preflight, build, race, fips, soak, image, ci-gate]
+    needs: [lint, preflight, build, race, fips, soak, image, vet, unit, ci-gate]
     if: ` + failureIssueIf + `
     permissions:
       issues: write
@@ -216,10 +216,10 @@ func TestCITierFindingsHoldTheFailureIssueCaller(t *testing.T) {
 		{"inherits the secrets", "    uses: " + failureIssueWorkflow + "\n", "    uses: " + failureIssueWorkflow + "\n    secrets: inherit\n", "carries secrets"},
 		{"off the schedule", "    if: " + failureIssueIf + "\n", "    if: ${{ always() }}\n", "failure-issue: if is"},
 		{"on any server", "    if: " + failureIssueIf + "\n", "    if: ${{ always() && github.event_name == 'schedule' }}\n", "failure-issue: if is"},
-		{"does not need ci-gate", "image, ci-gate]\n    if: " + failureIssueIf, "image]\n    if: " + failureIssueIf, "want every other job exactly once"},
-		{"does not need a job", "[lint, preflight, build, race, fips, soak, image, ci-gate]", "[lint, preflight, build, fips, soak, image, ci-gate]", "want every other job exactly once"},
-		{"needs a job twice", "[lint, preflight, build, race, fips, soak, image, ci-gate]", "[lint, lint, preflight, build, race, fips, soak, image, ci-gate]", "want every other job exactly once"},
-		{"gate needs failure-issue", "needs: [lint, preflight, build, race, fips, soak, image]", "needs: [lint, preflight, build, race, fips, soak, image, failure-issue]", "ci-gate: needs failure-issue"},
+		{"does not need ci-gate", "unit, ci-gate]\n    if: " + failureIssueIf, "unit]\n    if: " + failureIssueIf, "want every other job exactly once"},
+		{"does not need a job", "[lint, preflight, build, race, fips, soak, image, vet, unit, ci-gate]", "[lint, preflight, build, fips, soak, image, vet, unit, ci-gate]", "want every other job exactly once"},
+		{"needs a job twice", "[lint, preflight, build, race, fips, soak, image, vet, unit, ci-gate]", "[lint, lint, preflight, build, race, fips, soak, image, vet, unit, ci-gate]", "want every other job exactly once"},
+		{"gate needs failure-issue", "needs: [lint, preflight, build, race, fips, soak, image, vet, unit]", "needs: [lint, preflight, build, race, fips, soak, image, vet, unit, failure-issue]", "ci-gate: needs failure-issue"},
 		{"another job needs failure-issue", "    needs: lint\n  fips:", "    needs: [lint, failure-issue]\n  fips:", "race: needs failure-issue"},
 		{"a gate check line for it", "          check main fips \"$RESULT_FIPS\"\n", "          check main fips \"$RESULT_FIPS\"\n          check pr failure-issue \"$RESULT_FIPS\"\n", "has a check line for failure-issue"},
 		{"widened permissions", "      issues: write\n", "      issues: write\n      contents: write\n", "permissions must be exactly"},
