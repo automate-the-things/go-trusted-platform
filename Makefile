@@ -3095,7 +3095,8 @@ TEST_EXCLUDE := test/integration|sdk/go/gen|examples/|pkg/webservice/v1/test$$
 # - test/integration/bmc/vbmc: the self-tests of the Redfish vBMC, in-process
 # - test/bench/avrenroll: the enrolment bench's own logic
 # - scripts/*: the programs CI runs, tested over fixtures with no network
-TEST_UNIT_PKGS := ./test/integration/helpers/surface/ ./test/integration/helpers/ ./test/bench/avrenroll/ ./test/integration/bmc/vbmc/ ./test/integration/iso/ ./test/integration/tenant/ ./scripts/depscheck/ ./scripts/licencecheck/ ./scripts/foreignfailures/ ./scripts/tagpasspkgs/ ./scripts/pkgcoverage/
+# - examples/provisioning-client: the retry rule of the example client
+TEST_UNIT_PKGS := ./test/integration/helpers/surface/ ./test/integration/helpers/ ./test/bench/avrenroll/ ./test/integration/bmc/vbmc/ ./test/integration/iso/ ./test/integration/tenant/ ./scripts/depscheck/ ./scripts/licencecheck/ ./scripts/foreignfailures/ ./scripts/tagpasspkgs/ ./scripts/pkgcoverage/ ./examples/provisioning-client/
 
 # RACE_EXCLUDE: packages with data races that are KNOWN and TRACKED. The race
 # gate must be green to be a gate, so a package lands here only with an issue
