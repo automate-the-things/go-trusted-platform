@@ -195,7 +195,6 @@ func TestISOUKIStub(t *testing.T) {
 	})
 }
 
-
 func TestISOUKIStubRefusesAnUnverifiedPackage(t *testing.T) {
 	stub := ukiTestStub()
 	data := stubDataSegment(t, stub)
