@@ -56,7 +56,12 @@ const unadvertised = "10.77.0.0/16"
 
 func inSync(t *testing.T, kernel ...netlink.Route) *preservedLife {
 	t.Helper()
-	nl := &fakeNetlink{routes: append([]netlink.Route{inKernel(announced, "192.0.2.9", unix.RTPROT_STATIC, 0)}, kernel...)}
+	return inSyncOn(t, &fakeNetlink{routes: kernel})
+}
+
+func inSyncOn(t *testing.T, nl *fakeNetlink) *preservedLife {
+	t.Helper()
+	nl.routes = append([]netlink.Route{inKernel(announced, "192.0.2.9", unix.RTPROT_STATIC, 0)}, nl.routes...)
 	clk := &fakeClock{at: time.Hour}
 	r, err := newRIB(configOf(Tunnels, BGP), nl, clk)
 	require.NoError(t, err)
@@ -271,6 +276,70 @@ func TestPreserved_EnobufsLosesEveryFamily(t *testing.T) {
 	l.nl.notices.fail(unix.ENOBUFS)
 	assert.Equal(t, FeedEvent{Sequence: 5, PreservedLost: IPv4}, feed.read())
 	assert.Equal(t, FeedEvent{Sequence: 6, PreservedLost: IPv6}, feed.read())
+}
+
+// TestPreserved_RegistrationReadsWhatWaits: a registration can come before the
+// watcher is woken for a change that was made earlier. The answer counts it.
+func TestPreserved_RegistrationReadsWhatWaits(t *testing.T) {
+	for name, tc := range map[string]struct {
+		waits func(*fakeWatch)
+		want  []Family
+	}{
+		"nothing":     {func(*fakeWatch) {}, []Family{IPv4, IPv6}},
+		"a deletion":  {func(w *fakeWatch) { w.send(told(true, routeKey(MainTable, announced))) }, []Family{IPv6}},
+		"lost notice": {func(w *fakeWatch) { w.fail(unix.ENOBUFS) }, nil},
+		"a change undone": {func(w *fakeWatch) {
+			w.send(bgpNotice(true, protocolBGP))
+			w.send(bgpNotice(false, protocolBGP))
+		}, []Family{IPv6}},
+		"one after another family's": {func(w *fakeWatch) {
+			w.send(told(true, routeKey(MainTable, dest6)))
+			w.send(told(true, routeKey(MainTable, announced)))
+		}, nil},
+		"more than it reads": {func(w *fakeWatch) { w.endless = true }, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := inSyncOn(t, &fakeNetlink{asleep: true})
+			l.lose()
+			tc.waits(l.nl.notices)
+			assert.Equal(t, tc.want, l.register().Preserved)
+		})
+	}
+}
+
+// TestPreserved_RegistrationFindsTheLostRoute: what a registration reads leads
+// to the same comparison with the kernel as what the watcher reads.
+func TestPreserved_RegistrationFindsTheLostRoute(t *testing.T) {
+	l := inSyncOn(t, &fakeNetlink{asleep: true})
+	l.lose()
+	l.nl.routes = l.nl.routes[:1]
+	l.nl.notices.send(bgpNotice(true, protocolBGP))
+	l.register()
+	list, err := l.ListRoutes()
+	require.NoError(t, err)
+	require.NotEmpty(t, list)
+	for _, st := range list {
+		assert.False(t, st.Installed, "%s", st.Route.Prefix)
+	}
+}
+
+// TestPreserved_LossReadsWhatWaits: notifications lost before the producer are
+// no gap that the evidence can begin in, as the kernel drops more of them
+// until the queue was empty once.
+func TestPreserved_LossReadsWhatWaits(t *testing.T) {
+	for name, waits := range map[string]func(*fakeWatch){
+		"lost notifications": func(w *fakeWatch) { w.fail(unix.ENOBUFS) },
+		"more than it reads": func(w *fakeWatch) { w.endless = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := inSyncOn(t, &fakeNetlink{asleep: true})
+			waits(l.nl.notices)
+			l.lose()
+			l.nl.notices.endless = false
+			assert.Empty(t, l.nl.notices.queue)
+			assert.Empty(t, l.register().Preserved)
+		})
+	}
 }
 
 func TestPreserved_NewRibPreservesNothing(t *testing.T) {

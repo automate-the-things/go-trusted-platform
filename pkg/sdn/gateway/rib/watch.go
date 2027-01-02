@@ -38,6 +38,10 @@ import (
 // before it removes the routes.
 const flushWait = time.Second
 
+// backlogBound is how many reads a registration or a loss gives the waiting
+// notifications. The kernel's queue holds far fewer.
+const backlogBound = 1 << 14
+
 // receiveBufferSize holds the largest notification of a route.
 const receiveBufferSize = 64 << 10
 
@@ -66,10 +70,13 @@ type kernelNotice struct {
 
 // kernelWatch is a subscription to the kernel's notifications.
 type kernelWatch interface {
-	// receive returns the next notifications. With nothing there it waits,
-	// or returns errWatchDrained if wait is false. After close it returns
-	// errWatchClosed; every other error means that notifications are lost.
-	receive(wait bool) ([]kernelNotice, error)
+	// wait returns once receive has something to return, which it leaves
+	// there, or with errWatchClosed after close.
+	wait() error
+	// receive returns the next notifications, or errWatchDrained with
+	// nothing there. After close it returns errWatchClosed; every other
+	// error means that notifications are lost.
+	receive() ([]kernelNotice, error)
 	close()
 }
 
@@ -106,7 +113,20 @@ type notificationSocket struct {
 
 func (s *notificationSocket) close() { _ = s.file.Close() }
 
-func (s *notificationSocket) receive(wait bool) ([]kernelNotice, error) {
+func (s *notificationSocket) wait() error {
+	if err := s.conn.Read(func(fd uintptr) bool {
+		// A peek would take a waiting error off the socket.
+		polled := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+		n, err := unix.Poll(polled, 0)
+		return n > 0 || err != nil
+	}); err != nil {
+		// Without a read deadline, only a closed file ends the wait.
+		return errWatchClosed
+	}
+	return nil
+}
+
+func (s *notificationSocket) receive() ([]kernelNotice, error) {
 	var (
 		n       int
 		from    unix.Sockaddr
@@ -114,9 +134,8 @@ func (s *notificationSocket) receive(wait bool) ([]kernelNotice, error) {
 	)
 	if err := s.conn.Read(func(fd uintptr) bool {
 		n, from, recvErr = unix.Recvfrom(int(fd), s.buf, unix.MSG_TRUNC)
-		return !wait || !errors.Is(recvErr, unix.EAGAIN)
+		return true
 	}); err != nil {
-		// Without a read deadline, only a closed file ends the wait.
 		return nil, errWatchClosed
 	}
 	switch {
@@ -249,41 +268,68 @@ func routeNoticeOf(msg *syscall.NetlinkMessage) (notice kernelNotice, relevant b
 	}, true, nil
 }
 
-// watchKernel compares after every notification that could mean a lost route,
-// until the watch is closed. It first reads what is waiting, so one comparison
-// serves a burst. After lost notifications that is also what makes it whole:
-// the kernel says once that it dropped some, and drops more without a word
-// until the queue is empty.
+// watchKernel reads the notifications until the watch is closed. Each is taken
+// and handled under RIB.mu, so whoever holds it and finds the queue empty
+// knows of every change the kernel made before.
 func (r *RIB) watchKernel(watch kernelWatch) {
-	compare, linkLost := false, false
-	for {
-		notices, err := watch.receive(!compare)
-		switch {
-		case errors.Is(err, errWatchClosed):
-			return
-		case errors.Is(err, errWatchDrained):
-			r.compare(linkLost)
-			compare, linkLost = false, false
-		case err != nil:
-			r.logger.Warn("rib: kernel notifications lost, comparing the routes", slog.Any("error", err))
-			r.witnessGap()
-			compare, linkLost = true, true
-		default:
-			r.witness(notices)
-			if !linkLost {
-				// With linkLost set, the comparison to come covers the rest.
-				lost, link := r.suspect(notices)
-				compare, linkLost = compare || lost, link
-			}
+	for watch.wait() == nil {
+		for r.read(watch) {
 		}
 	}
 }
 
-// suspect reports whether a route rib installed may be gone, and whether a
-// link or an address may have taken it.
-func (r *RIB) suspect(notices []kernelNotice) (lost, linkLost bool) {
+func (r *RIB) read(watch kernelWatch) (more bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	defer r.publishLocked()
+	return r.readLocked(watch)
+}
+
+// readAllLocked reads every notification that waits. It reports false if there
+// are more than backlogBound, and leaves the rest to the watcher.
+func (r *RIB) readAllLocked() bool {
+	for range backlogBound {
+		if !r.readLocked(r.notifications) {
+			return true
+		}
+	}
+	return false
+}
+
+// readLocked handles the next notifications that wait, and reports false once
+// there are none. Only then does it compare, after any that could mean a lost
+// route, so one comparison serves a burst. After lost notifications that is
+// also what makes it whole: the kernel says once that it dropped some, and
+// drops more without a word until the queue is empty.
+func (r *RIB) readLocked(watch kernelWatch) (more bool) {
+	notices, err := watch.receive()
+	switch {
+	case errors.Is(err, errWatchClosed):
+		return false
+	case errors.Is(err, errWatchDrained):
+		if r.suspected {
+			r.compareNowLocked(r.linkSuspected)
+			r.suspected, r.linkSuspected = false, false
+		}
+		return false
+	case err != nil:
+		r.logger.Warn("rib: kernel notifications lost, comparing the routes", slog.Any("error", err))
+		r.witnessGapLocked()
+		r.suspected, r.linkSuspected = true, true
+	default:
+		r.witnessLocked(notices)
+		if !r.linkSuspected {
+			// With it set, the comparison to come covers the rest.
+			lost, link := r.suspectLocked(notices)
+			r.suspected, r.linkSuspected = r.suspected || lost, link
+		}
+	}
+	return true
+}
+
+// suspectLocked reports whether a route rib installed may be gone, and whether
+// a link or an address may have taken it.
+func (r *RIB) suspectLocked(notices []kernelNotice) (lost, linkLost bool) {
 	for _, n := range notices {
 		if n.linkLost {
 			if len(r.installed) > 0 {
@@ -300,12 +346,9 @@ func (r *RIB) suspect(notices []kernelNotice) (lost, linkLost bool) {
 	return lost, false
 }
 
-// compare finds the installed routes the kernel no longer has. A link that
-// went gives a second comparison after flushWait.
-func (r *RIB) compare(linkLost bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	defer r.publishLocked()
+// compareNowLocked finds the installed routes the kernel no longer has. A link
+// that went gives a second comparison after flushWait.
+func (r *RIB) compareNowLocked(linkLost bool) {
 	if !r.started {
 		return
 	}

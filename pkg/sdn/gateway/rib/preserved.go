@@ -243,11 +243,9 @@ func (r *RIB) loseFamilyLocked(p Producer, ev *evidence, family Family) {
 	}
 }
 
-// witness takes notifications as evidence. One that only could mean a change
-// counts as one.
-func (r *RIB) witness(notices []kernelNotice) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+// witnessLocked takes notifications as evidence. One that only could mean a
+// change counts as one.
+func (r *RIB) witnessLocked(notices []kernelNotice) {
 	now := r.clock.now()
 	for i := range notices {
 		n := &notices[i]
@@ -270,8 +268,9 @@ func (r *RIB) witness(notices []kernelNotice) {
 	}
 }
 
-// witnessGap says that notifications were lost: any route may have changed.
-func (r *RIB) witnessGap() { r.witness([]kernelNotice{{linkLost: true}}) }
+// witnessGapLocked says that notifications were lost: any route may have
+// changed.
+func (r *RIB) witnessGapLocked() { r.witnessLocked([]kernelNotice{{linkLost: true}}) }
 
 // changesAdvertisedLocked reports whether the notice can mean that the route
 // behind an advertised prefix of a producer in sync changed. A write with the

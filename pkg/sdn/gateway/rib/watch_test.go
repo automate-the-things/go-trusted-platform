@@ -27,45 +27,77 @@ import (
 
 // fakeWatch hands the notices of a test to the RIB that watches.
 type fakeWatch struct {
-	queue  chan any
+	queue chan any
+	// ready wakes the watcher, which looks at the queue again.
+	ready  chan struct{}
 	closed chan struct{}
+	asleep bool
+	// endless: another notification always waits.
+	endless bool
 }
 
 func (f *fakeNetlink) watch() (kernelWatch, error) {
 	if f.watchErr != nil {
 		return nil, f.watchErr
 	}
-	f.notices = &fakeWatch{queue: make(chan any, 16), closed: make(chan struct{})}
+	f.notices = &fakeWatch{queue: make(chan any, 16), ready: make(chan struct{}, 1), closed: make(chan struct{}), asleep: f.asleep}
 	return f.notices, nil
 }
 
-func (w *fakeWatch) send(notices ...kernelNotice) { w.queue <- notices }
+func (w *fakeWatch) send(notices ...kernelNotice) { w.put(notices) }
 
-func (w *fakeWatch) fail(err error) { w.queue <- err }
+func (w *fakeWatch) fail(err error) { w.put(err) }
+
+func (w *fakeWatch) put(next any) {
+	w.queue <- next
+	select {
+	case w.ready <- struct{}{}:
+	default:
+	}
+}
 
 func (w *fakeWatch) close() { close(w.closed) }
 
-func (w *fakeWatch) receive(wait bool) ([]kernelNotice, error) {
-	answer := func(next any) ([]kernelNotice, error) {
+func (w *fakeWatch) wait() error {
+	for w.asleep || len(w.queue) == 0 {
+		select {
+		case <-w.ready:
+		case <-w.closed:
+			return errWatchClosed
+		}
+	}
+	return nil
+}
+
+func (w *fakeWatch) receive() ([]kernelNotice, error) {
+	select {
+	case <-w.closed:
+		return nil, errWatchClosed
+	case next := <-w.queue:
 		if err, failed := next.(error); failed {
 			return nil, err
 		}
 		return next.([]kernelNotice), nil
+	default:
 	}
-	if !wait {
-		select {
-		case next := <-w.queue:
-			return answer(next)
-		default:
-			return nil, errWatchDrained
-		}
+	if w.endless {
+		return nil, nil
 	}
-	select {
-	case next := <-w.queue:
-		return answer(next)
-	case <-w.closed:
-		return nil, errWatchClosed
-	}
+	return nil, errWatchDrained
+}
+
+// suspect and compare are what the watcher does with a notification.
+func suspect(r *RIB, notice kernelNotice) (lost, linkLost bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.suspectLocked([]kernelNotice{notice})
+}
+
+func compare(r *RIB, linkLost bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	defer r.publishLocked()
+	r.compareNowLocked(linkLost)
 }
 
 // watched is a RIB with one installed route of BGP and its feed, read up to
@@ -132,19 +164,19 @@ func TestWatch_ANoticeIsNotProof(t *testing.T) {
 		"own delete":  {bgpNotice(true, protocolBGP), true, false},
 		"a lost link": {kernelNotice{linkLost: true}, true, true},
 	} {
-		lost, linkLost := r.suspect([]kernelNotice{tc.notice})
+		lost, linkLost := suspect(r, tc.notice)
 		assert.Equal(t, tc.lost, lost, name)
 		assert.Equal(t, tc.linkLost, linkLost, name)
 	}
 
-	r.compare(false)
+	compare(r, false)
 	list, err := r.ListRoutes()
 	require.NoError(t, err)
 	require.Len(t, list, 1)
 	assert.True(t, list[0].Installed, "a route the kernel has was given up")
 
 	require.NoError(t, r.WithdrawRoutes(BGP, []RouteKey{destKey()}, nil))
-	lost, linkLost := r.suspect([]kernelNotice{{linkLost: true}})
+	lost, linkLost := suspect(r, kernelNotice{linkLost: true})
 	assert.False(t, lost || linkLost, "a link cannot take a route while rib has none")
 }
 
@@ -155,7 +187,7 @@ func TestWatch_ReadsTheKernelAgain(t *testing.T) {
 	r.mu.Lock()
 	nl.routes, nl.listErr = nil, errors.New("no memory")
 	r.mu.Unlock()
-	r.compare(false)
+	compare(r, false)
 	list, err := r.ListRoutes()
 	require.NoError(t, err)
 	require.True(t, list[0].Installed)
@@ -188,7 +220,7 @@ func TestWatch_StartAndClose(t *testing.T) {
 	// Close waits for the watcher, and a comparison after it does nothing.
 	r = started(t, &fakeNetlink{}, BGP)
 	r.Close()
-	r.compare(true)
+	compare(r, true)
 	assert.False(t, r.uncompared)
 	r.Close()
 }
@@ -276,7 +308,7 @@ func TestWatch_KernelSocket(t *testing.T) {
 	require.NoError(t, err)
 	// Other programs may change routes meanwhile; the queue still empties.
 	for err == nil {
-		_, err = watch.receive(false)
+		_, err = watch.receive()
 	}
 	require.ErrorIs(t, err, errWatchDrained)
 
@@ -284,10 +316,14 @@ func TestWatch_KernelSocket(t *testing.T) {
 	go func() {
 		var err error
 		for err == nil {
-			_, err = watch.receive(true)
+			if err = watch.wait(); err == nil {
+				_, _ = watch.receive()
+			}
 		}
 		ended <- err
 	}()
 	watch.close()
 	require.ErrorIs(t, <-ended, errWatchClosed)
+	_, err = watch.receive()
+	require.ErrorIs(t, err, errWatchClosed)
 }
