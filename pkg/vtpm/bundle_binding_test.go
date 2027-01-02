@@ -57,7 +57,28 @@ func TestImportBundle_EachImportIsABundleOfItsOwn(t *testing.T) {
 	}
 }
 
-// A created and a cloned manifest have a generation of their own.
+// Two clones of one template are bundles of their own, and the stored
+// manifests say so.
+func TestCloneTemplate_EachCloneHasAGenerationOfItsOwn(t *testing.T) {
+	config := createTestConfig(t)
+	svc, err := NewService(config, nil, nil)
+	require.NoError(t, err)
+	useSeededSWTPM(t, svc)
+	writeSeededTemplate(t, config, "base")
+
+	var generations []string
+	for _, hostname := range []string{"vm-a", "vm-b"} {
+		clone, err := svc.CloneTemplate(tenantCtx(), &CloneOptions{TemplateID: "base", Hostname: hostname})
+		require.NoError(t, err)
+		stored, err := svc.GetBundle(tenantCtx(), clone.ID)
+		require.NoError(t, err)
+		assert.NotEmpty(t, stored.Manifest.Generation)
+		generations = append(generations, stored.Manifest.Generation)
+	}
+	assert.NotEqual(t, generations[0], generations[1])
+}
+
+// Each created manifest has a generation of its own.
 func TestGenerateManifest_HasAGenerationOfItsOwn(t *testing.T) {
 	svc := newTenantTestService(t)
 	opts := &CreateBundleOptions{Hostname: "vm", EKAlgorithm: EKAlgorithmRSA}
