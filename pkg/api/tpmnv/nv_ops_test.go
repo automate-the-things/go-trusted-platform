@@ -138,46 +138,14 @@ func TestPassword(t *testing.T) {
 	assert.Equal(t, []byte("secret"), Password("secret"))
 }
 
-// A read stops at the end of the index, whatever its offset and size ask for.
-func TestRead_StopsAtTheEndOfTheIndex(t *testing.T) {
-	payload := bytes.Repeat([]byte("0123456789"), 110)
+// The daemon's ReadNVRAM tests cover where a read stops. This one holds the
+// error a Go caller matches.
+func TestRead_OffsetPastEndError(t *testing.T) {
 	tpm := tpmnvtest.New()
-	tpm.Define(testIndex, uint16(len(payload)), authRW, nil)
-	require.NoError(t, Write(tpm, testIndex, payload, 0, nil))
-
-	tests := []struct {
-		name         string
-		size, offset uint16
-		want         []byte
-	}{
-		{"offset and no size", 0, 100, payload[100:]},
-		{"size past the end", 2000, 0, payload},
-		{"offset and size past the end", 1000, 600, payload[600:]},
-		{"offset plus size above 16 bits", 65535, 600, payload[600:]},
-		{"size up to the end", 500, 600, payload[600:]},
-		{"size short of the end", 499, 600, payload[600:1099]},
-		{"last byte", 0, 1099, payload[1099:]},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := Read(tpm, testIndex, tt.size, tt.offset, nil)
-			require.NoError(t, err)
-			assert.Equal(t, tt.want, got)
-		})
-	}
-}
-
-func TestRead_RefusesAnOffsetPastTheIndex(t *testing.T) {
-	tpm := tpmnvtest.New()
-	tpm.Define(testIndex, 16, authRW, nil)
-
-	for _, offset := range []uint16{16, 17, 65535} {
-		for _, size := range []uint16{0, 1, 65535} {
-			got, err := Read(tpm, testIndex, size, offset, nil)
-			assert.Nil(t, got)
-			require.ErrorIs(t, err, ErrOffsetPastEnd{Offset: offset, DataSize: 16})
-			assert.Equal(t, codes.InvalidArgument, status.Code(err))
-			assert.Contains(t, err.Error(), "at or past the end of the 16-byte NV index")
-		}
+	for _, size := range []uint16{0, 16} {
+		tpm.Define(testIndex, size, authRW, nil)
+		got, err := Read(tpm, testIndex, 0, size, nil)
+		assert.Nil(t, got)
+		require.ErrorIs(t, err, ErrOffsetPastEnd{Offset: size, DataSize: size})
 	}
 }

@@ -45,7 +45,7 @@ const maxNVChunk = 512
 // platform hierarchy. Reads larger than maxNVChunk are chunked. A size of 0,
 // or one that goes past the end of the index, reads from offset to the end
 // of the index, so the read needs no CheckSpan. An offset at or past the
-// end is ErrOffsetPastEnd; offset 0 of an index without data reads nothing.
+// end is ErrOffsetPastEnd, and so is offset 0 of an index without data.
 func Read(tr transport.TPM, index uint32, size, offset uint16, password []byte) ([]byte, error) {
 	if err := checkTarget(tr, index); err != nil {
 		return nil, err
@@ -60,7 +60,7 @@ func Read(tr transport.TPM, index uint32, size, offset uint16, password []byte) 
 		return nil, err
 	}
 
-	if offset > 0 && offset >= pub.DataSize {
+	if offset >= pub.DataSize {
 		return nil, ErrOffsetPastEnd{Offset: offset, DataSize: pub.DataSize}
 	}
 	length := pub.DataSize - offset
