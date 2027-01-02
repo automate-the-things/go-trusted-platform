@@ -776,17 +776,11 @@ PEM bundle → `0600`, its parent directory `0700`. Built UKI → `0755`.
 | Unit | `pkg/secureboot/*_test.go` | **yes** | Key generation, key paths, re-sign mode, KMS signer (fake KMS and CA clients), module-key generate/load/malformed |
 | Unit | `pkg/authenticode/*_test.go` | **yes** | Sign/verify round-trip, certificate extraction, constructor validation, key and certificate files, in-place signing, timestamps |
 | Unit | `pkg/modulesign/*_test.go` | **yes** | CMS envelope, trailer, compression codecs, guards, error paths |
-| Unit | `pkg/uefi/firmware/*_test.go` | **no** — excluded | Raw variable read/write/delete/list and the `TRUSTED_PLATFORM` marker against a temp-dir efivarfs root with a fake `chattr`; never `/sys` or the host `chattr` |
-| Unit | `pkg/uki/*_test.go` | **no** — excluded | PE patching, section ordering, parser, helpers |
+| Unit | `pkg/uefi/firmware/*_test.go` | **yes** | Raw variable read/write/delete/list and the `TRUSTED_PLATFORM` marker against a temp-dir efivarfs root with a fake `chattr`; never `/sys` or the host `chattr` |
+| Unit | `pkg/uki/*_test.go` | **yes** | PE patching, section ordering, parser, helpers |
 | Unit | `pkg/cli/commands/secureboot/*_test.go` | **yes** | Verb wiring, flags, the guard pipeline with an injected `uefi.UKIVerifier` |
 | Integration | `test/integration/secureboot/` | separate target | The whole chain against real external verifiers and real firmware |
 | Integration (hardware) | `test/integration/secureboot/hardware/` | separate target | Opt-in, run **on the target node** |
-
-**Two of this feature's packages are excluded from the default sweep.**
-`TEST_EXCLUDE` in the `Makefile` names `pkg/uefi/firmware$` and `pkg/uki$`. Run
-their tests directly, for example `go test ./pkg/uki/...`; a green `make test`
-says nothing about them. Note that `pkg/uefi` itself is **not** excluded; only its `firmware`
-subpackage is.
 
 Integration entry points: `make integration-test-secureboot` and
 `make integration-test-secureboot-hw`.

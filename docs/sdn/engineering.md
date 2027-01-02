@@ -339,7 +339,6 @@ general switch-configuration API.
 | Integration | `test/integration/ipsec/` (`make integration-test-ipsec`) | musl charon peers in netns, IKEv2 through the go-xkms PKCS#11 module, ESP checked with `ip xfrm` (§9.3) |
 | Unit | `pkg/sdn/ipsec/filter_test.go`, `pkg/sdn/ipsec/xfrm_test.go` | the fail-closed floor, eviction and IKE limiter, evaluated in memory against the nftables rules and XFRM policies the package writes (§9.3) |
 
-`pkg/sdn/netlink` is excluded from `make test` and needs `make integration-test`.
 `noop.go` in `pkg/switch/` is the fixture that lets switch-dependent paths run
 without hardware.
 
@@ -1287,9 +1286,10 @@ against a real OVS.
 | Stress | `test/integration/sdn/stress/` | Privileged devcontainer | `make stress-sdn`; CI's `integration` job |
 | Benchmark | `pkg/sdn/*/benchmark_test.go` | None | `make bench-sdn` |
 
-`make test` runs every `pkg/sdn/...` package except `pkg/sdn/netlink`, which
-`TEST_EXCLUDE` in the Makefile leaves out because it needs root and netlink.
-No CI stage runs the netlink tests.
+`make test` runs every `pkg/sdn/...` package. Two of them hold a file that needs
+root, which no CI stage runs: `pkg/sdn/ovs/integration_test.go` and the network
+namespace test of `pkg/sdn/gateway/commands`. `suitesOutside` in
+`pkg/arch/suiteplaces_test.go` lists both with the reason.
 
 ### Unit Tests
 

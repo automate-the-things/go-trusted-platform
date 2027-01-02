@@ -42,16 +42,28 @@ var (
 	ServiceRegistry     *service.Registry
 	RestServiceRegistry v1.RestHandlerRegistry
 	JWT                 string
-	TESTDATA_DIR        = "trusted-data" // Must match app.TestConfig.PlatformDir
 )
 
 func TestMain(m *testing.M) {
-	os.RemoveAll(TESTDATA_DIR)
+	os.Exit(runSuite(m))
+}
+
+// runSuite runs the tests in a directory of their own. The platform directory
+// is relative to the working directory, and the platform writes keys, logs and
+// its configuration there.
+func runSuite(m *testing.M) int {
+	dir, err := os.MkdirTemp("", "webservice-test-")
+	if err != nil {
+		panic(fmt.Sprintf("Failed to create the working directory: %v", err))
+	}
+	defer os.RemoveAll(dir)
+	if err := os.Chdir(dir); err != nil {
+		panic(fmt.Sprintf("Failed to enter the working directory: %v", err))
+	}
 	setup()
+	defer teardown()
 	// login()
-	code := m.Run()
-	teardown()
-	os.Exit(code)
+	return m.Run()
 }
 
 func teardown() {
@@ -65,7 +77,6 @@ func teardown() {
 	if App != nil && App.TPM != nil {
 		App.TPM.Close()
 	}
-	os.RemoveAll(TESTDATA_DIR)
 }
 
 func setup() {

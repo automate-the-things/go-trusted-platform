@@ -211,7 +211,7 @@ starts without it, and vTPM operations fail.
 | Unit | `pkg/vtpm/*_test.go`, `pkg/swtpm/*_test.go` | Target resolution, bundle generation, archive round-trip, EK certificate injection over a socket, swtpm daemon lifecycle |
 | Integration | `test/integration/vtpm/` | Real swtpm processes |
 
-`make test` runs both packages through `TEST_UNIT_PKGS` on a host with no swtpm
+`make test` discovers and runs both packages on a host with no swtpm
 and no QEMU. The `pkg/swtpm` tests put a stand-in `swtpm` on `PATH`; the
 `pkg/vtpm` EK certificate tests serve the in-memory TPM simulator on a unix
 socket, so `InjectCertificate`, `ReadCertificate` and `VerifyCertificate` run

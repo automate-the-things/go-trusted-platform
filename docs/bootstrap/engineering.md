@@ -1439,11 +1439,8 @@ through the real config path. The sink is strict: unsanitized MACs, unknown
 config keys, or an `install.log` for a node the config does not declare fail
 the test, and so does any other request except one for `registration.json`,
 which gets a 404.
-`TEST_EXCLUDE` drops `pkg/firstboot`, `pkg/boot/commands` and the root
-`pkg/cli/commands` package from discovery. `TEST_UNIT_PKGS` adds `pkg/firstboot`
-back, so its tests run in `make test`; the tests of the other two do not. The
-entries are end-anchored, so `make test` discovers `pkg/cli/commands/bootstrap`,
-which `TEST_UNIT_PKGS` also names.
+`make test` discovers `pkg/firstboot`, `pkg/boot/commands`, `pkg/cli/commands`
+and `pkg/cli/commands/bootstrap`, so the tests of all four run there.
 
 **Fault-injection seams.** `OrchestratorParams.Deployer` and `.HealthChecker` are
 interfaces; `BMCFactory` is injectable; `ISOStager` is an interface;

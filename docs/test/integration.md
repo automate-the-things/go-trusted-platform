@@ -707,7 +707,7 @@ queue runs everything else before the change reaches `main` (see
 | `build-go` | docs | `go build ./...`, the `sdk/go` build, `make sdk-consumer-check` and `make test-sdk-go` |
 | `sdkjs` | queue | `make test-sdk-js lint-sdk-js typecheck-sdk-js` |
 | `race` | queue | `make test-race SHARD=n SHARDS=4`, in 4 shards |
-| `coverage` | queue | `make coverage-report`, which fails under 80% |
+| `coverage` | queue | `make coverage-report`, which holds each package at its minimum (see [Coverage Requirements](#coverage-requirements)) |
 | `template-harness` | queue | Tests of the workflow itself |
 | `integration-image` | full | Provides the integration image, built with `make docker-build-it` when no image of the same content exists |
 | `integration-distribute` | full | Hands that image to the legs |
@@ -716,6 +716,14 @@ queue runs everything else before the change reaches `main` (see
 | `reproducible-build` | off a PR | `scripts/release-assets.sh build` through `scripts/repro-leg.sh`, in 2 legs with another checkout path, user, umask and time zone |
 | `reproducible-compare` | off a PR | `scripts/repro-compare.sh` on both legs' files: fails when one differs or names a builder's path, home, user or host |
 | `soak` | schedule, dispatch | `make integration-test` in a loop for `SOAK_MINUTES` (30) |
+
+Each test suite has to run in the merge queue, run in the nightly workflow
+(`.github/workflows/nightly.yml`), or be on a list with its reason. The lists are
+`OUTSIDE_LEGS` in the integration runner, `OUTSIDE` in
+`scripts/template-suites.sh`, and `suitesOutside` in
+`pkg/arch/suiteplaces_test.go`, which fails `make test` on a suite in none of the
+three places and on a list entry that has gone stale. It judges each file, so a
+test behind a build tag no run sets is found too.
 
 The tiers:
 
@@ -1121,8 +1129,15 @@ func (g *grpcAdapter) translateError(err error) error {
 
 ## Coverage Requirements
 
-These are the targets for the suites. CI does not measure them; its own gate is
-the 80% total of `make coverage-report`.
+`make coverage-report` holds the statement coverage of each unit-tested package:
+at least `COVERAGE_PKG_MIN` (90%), or the package's floor in
+`.github/coverage-floors.tsv` when it is not there yet. A floor only rises:
+`make coverage-floors` raises it to what the last run measured and drops it once
+the package reaches the minimum. The run fails on a package below its floor and
+on a floor of a package that no longer exists. The total of all packages holds
+`COVERAGE_THRESHOLD` (80%).
+
+The table holds the targets for the suites, which CI does not measure:
 
 | Category | Target |
 |----------|--------|

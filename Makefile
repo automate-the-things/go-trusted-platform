@@ -1293,17 +1293,18 @@ ifneq ($(strip $(GO_TEST_PKGS)),)
 	@echo "Running the unit tests of the selected packages..."
 	@set -e; \
 	sel=$$(go list -tags "$(BUILD_TAGS)" $(GO_TEST_PKGS)); \
-	found=$$(go list ./pkg/... ./cmd/... ./internal/...); \
-	extra=$$(go list -tags "$(BUILD_TAGS)" $(TEST_UNIT_PKGS)); \
-	suite=$$(printf '%s\n' "$$found" | grep -v -E "$(TEST_EXCLUDE)"; printf '%s\n' "$$extra"); \
+	$(RACE_PKGS_DISCOVER); \
+	suite=$$(go list -tags "$(BUILD_TAGS)" $$pkgs); \
 	pkgs=$$(printf '%s\n' "$$sel" | grep -Fx -e "$$suite" || [ $$? -eq 1 ]); \
 	if [ -z "$$pkgs" ]; then echo "none of the selected packages is in the unit suite"; exit 0; fi; \
 	go test -tags "$(BUILD_TAGS)" -v -skip "$(TEST_SKIP)" $$pkgs
 else
 	@echo "Running all unit tests..."
-	go test -tags "$(BUILD_TAGS)" -v -skip "$(TEST_SKIP)" $$({ go list ./pkg/... ./cmd/... ./internal/... 2>/dev/null | grep -v -E "$(TEST_EXCLUDE)"; printf '%s\n' $(TEST_UNIT_PKGS); } | $(SHARD_PICK))
-	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-noopa test-nokubernetes test-kube-reader test-kube-csi)
-	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-nonbd)
+	@set -e; \
+	$(RACE_PKGS_DISCOVER); \
+	go test -tags "$(BUILD_TAGS)" -v -skip "$(TEST_SKIP)" -timeout 20m $$pkgs
+	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory SHARDS=1 test-noopa test-nokubernetes test-kube-reader test-kube-csi)
+	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory SHARDS=1 test-nonbd)
 endif
 
 .PHONY: test-fips
@@ -1375,38 +1376,58 @@ test-fips-touched:
 	fi; \
 	exit $$status
 
-.PHONY: test-noopa
-## test-noopa: Unit tests of the !opa build: the OPA engine packages and their consumers with opa dropped from BUILD_TAGS (#1691)
+# REPEAT RUNS (#4110). test-noopa, test-nokubernetes and test-nonbd repeat the
+# unit suite with one tag dropped from BUILD_TAGS: `make test` and `make
+# test-race` never compile what the dropped tag switches off, nor its tests.
+# Their packages are not a list kept by hand. scripts/tagpasspkgs compares the
+# files each test binary is built from under the two tag sets and leaves out
+# only a package whose binary is the same in both, so a package that starts to
+# depend on the tag is in the repeat run from that commit on. A discovery that
+# fails or finds nothing fails the target. SHARD and SHARDS split the packages
+# as they split test-race's; `make test` runs the three whole, once (shard 0).
 #
-# BUILD_TAGS carries opa, so `make test` and `make test-race` never compile
-# the ErrOPANotBuilt stub (pkg/policy/opa/engine_noopa.go) or their
-# !opa tests. This target runs every package that splits on the tag, and
-# every package that imports pkg/policy/opa, with the otherwise required
-# tags minus opa: the stubs' refusals and the consumers' behaviour without
-# an engine are tested, and a consumer test that needs the real engine
-# fails here until it carries the opa tag. `make test` runs it after the
-# tagged suite, once (shard 0 only, so test-fips's four shards run it once),
-# which puts it in ci.yml's test step and test-fips without a workflow edit.
-NOOPA_TAGS := $(filter-out opa,$(BUILD_TAGS))
-NOOPA_PKGS := ./pkg/policy/opa/ ./pkg/compute/container/ \
-	./pkg/sdn/gateway/proxysvc/ ./pkg/sdn/gateway/services/vpn/ ./pkg/sdn/gateway/ \
-	./pkg/vpn/... ./pkg/api/daemon/... ./pkg/sdn/gateway/commands/...
+# REPEAT_TAGS and REPEAT_PKGS_DISCOVER take the dropped tag.
+REPEAT_TAGS = $(filter-out $(1),$(BUILD_TAGS))
+REPEAT_PKGS_DISCOVER = \
+	pkgs=$$(go run ./scripts/tagpasspkgs -main "$(BUILD_TAGS)" -tags "$(call REPEAT_TAGS,$(1))" \
+		-exclude "$(TEST_EXCLUDE)" -keep "$(TEST_UNIT_PKGS)" \
+		./pkg/... ./cmd/... ./internal/... $(TEST_UNIT_PKGS)); \
+	[ -n "$$pkgs" ] || { echo "$@: package discovery produced no packages" >&2; exit 1; }; \
+	pkgs=$$(printf '%s\n' $$pkgs | $(SHARD_PICK))
+
+# REPEAT_TEST runs the shard's packages without the tag. A shard past the end
+# of a short list has none, which is no failure: the list itself is not empty.
+REPEAT_TEST = \
+	@set -e; \
+	$(call REPEAT_PKGS_DISCOVER,$(1)); \
+	if [ -z "$$pkgs" ]; then echo "$@: shard $(SHARD) of $(SHARDS) has no packages"; exit 0; fi; \
+	go test -count=1 -timeout 20m -tags "$(call REPEAT_TAGS,$(1))" -skip "$(TEST_SKIP)" $$pkgs
+
+.PHONY: test-noopa
+## test-noopa: Unit tests of the !opa build, on every package whose test binary the opa tag changes (#1691)
+#
+# The ErrOPANotBuilt stub (pkg/policy/opa/engine_noopa.go), its refusals and
+# the consumers' behaviour without an engine. A consumer test that needs the
+# real engine fails here until it carries the opa tag.
 test-noopa:
-	go test -count=1 -tags "$(NOOPA_TAGS)" -skip "$(TEST_SKIP)" $(NOOPA_PKGS)
+	$(call REPEAT_TEST,opa)
 
 .PHONY: test-nokubernetes
-## test-nokubernetes: Unit tests of the !kubernetes build: the `platformctl kube` and node image stubs (SPEC rows kubernetes-commands, kubernetes-node-image)
+## test-nokubernetes: Unit tests of the !kubernetes build, on every package whose test binary the kubernetes tag changes
 #
-# BUILD_TAGS carries kubernetes (WITH_KUBERNETES=1), so `make test` never
-# compiles kube_stub.go or pkg/nodeimage/stub.go. This runs the group, the root
-# command and the node image recipes with the tag dropped: the stubs'
-# ErrNotBuilt and the linkage test (no k8s.io module in platformctl or
-# platformd in either tag state). `make test` runs it once (shard 0), like
-# test-noopa.
-NOKUBERNETES_TAGS := $(filter-out kubernetes,$(BUILD_TAGS))
-NOKUBERNETES_PKGS := ./pkg/cli/commands/kube/ ./pkg/kubedns/ ./pkg/kubenet/ ./pkg/nodeimage/...
+# The `platformctl kube` and node image stubs' ErrNotBuilt and the linkage test
+# (SPEC rows kubernetes-commands, kubernetes-node-image): no k8s.io module in
+# platformctl or platformd in either tag state.
 test-nokubernetes:
-	go test -count=1 -tags "$(NOKUBERNETES_TAGS)" -skip "$(TEST_SKIP)" $(NOKUBERNETES_PKGS)
+	$(call REPEAT_TEST,kubernetes)
+
+.PHONY: print-repeat-pkgs
+## print-repeat-pkgs: Print the packages the repeat run without TAG covers, e.g. make print-repeat-pkgs TAG=opa
+print-repeat-pkgs:
+	@set -e; \
+	[ -n "$(strip $(TAG))" ] || { echo "$@: TAG is required, e.g. TAG=opa" >&2; exit 2; }; \
+	$(call REPEAT_PKGS_DISCOVER,$(TAG)); \
+	printf '%s\n' $$pkgs
 
 .PHONY: test-kube-reader build-kube-reader build-kube-nodes
 ## test-kube-reader: Unit tests of the nested kubernetes module (platformctl-kube-reader and platform-kube-nodes)
@@ -1434,19 +1455,35 @@ build-kube-nodes:
 	cd kubernetes && CGO_ENABLED=0 $(GOBIN)/go build -v -o $(abspath $(dir $(PLATFORMCTL)))/platform-kube-nodes -ldflags="-w -s" ./cmd/platform-kube-nodes
 
 .PHONY: test-nonbd
-## test-nonbd: Unit tests of the !nbd build: the packages that split on the nbd tag, with nbd dropped from BUILD_TAGS (#2608)
+## test-nonbd: Unit tests of the !nbd build, on every package whose test binary the nbd tag changes (#2608)
 #
-# BUILD_TAGS carries nbd, so `make test` never compiles the !nbd twins
-# (nbd_off.go) or their refusal tests. This target runs every package that
-# splits on the tag, and the import test that proves a binary built without
-# it holds no NBD code, then compiles every command that reaches NBD without
-# the tag. `make test` runs it once, on shard 0, as it runs test-noopa.
-NONBD_TAGS := $(filter-out nbd,$(BUILD_TAGS))
-NONBD_PKGS := ./pkg/disklessroot/ ./pkg/bootstrap/... ./pkg/installer/ \
-	./pkg/storage/volume/ ./pkg/iso/ ./pkg/ipxe/... ./cmd/pxeboot/
+# The !nbd twins (nbd_off.go), their refusals and the import test that proves a
+# binary built without the tag holds no NBD code. Shard 0 also compiles every
+# command that reaches NBD without the tag.
 test-nonbd:
-	go test -count=1 -tags "$(NONBD_TAGS)" -skip "$(TEST_SKIP)" $(NONBD_PKGS)
-	go build -tags "$(NONBD_TAGS)" ./cmd/platformctl ./cmd/pxeboot ./cmd/platformd ./cmd/deploy-agent
+	$(call REPEAT_TEST,nbd)
+	$(if $(filter 0,$(strip $(SHARD))),go build -tags "$(call REPEAT_TAGS,nbd)" ./cmd/platformctl ./cmd/pxeboot ./cmd/platformd ./cmd/deploy-agent)
+
+# TAGGED_TAGS and TAGGED_PKGS: the packages under ./pkg with test files behind a
+# build tag no binary carries, and those tags. All of them build together, so
+# one run compiles them once. pkg/arch/suiteplaces_test.go holds each test file
+# of the repository to a run or to its list of reasons.
+TAGGED_TAGS := integration e2e_seed standalone awscompute azurecompute gcpcompute tpm_simulator vector qrdb_vector
+TAGGED_PKGS := ./pkg/cli/commands/iso/ ./pkg/compute/aws/ ./pkg/compute/azure/ ./pkg/compute/gcp/ ./pkg/daemon/commands/ ./pkg/installer/alpine/ ./pkg/ipxe/ ./pkg/iso/ ./pkg/storage/quicbaas/ ./pkg/vtpm/ ./pkg/webservice/v1/test/
+
+.PHONY: test-tagged
+## test-tagged: Tests behind the build tags no binary carries, on the packages that pass without root or a device (#4110)
+test-tagged:
+	@set -e; \
+	pkgs=$$(printf '%s\n' $(TAGGED_PKGS) | $(SHARD_PICK)); \
+	if [ -z "$$pkgs" ]; then echo "$@: shard $(SHARD) of $(SHARDS) has no packages"; exit 0; fi; \
+	go test -count=1 -timeout 20m -tags "$(BUILD_TAGS) $(TAGGED_TAGS)" -skip "$(TEST_SKIP)" $$pkgs
+
+.PHONY: test-scripts
+## test-scripts: Tests of the workflow templates (testdata/*-tests.py) and of scripts/repro-compare.sh
+test-scripts:
+	JOBS="$(or $(JOBS),4)" ./scripts/template-suites.sh
+	./scripts/repro-compare_test.sh
 
 .PHONY: test-webui
 ## test-webui: Tests of the webui build, the platformd with the web console, on a copy of the tree with a stub console
@@ -3048,194 +3085,35 @@ coverage-vtpm:
 # Code Coverage Targets
 # ==============================================================================
 
-# Packages excluded from unit tests and coverage.
+# TEST_EXCLUDE: the import paths the unit, race and coverage runs leave out.
+# Every other package under ./pkg, ./cmd and ./internal runs, whatever its
+# subject: a unit test brings its own stand-ins for a TPM, a daemon, a device
+# or a host tool. pkg/arch/testreach_test.go fails when a package with tests is
+# in no run and not on its list, and pkg/arch/suiteplaces_test.go does the same
+# for each test file and script (#4110).
 #
-# An excluded package's own _test.go files run in no CI stage (#359, #34) unless
-# TEST_UNIT_PKGS below names the package, as it does pkg/api/grpc.
-# Earlier versions of this block said "(tested via integration tests)" beside
-# most entries; measured 2026-09-05, that was false twice over: the integration
-# runner executes 24 ./test/integration/* directories and ZERO ./pkg/... paths,
-# and no workflow invokes `make integration-test` at all. test/integration/
-# exercises the subsystems end-to-end; it never compiles these files. Each
-# reason below is the prerequisite that keeps the package out, nothing more.
-# pkg/arch/testreach_test.go measures this from the workflow files and fails
-# when an excluded, test-bearing package is neither run by a stage nor named
-# in its deliberatelyUnreached list.
+# The pattern is a grep -E alternation: an entry without its `$$` anchor also
+# drops every package below it (#319).
 #
-# - test/integration: Integration suites; `make integration-test` runs them, no workflow invokes it (#359)
-# - sdk/go/gen: Generated protobuf code
-# - pkg/api/grpc$$: STALE as of 2026-12-23 (#3568) — the package's own tests call
-#   the services and interceptors in-process. Re-added to the unit suite through
-#   TEST_UNIT_PKGS below; the regex entry stays because that mechanism is
-#   deliberately additive.
-# - cmd/platformctl$$, cmd/platformd$$: Entry points with main() only
-# - examples/: Example code
-# - pkg/webservice/v1/test$$: Webservice integration tests
-# - pkg/device/dao$$: Only interface definitions, no testable code (tests in subdirs)
-# - pkg/platform$$: STALE as of 2026-09-04 (#358) — both halves of the old reason
-#   ("TPM/HSM-dependent XKMS code") are false for
-#   this package's OWN tests: they use mockTPM throughout, and no CI job invokes
-#   `make integration-test`. Re-added to the unit suite through TEST_UNIT_PKGS
-#   below; the regex entry stays because that mechanism is deliberately additive.
-# - pkg/compute$$: Requires swtpm and OVS
-# - pkg/qemu$$: Requires swtpm
-# - pkg/swtpm$$, pkg/vtpm$$: STALE as of 2026-10-25 (#964) — their own tests
-#   replace swtpm with a stand-in on PATH or serve the in-memory simulator on a
-#   unix socket. Re-added to the unit suite through TEST_UNIT_PKGS below.
-# - pkg/sdn/netlink$$: Requires root privileges and netlink
-# - pkg/ipxe$$: Requires network services
-# - pkg/testenv$$: Test helper utilities (not production code)
-# - pkg/dns/dao$$: DAO types; its one test file (types_test.go) runs nowhere (#34)
-# - pkg/initrd$$: Requires TPM, LUKS, block devices, mount
-# - pkg/installer$$: STALE as of 2026-12-07 (#2858) — the package's own tests
-#   need no root, disk partitioning, chroot or apk: they run as a non-root user
-#   against temp dirs and stand-in commands. Re-added to the unit suite through
-#   TEST_UNIT_PKGS below.
-# - pkg/installer/alpine$$: Requires disk partitioning, chroot, apk
-# - pkg/firstboot$$: Requires TPM detection, EFI vars, system commands
-# - pkg/uefi/firmware$$: Requires efivarfs
-# - pkg/uki$$: Requires PE binary tools like objcopy
-# - cmd/gatewayd$$, cmd/platform-initrd$$: Entry points with main() only
-# - pkg/store/datastore$$: Interfaces and serializer; serializer_test.go runs nowhere (#34)
-# - pkg/cli/commands/*: CLI commands require running platformd daemon
-#   Includes: iso, kms, iam, vtpm, registry, container, bootstrap, ca, tenant, tpm, sdn,
-#   barrier, db, device, fido2, cluster, install, firstboot, profile, acme, authenticode
-# - pkg/boot/commands$$, pkg/daemon/commands$$: Require running daemon
-# - pkg/iso$$: Requires cpio, zstd, grub-mkstandalone, apk tools
-# - pkg/storage/luks$$: Requires LUKS/cryptsetup
-# - pkg/compute/podman$$: Requires OCI runtime
-# - pkg/cli$$, pkg/sdn/gateway/commands$$: STALE as of 2026-12-27 (#2993);
-#   their tests run through TEST_UNIT_PKGS
-# - pkg/app$$: Platform initialization requires TPM, KMS, DNS, stores
-# - pkg/webservice$$: STALE as of 2026-12-08 (#2880) — "webserver startup
-#   requires TLS, CA" does not hold for this package's own tests, which need no
-#   host TLS or CA and run in about 0.1 s. Re-added to the unit suite through
-#   TEST_UNIT_PKGS below (#2880).
-# - pkg/dns$$: DNSSEC requires XKMS/QuicBaaS key stores
-# - pkg/webservice/v1$$: STALE as of 2026-09-02 (#153) — "handler registry setup
-#   needs running server" does not hold for this package's own tests, which build
-#   a mux and drive it with httptest. Re-added to the unit suite through
-#   TEST_UNIT_PKGS below; the regex entry stays because that mechanism is
-#   deliberately additive.
-# - pkg/webservice/v1/webauthn$$: WebAuthn ceremonies need real authenticator
-# - pkg/webservice/v1/rest/platform$$: REST handlers need running gRPC services
-# - pkg/platform/system$$: System info gathering depends on host
-TEST_EXCLUDE := test/integration|sdk/go/gen|pkg/api/grpc$$|cmd/platformctl$$|cmd/platformd$$|cmd/gatewayd$$|cmd/platform-initrd$$|examples/|pkg/webservice/v1/test$$|pkg/device/dao$$|pkg/dns/dao$$|pkg/platform$$|pkg/compute$$|pkg/qemu$$|pkg/swtpm$$|pkg/vtpm$$|pkg/sdn/netlink$$|pkg/ipxe$$|pkg/testenv$$|pkg/initrd$$|pkg/installer$$|pkg/installer/alpine$$|pkg/firstboot$$|pkg/uefi/firmware$$|pkg/uki$$|pkg/store/datastore$$|pkg/cli/commands$$|pkg/boot/commands$$|pkg/daemon/commands$$|pkg/sdn/gateway/commands$$|pkg/iso$$|pkg/storage/luks$$|pkg/compute/podman$$|pkg/cli$$|pkg/app$$|pkg/webservice$$|pkg/dns$$|pkg/webservice/v1$$|pkg/webservice/v1/webauthn$$|pkg/webservice/v1/rest/platform$$|pkg/platform/system$$
+# - test/integration: the integration suites, run by their own targets
+#   (docs/test/integration.md); TEST_UNIT_PKGS names those with unit tests
+# - sdk/go/gen: generated protobuf code
+# - examples/: example code
+# - pkg/webservice/v1/test$$: every file carries the integration tag (in TAGGED_PKGS)
+TEST_EXCLUDE := test/integration|sdk/go/gen|examples/|pkg/webservice/v1/test$$
 
-# TEST_UNIT_PKGS: packages that TEST_EXCLUDE drops from discovery but whose
-# _test.go files are self-contained — no platformd, no TPM, no network. They are
-# named EXPLICITLY rather than removed from TEST_EXCLUDE so that a future edit to
-# that regex cannot silently take them out of the suite again: an excluded
-# package's tests run in no CI stage at all and can rot, or stop compiling,
-# without turning anything red (#34).
+# TEST_UNIT_PKGS: the packages with unit tests outside ./pkg, ./cmd and
+# ./internal, which discovery does not list.
 #
-# Measured 2026-08-23 at daa039a: pkg/app 37 test files / 2.5s, and
-# pkg/daemon/commands 0.03s, both green standalone with the full tag set. The
-# TEST_EXCLUDE comment's claim that these "need a running platformd" is stale for
-# these two packages; it still holds for the rest of the list.
-#
-# pkg/cli/commands/bootstrap added 2026-09-02 (#134): 0.48s, green standalone
-# with the full tag set, no platformd/TPM/network. It holds the shutdown-watchdog
-# tests, which assert that `bootstrap run` returns after cancellation instead of
-# requiring SIGKILL (#135). Those tests were written, passed locally, and ran in
-# NO CI STAGE — `pkg/cli/commands` is in TEST_EXCLUDE and only ./pkg/app/ and
-# ./pkg/daemon/commands/ were re-added. That is exactly the rot this variable's
-# comment above warns about, reproduced by the change that added the tests.
-#
-# pkg/webservice/v1 added 2026-09-02 (#153): measured 22-27s green standalone
-# with the full tag set — the router tests build a mux and drive it with
-# httptest, so no platformd, no TPM, no network. The TEST_EXCLUDE comment's
-# claim that this package "needs a running server" is stale for its own tests,
-# exactly as it went stale for pkg/app and pkg/daemon/commands above; that entry
-# is now annotated. The package holds the ServiceRegistry tests that pin the 503
-# loud-failure contract — the SERVICE_NOT_CONFIGURED discriminator the WebUI
-# branches on. Those tests were written against an EXCLUDED package and ran in
-# no CI stage, which is #134's lesson repeating: the rot arrives with the change
-# that adds the tests, not later.
-#
-# pkg/dns added 2026-09-02 (#182): 20.8s, green standalone with the full tag
-# set, no platformd/TPM/network — the TEST_EXCLUDE comment's claim that it
-# needs XKMS/QuicBaaS key stores is stale for the unit tests, which use
-# NewMockKeyStore. It holds the resolver's qname-matching tests, which assert
-# that a record named "www" does not answer www.anything.example.com. Left
-# excluded, those would have run in no CI stage at all.
-# pkg/cli/commands/admin added 2026-09-02 (#159): 0.2s green standalone with the
-# full tag set, no platformd/TPM/network. The same rot a fourth time, found
-# independently the same day as #153's — the admin-claim CLI tests were landing
-# in a package no CI stage runs, because `pkg/cli/commands` is in TEST_EXCLUDE.
-# Two lanes hitting this on one afternoon is why the pattern is tracked rather
-# than the instances. That tracker is #34. (This comment previously named #211,
-# which is the sdk/javascript vitest instance and is CLOSED — following it
-# produced "closed, so handled" and stopped the reader. Corrected in #358.)
-#
-# pkg/platform added 2026-09-04 (#358): 1.6s green standalone with the full tag
-# set. Its TEST_EXCLUDE reason claimed TPM/HSM dependence; the tests use mockTPM
-# throughout — no OpenTPM, no /dev/ open, no TestMain, no network. Unlike the
-# five above, this one was verified under the ACTUAL CI condition rather than
-# inferred from a dev-host pass: built and run under bwrap with a fresh /dev
-# (no /dev/tpm*) and an unshared network namespace, PASS at -count=3, with
-# `cat /dev/tpm0` refused inside the same sandbox as the negative control. A
-# dev-host pass cannot distinguish "does not need the TPM" from "quietly used
-# the one that was there."
-#
-# test/integration/helpers/surface added 2026-10-12 (#487): the matcher every
-# integration suite uses to decide a subtest is "not implemented". It carries no
-# build tag and imports only errors and grpc/status, so it runs in-process in
-# milliseconds; left to the integration tag it would run in no unit stage.
-#
-# test/integration/helpers added 2026-10-12 (#502): without the integration tag
-# the package is endpoints.go and endpoints_test.go alone, which check that the
-# shared endpoint helpers read the variables run-integration-tests.sh exports,
-# built from the ports it gives platformd. Every other file keeps the tag.
-#
-# test/integration/iso added 2026-10-25 (#964 step b): without the integration
-# tag the package is runner.go and grub_detector.go with their tests, which
-# drive the process-group command runner and the GRUB menu detector over local
-# processes, with no platformd. Every other file keeps the tag.
-#
-# scripts/depscheck added 2026-10-15 (#927): `make deps-check`'s parse and
-# decision logic, tested over testdata fixtures with no network. Discovery
-# lists only ./pkg/..., ./cmd/... and ./internal/..., so without this entry it
-# would run in no unit stage.
-#
-# scripts/foreignfailures added 2026-10-22 (ruling 125): the foreign-failure
-# baseline checker the Integration job runs on a failed suite, and the test
-# that holds .github/foreign-failures.tsv to the ruling. Same reason as
-# depscheck: discovery would not reach it.
-#
-# scripts/licencecheck added 2026-12-23 (#3458): `make licence-check`'s licence
-# detection, SPDX and allowlist logic, tested over testdata fixtures with no
-# network. Same reason as depscheck: discovery would not reach it.
-#
-# test/integration/tenant added 2026-10-25 (#964 step b): without the
-# integration tag the package is cli_exec.go, commands.go and cli_exec_test.go,
-# the CLI adapter's argument rendering and output parsing, tested with no
-# daemon. Every other file keeps the tag.
-# pkg/swtpm and pkg/vtpm added 2026-10-25 (#964 step b): green on a host with
-# no swtpm and no QEMU. The swtpm tests put a stand-in swtpm on PATH; the vtpm
-# tests run the EK certificate injector against the in-memory TPM simulator
-# served on a unix socket. The real-swtpm checks stay in test/integration/vtpm.
-# test/integration/bmc/vbmc and test/integration/bmc/rmcpsim added 2026-10-25
-# (#964 step b): the self-tests of the bmc suite's two simulators, the Redfish
-# vBMC and the IPMI RMCP+ responder. Neither package carries a build tag; the
-# vbmc tests drive its routes through httptest and the rmcpsim tests talk to
-# the responder over 127.0.0.1 UDP, so they need no daemon, container or root.
-# TEST_EXCLUDE's test/integration entry kept them out of every unit stage.
-# The rmcpsim responder moved to pkg/bmc/rmcpsim (#2994), where ./pkg/...
-# discovery runs its tests, so only vbmc stays listed here.
-# pkg/firstboot added 2026-10-31 (#964 step e): the tests swap every host seam
-# (commands, mounts, LUKS, TPM detection, host sync) and root file access under
-# t.TempDir(), so they need no root, TPM, device or mount.
-# pkg/installer added 2026-12-07 (#2858): its own tests need no root or disk;
-# while excluded, TestNetworkConfig_Validate_RoleErrors sat red on main unseen.
-# pkg/webservice added 2026-12-08 (#2880): its tests need no host TLS or CA.
-# pkg/api/grpc added 2026-12-23 (#3568): its tests call the services and
-# interceptors in-process over mocks, with no listener, platformd or TPM; about
-# 1 s with the full tag set.
-# pkg/cli and pkg/sdn/gateway/commands added 2026-12-27 (#2993): their tests
-# use temporary directories and loopback listeners, with no daemon and no
-# platformctl configuration on the host; about 5 s together.
-TEST_UNIT_PKGS := ./pkg/api/grpc/ ./pkg/app/ ./pkg/cli/ ./pkg/sdn/gateway/commands/ ./pkg/daemon/commands/ ./pkg/cli/commands/bootstrap/ ./pkg/webservice/ ./pkg/webservice/v1/ ./pkg/dns/ ./pkg/cli/commands/admin/ ./pkg/platform/ ./pkg/swtpm/ ./pkg/vtpm/ ./pkg/firstboot/ ./pkg/installer/ ./test/integration/helpers/surface/ ./test/integration/helpers/ ./test/bench/avrenroll/ ./test/integration/bmc/vbmc/ ./test/integration/iso/ ./test/integration/tenant/ ./scripts/depscheck/ ./scripts/licencecheck/ ./scripts/foreignfailures/
+# - test/integration/helpers, helpers/surface, iso, tenant: without the
+#   integration tag these hold the harness's own logic (endpoints, the "not
+#   implemented" matcher, the command runner, the GRUB menu detector, the CLI
+#   adapter) and its tests, which need no platformd (#487, #502, #964)
+# - test/integration/bmc/vbmc: the self-tests of the Redfish vBMC, in-process
+# - test/bench/avrenroll: the enrolment bench's own logic
+# - scripts/*: the programs CI runs, tested over fixtures with no network
+# - examples/provisioning-client: the retry rule of the example client
+TEST_UNIT_PKGS := ./test/integration/helpers/surface/ ./test/integration/helpers/ ./test/bench/avrenroll/ ./test/integration/bmc/vbmc/ ./test/integration/iso/ ./test/integration/tenant/ ./scripts/depscheck/ ./scripts/licencecheck/ ./scripts/foreignfailures/ ./scripts/tagpasspkgs/ ./scripts/pkgcoverage/ ./examples/provisioning-client/
 
 # RACE_EXCLUDE: packages with data races that are KNOWN and TRACKED. The race
 # gate must be green to be a gate, so a package lands here only with an issue
@@ -3296,12 +3174,16 @@ print-test-skip:
 
 .PHONY: coverage
 ## coverage: Run unit tests with coverage analysis
+#
+# The packages are test-race's (RACE_PKGS_DISCOVER), so a package the unit run
+# gains or loses is gained or lost here too.
 coverage:
 	@echo "$(CYAN)$(BOLD)→ Running tests with coverage...$(RESET)"
 	@mkdir -p $(COVERAGE_DIR)
-	@{ $(GOTEST) -p 4 -tags "$(BUILD_TAGS) pkcs11 objstore" -coverprofile=$(COVERAGE_FILE) -covermode=atomic \
-		$$(go list ./pkg/... ./cmd/... ./internal/... | grep -v -E "$(TEST_EXCLUDE)"); \
-		echo $$? > $(COVERAGE_DIR)/test.status; } 2>&1 | tee $(COVERAGE_DIR)/test.log
+	@set -e; \
+	$(RACE_PKGS_DISCOVER); \
+	{ status=0; $(GOTEST) -p 4 -timeout 20m -tags "$(BUILD_TAGS) pkcs11 objstore" -skip "$(TEST_SKIP)" -coverprofile=$(COVERAGE_FILE) -covermode=atomic $$pkgs || status=$$?; \
+		echo $$status > $(COVERAGE_DIR)/test.status; } 2>&1 | tee $(COVERAGE_DIR)/test.log
 	@TEST_EXIT=$$(cat $(COVERAGE_DIR)/test.status); rm -f $(COVERAGE_DIR)/test.status; \
 	if [ -f $(COVERAGE_FILE) ]; then \
 		echo ""; \
@@ -3314,23 +3196,31 @@ coverage:
 	exit $$TEST_EXIT
 
 .PHONY: coverage-report
-## coverage-report: Generate HTML coverage report
+## coverage-report: Coverage of the unit run, held in total and for each package, with an HTML report
 coverage-report: coverage
 	@echo "$(CYAN)→ Generating HTML coverage report...$(RESET)"
 	@$(GO) tool cover -html=$(COVERAGE_FILE) -o $(COVERAGE_HTML)
-	@COVERAGE=$$($(GO) tool cover -func=$(COVERAGE_FILE) | grep total | awk '{print $$3}'); \
-	echo "$(GREEN)✓ Coverage report: $(COVERAGE_HTML)$(RESET)"; \
-	echo "$(BOLD)$(BLUE)Coverage: $$COVERAGE$(RESET)"; \
-	COVERAGE_NUM=$$(echo $$COVERAGE | sed 's/%//' | awk '{printf "%d", $$1}'); \
-	if [ -z "$$COVERAGE_NUM" ]; then \
-		echo "$(RED)✗ Coverage could not be determined$(RESET)"; \
-		exit 1; \
-	fi; \
-	if [ $$COVERAGE_NUM -lt $(COVERAGE_THRESHOLD) ]; then \
-		echo "$(RED)✗ Coverage $$COVERAGE is below the $(COVERAGE_THRESHOLD)% hard gate$(RESET)"; \
-		exit 1; \
-	fi; \
-	echo "$(GREEN)✓ Coverage $$COVERAGE meets the $(COVERAGE_THRESHOLD)% threshold$(RESET)"
+	@echo "$(GREEN)✓ Coverage report: $(COVERAGE_HTML)$(RESET)"
+	@$(MAKE) --no-print-directory check-coverage
+
+.PHONY: check-coverage
+## check-coverage: Check the last coverage run: the total, and the floor of each package
+#
+# go-qrdb's check, for every package (#4110). A package has at least
+# COVERAGE_PKG_MIN percent of its statements covered. A package below that has
+# its own floor in COVERAGE_FLOORS, the percentage it had when it was measured,
+# and fails under it: coverage lost in one package is not paid for by another.
+# The list only shrinks and its floors only rise; `make coverage-floors` raises
+# them to the last run and removes a package that has reached the minimum.
+COVERAGE_PKG_MIN ?= 90
+COVERAGE_FLOORS  ?= .github/coverage-floors.tsv
+check-coverage:
+	@$(GO) run ./scripts/pkgcoverage -profile $(COVERAGE_FILE) -floors $(COVERAGE_FLOORS) -min $(COVERAGE_PKG_MIN) -total $(COVERAGE_THRESHOLD)
+
+.PHONY: coverage-floors
+## coverage-floors: Raise the package floors to the last coverage run
+coverage-floors:
+	@$(GO) run ./scripts/pkgcoverage -profile $(COVERAGE_FILE) -floors $(COVERAGE_FLOORS) -min $(COVERAGE_PKG_MIN) -raise
 
 .PHONY: coverage-full
 ## coverage-full: Generate comprehensive coverage report (unit + quicbaas tests)
@@ -3343,9 +3233,10 @@ coverage-full:
 # suite completely, so a red run produced a coverage report that read as clean.
 # Failures are now recorded and reported at the end (#243).
 	@echo "$(CYAN)→ Step 1: Running unit tests with coverage...$(RESET)"
-	@{ $(GOTEST) -tags "$(BUILD_TAGS) pkcs11 objstore integration" -coverprofile=$(COVERAGE_DIR)/unit.out -covermode=atomic \
-		$$(go list ./pkg/... ./cmd/... ./internal/... | grep -v -E "$(TEST_EXCLUDE)"); \
-		echo $$? > $(COVERAGE_DIR)/unit.status; } 2>&1 | tee $(COVERAGE_DIR)/unit.log
+	@set -e; \
+	$(RACE_PKGS_DISCOVER); \
+	{ status=0; $(GOTEST) -tags "$(BUILD_TAGS) pkcs11 objstore integration" -coverprofile=$(COVERAGE_DIR)/unit.out -covermode=atomic $$pkgs || status=$$?; \
+		echo $$status > $(COVERAGE_DIR)/unit.status; } 2>&1 | tee $(COVERAGE_DIR)/unit.log
 	@echo "$(CYAN)→ Step 2: Running QuicBaaS tests with coverage...$(RESET)"
 	@{ $(GOTEST) -tags "$(BUILD_TAGS)" -count=1 -parallel 1 -timeout 10m -coverprofile=$(COVERAGE_DIR)/quicbaas.out -covermode=atomic \
 		./pkg/storage/quicbaas/...; \

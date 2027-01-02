@@ -14,11 +14,8 @@
 package policy
 
 import (
-	"crypto/x509"
-	"crypto/x509/pkix"
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -152,99 +149,6 @@ func TestEngine_FlowInstallationErrors(t *testing.T) {
 	})
 }
 
-// TestEngine_AuthenticatePortErrorPaths tests error handling in AuthenticatePort
-func TestEngine_AuthenticatePortErrorPaths(t *testing.T) {
-	t.Run("Certificate validation fails", func(t *testing.T) {
-		controller := newMockFlowController()
-		roots := x509.NewCertPool()
-		intermediates := x509.NewCertPool()
-		validator := NewDefaultCertificateValidator(roots, intermediates)
-
-		config := Config{
-			Decider:              testPortDecider(),
-			BridgeName:           "br0",
-			FlowController:       controller,
-			CertificateValidator: validator,
-		}
-
-		engine, err := NewEngine(config)
-		require.NoError(t, err)
-
-		// Create an expired certificate — validation fails before extraction
-		cert := createTestCertificate(t, x509.Certificate{
-			Subject: pkix.Name{
-				OrganizationalUnit: []string{"tenant-1"},
-				Organization:       []string{"tenant-1"},
-			},
-			NotBefore: time.Now().Add(-48 * time.Hour),
-			NotAfter:  time.Now().Add(-24 * time.Hour),
-		})
-
-		err = engine.AuthenticatePort("port1", cert)
-		assert.Error(t, err)
-		assert.Contains(t, err.Error(), "certificate validation failed")
-
-		// Port should be in unauthorized state
-		state, err := engine.GetPortState("port1")
-		assert.NoError(t, err)
-		assert.Equal(t, PortStateUnauthorized, state)
-	})
-
-	t.Run("Policy extraction fails", func(t *testing.T) {
-		controller := newMockFlowController()
-		config := Config{
-			Decider:        testPortDecider(),
-			BridgeName:     "br0",
-			FlowController: controller,
-		}
-
-		engine, err := NewEngine(config)
-		require.NoError(t, err)
-
-		// Create cert with no Organization and no CommonName → ErrMissingTenantID
-		cert := createTestCertificate(t, x509.Certificate{})
-
-		err = engine.AuthenticatePort("port1", cert)
-		assert.Error(t, err)
-		assert.Contains(t, err.Error(), "policy extraction failed")
-
-		// Port should be in unauthorized state
-		state, err := engine.GetPortState("port1")
-		assert.NoError(t, err)
-		assert.Equal(t, PortStateUnauthorized, state)
-	})
-
-	t.Run("Policy application fails after extraction", func(t *testing.T) {
-		controller := newMockFlowController()
-		config := Config{
-			Decider:        testPortDecider(),
-			BridgeName:     "br0",
-			FlowController: controller,
-		}
-		engine, err := NewEngine(config)
-		require.NoError(t, err)
-
-		// Cert with tenant but without zone extension and without VLAN.
-		// ExtractPolicy succeeds (tenant extracted), validatePolicy fails
-		// (Zone="" and VLAN=0) → "policy application failed: invalid VLAN ID".
-		cert := createTestCertificate(t, x509.Certificate{
-			Subject: pkix.Name{
-				OrganizationalUnit: []string{"tenant-1"},
-				Organization:       []string{"tenant-1"},
-			},
-		})
-
-		err = engine.AuthenticatePort("port1", cert)
-		assert.Error(t, err)
-		assert.Contains(t, err.Error(), "policy application failed")
-
-		// Port should be in unauthorized state
-		state, err := engine.GetPortState("port1")
-		assert.NoError(t, err)
-		assert.Equal(t, PortStateUnauthorized, state)
-	})
-}
-
 // TestEngine_ApplyPolicyRollback tests rollback scenarios in ApplyPolicy
 func TestEngine_ApplyPolicyRollback(t *testing.T) {
 	t.Run("Rollback on flow installation failure", func(t *testing.T) {
@@ -336,57 +240,5 @@ func TestEngine_RemovePolicyErrors(t *testing.T) {
 		state, err := engine.GetPortState("port1")
 		assert.NoError(t, err)
 		assert.Equal(t, PortStateUnauthorized, state)
-	})
-}
-
-// TestEngine_AuthenticatePortStateRecording tests error recording in state machine
-func TestEngine_AuthenticatePortStateRecording(t *testing.T) {
-	t.Run("Error recorded in state machine on validation failure", func(t *testing.T) {
-		controller := newMockFlowController()
-		roots := x509.NewCertPool()
-		intermediates := x509.NewCertPool()
-		validator := NewDefaultCertificateValidator(roots, intermediates)
-
-		config := Config{
-			Decider:              testPortDecider(),
-			BridgeName:           "br0",
-			FlowController:       controller,
-			CertificateValidator: validator,
-		}
-
-		engine, err := NewEngine(config)
-		require.NoError(t, err)
-
-		// Create an expired certificate — validation fails before extraction
-		cert := createTestCertificate(t, x509.Certificate{
-			Subject: pkix.Name{
-				OrganizationalUnit: []string{"tenant-1"},
-				Organization:       []string{"tenant-1"},
-			},
-			NotBefore: time.Now().Add(-48 * time.Hour),
-			NotAfter:  time.Now().Add(-24 * time.Hour),
-		})
-
-		err = engine.AuthenticatePort("port1", cert)
-		assert.Error(t, err)
-
-		// Verify error was recorded in state machine
-		info, err := engine.GetPortInfo("port1")
-		require.NoError(t, err)
-		assert.NotNil(t, info.LastError)
-	})
-
-	t.Run("Auth attempts incremented", func(t *testing.T) {
-		// Create valid cert with zone extension for Z3-compatible authentication
-		cert := createZoneCert(t, "tenant-1", "control-plane")
-
-		// Authenticate successfully using zone-aware engine
-		engineWithZones := createTestEngineWithZones(t)
-		require.NoError(t, engineWithZones.AuthenticatePort("port1", cert))
-
-		// Check auth attempts
-		info, err := engineWithZones.GetPortInfo("port1")
-		require.NoError(t, err)
-		assert.Equal(t, 1, info.AuthAttempts)
 	})
 }

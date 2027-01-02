@@ -370,7 +370,7 @@ With none of the three the ISO build stops, and the message names `--webui`.
 | `make webservice` | Builds `platformd` with debug symbols and runs `platformd --init serve --enable-mtls` |
 | `make webservice-verify-tls` | Connects to `localhost:8443` with `openssl s_client`; needs `DOMAIN` |
 | `make test-webservice`, `make test-webservice-jwt` | The signing-method tests of `pkg/webservice/v1/jwt` |
-| `make integration-test-webservice` | Runs `pkg/webservice/v1/test` in a privileged container |
+| `make integration-test-webservice` | Runs `pkg/webservice/v1/test` in a privileged container; `make test-tagged` runs it without one |
 | `make coverage-webservice` | Tests `pkg/webservice/...` and writes `webservice.out` and `webservice.html` to `COVERAGE_DIR` |
 
 ## 9. Test strategy

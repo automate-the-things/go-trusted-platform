@@ -29,7 +29,7 @@ import (
 
 // testPortDecider is the port decider of the tests that build a
 // policy.Engine: the embedded sdn_port policy. It builds with the opa tag;
-// without it, port_decider_noopa_test.go fails the caller.
+// without it, port_decider_noopa_test.go has one that refuses.
 func testPortDecider(t *testing.T) policy.PortDecider {
 	t.Helper()
 	d, err := policy.NewEmbeddedPortDecider(context.Background())

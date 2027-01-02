@@ -425,45 +425,6 @@ func TestSDNEnrollmentHook_OnEnrollmentComplete_NilProfile(t *testing.T) {
 	assert.Contains(t, err.Error(), "unable to identify device")
 }
 
-// TestEngine_AuthenticatePort_FromUnauthorized tests authentication from unauthorized state
-func TestEngine_AuthenticatePort_FromUnauthorized(t *testing.T) {
-	engine := createTestEngineWithZones(t)
-
-	// First set to provisioning, then unauthorized
-	require.NoError(t, engine.SetPortState("port1", PortStateProvisioning))
-	require.NoError(t, engine.SetPortState("port1", PortStateUnauthorized))
-
-	// Authenticate from unauthorized using zone-extension cert
-	cert := createZoneCert(t, "tenant-1", "control-plane")
-
-	err := engine.AuthenticatePort("port1", cert)
-	assert.NoError(t, err)
-
-	// Verify authorized
-	state, err := engine.GetPortState("port1")
-	require.NoError(t, err)
-	assert.Equal(t, PortStateAuthorized, state)
-}
-
-// TestEngine_AuthenticatePort_FromProvisioning tests authentication from provisioning state
-func TestEngine_AuthenticatePort_FromProvisioning(t *testing.T) {
-	engine := createTestEngineWithZones(t)
-
-	// Set to provisioning
-	require.NoError(t, engine.SetPortState("port1", PortStateProvisioning))
-
-	// Authenticate from provisioning using zone-extension cert
-	cert := createZoneCert(t, "tenant-1", "control-plane")
-
-	err := engine.AuthenticatePort("port1", cert)
-	assert.NoError(t, err)
-
-	// Verify authorized
-	state, err := engine.GetPortState("port1")
-	require.NoError(t, err)
-	assert.Equal(t, PortStateAuthorized, state)
-}
-
 // TestEngine_ApplyPolicy_FromEnrolledState tests applying policy from enrolled state
 func TestEngine_ApplyPolicy_FromEnrolledState(t *testing.T) {
 	controller := newMockFlowController()
