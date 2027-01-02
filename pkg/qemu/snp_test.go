@@ -27,6 +27,40 @@ func (f archFixture) snpConfig(t *testing.T) *Config {
 	return cfg
 }
 
+// A disk or an interface added to a running SNP guest gets the options every
+// virtio-pci device has at launch; a plain guest's request has neither.
+func TestConnectMonitor_SNPHotplugOptions(t *testing.T) {
+	ctx := context.Background()
+	for name, snp := range map[string]*SNPConfig{"plain": nil, "snp": {Policy: SNPDefaultPolicy}} {
+		t.Run(name, func(t *testing.T) {
+			srv := newFakeQMP(t, nil)
+			vm := runningVM(t, srv)
+			vm.config.SNP = snp
+			require.NoError(t, vm.ConnectMonitor(ctx))
+			t.Cleanup(func() { require.NoError(t, vm.DisconnectMonitor()) })
+
+			require.NoError(t, vm.Monitor().AddVirtioBlkDevice(ctx, "disk-a", "node-a", "rp1"))
+			require.NoError(t, vm.Monitor().AddInterface(ctx, testNIC))
+
+			var drivers []interface{}
+			for _, req := range srv.requests {
+				if req.Execute != "device_add" {
+					continue
+				}
+				drivers = append(drivers, req.Arguments["driver"])
+				if snp == nil {
+					assert.NotContains(t, req.Arguments, "iommu_platform")
+					assert.NotContains(t, req.Arguments, "disable-legacy")
+					continue
+				}
+				assert.Equal(t, true, req.Arguments["iommu_platform"])
+				assert.Equal(t, "on", req.Arguments["disable-legacy"])
+			}
+			assert.Equal(t, []interface{}{"virtio-blk-pci", "virtio-net-pci"}, drivers)
+		})
+	}
+}
+
 func TestBuildQEMUCommand_SNPLaunchArguments(t *testing.T) {
 	f := newArchFixture(t)
 	cfg := f.snpConfig(t)

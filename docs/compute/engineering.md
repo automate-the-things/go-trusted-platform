@@ -160,7 +160,8 @@ no default, with `-bios`: no pflash and no NVRAM. `pkg/qemu` builds:
   plus `host-data=<base64>` when it is set. The C-bit position and the address
   reduction come from the host probe (`qemu.ProbeSNPHost`, CPUID through
   `klauspost/cpuid`);
-- `iommu_platform=on,disable-legacy=on` on every virtio-pci device;
+- `iommu_platform=on,disable-legacy=on` on every virtio-pci device, also on a
+  disk or an interface added while the guest runs;
 - no host TPM device.
 
 The host probe needs the `kvm_amd` parameter `sev_snp` on, `/dev/sev` opening
@@ -183,7 +184,9 @@ provisioned:
 - no SNP on the host (`qemu.ErrSNPUnavailable` is the cause).
 
 `MigrateVM`, snapshots, suspend and resume refuse an SNP guest with
-`ErrSNPGuestUnsupported` before any QMP command is sent.
+`ErrSNPGuestUnsupported` before any QMP command is sent. `ReceiveIncoming`
+refuses a migration that carries an SNP block with the same error, before a
+credential is issued or QEMU started.
 
 **Networking:**
 

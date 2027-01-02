@@ -153,6 +153,9 @@ func (m *Monitor) deviceAdd(args map[string]interface{}) error {
 	if !slices.Contains(hotplugDrivers, driver) {
 		return &SentinelCauseError{Sentinel: ErrInvalidConfiguration, Cause: &MessageError{Msg: "device type " + strconv.Quote(driver) + " cannot be added to a running guest"}}
 	}
+	if m.snp {
+		args = snpHotplugArgs(args)
+	}
 	_, err := m.runCommand(qmp.Command{Execute: "device_add", Args: args})
 	return err
 }

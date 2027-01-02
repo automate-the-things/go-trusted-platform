@@ -17,6 +17,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"strings"
 
@@ -218,9 +219,28 @@ func snpVirtioArgs(args []string) []string {
 			continue
 		}
 		driver, _, _ := strings.Cut(out[i], ",")
-		if strings.HasPrefix(driver, "virtio-") && strings.HasSuffix(driver, "-pci") {
+		if isVirtioPCI(driver) {
 			out[i] += ",iommu_platform=on,disable-legacy=on"
 		}
 	}
 	return out
+}
+
+// snpHotplugArgs is snpVirtioArgs for a device_add request: a virtio-pci
+// device added to a running SNP guest gets the same two options. It returns
+// a copy when it changes args.
+func snpHotplugArgs(args map[string]interface{}) map[string]interface{} {
+	driver, _ := args["driver"].(string)
+	if !isVirtioPCI(driver) {
+		return args
+	}
+	out := maps.Clone(args)
+	out["iommu_platform"] = true
+	out["disable-legacy"] = "on"
+	return out
+}
+
+// isVirtioPCI reports whether driver is a virtio device on the PCI bus.
+func isVirtioPCI(driver string) bool {
+	return strings.HasPrefix(driver, "virtio-") && strings.HasSuffix(driver, "-pci")
 }

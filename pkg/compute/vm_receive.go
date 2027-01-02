@@ -592,6 +592,9 @@ func (o *QEMUOrchestrator) ReceiveIncoming(ctx context.Context, spec MigrationSp
 	if spec.Config == nil {
 		return nil, ErrMigrationSpecRequired
 	}
+	if err := refuseSNPReceive(spec); err != nil {
+		return nil, err
+	}
 	// Refuse what the receiver cannot complete before any credential is
 	// issued or QEMU started (#2021 Codex round 2). A live receive opens the source's shared image (receiverDisk), so it
 	// needs shared storage here; the receiver provisions no vTPM and does not

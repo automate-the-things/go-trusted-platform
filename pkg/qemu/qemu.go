@@ -897,6 +897,7 @@ func (vm *VM) ConnectMonitor(ctx context.Context) error {
 
 	// Create and connect the monitor
 	monitor := NewMonitor(qmpSocketPath, defaultQMPTimeout, vm.logger)
+	monitor.snp = vm.config.SNP != nil
 	if err := monitor.Connect(ctx); err != nil {
 		return err
 	}
