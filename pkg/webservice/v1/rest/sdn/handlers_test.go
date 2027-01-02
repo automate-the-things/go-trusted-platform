@@ -603,6 +603,8 @@ func TestBadBodyIsBadRequest(t *testing.T) {
 		{"PortStateRateIsNotANumber", http.MethodPut, "/api/v1/sdn/bridges/br0/ports/port0/state", `{"ingressRate":"fast"}`},
 		{"CertificateIsNotBase64", http.MethodPost, "/api/v1/sdn/bridges/br0/ports/port0/auth", `{"certificate":"not base64!"}`},
 		{"FlowActionsIsNotAList", http.MethodPost, "/api/v1/sdn/flows", `{"config":{"actions":{"type":"FLOW_ACTION_DROP"}}}`},
+		{"FlowTableIsNotAFlowTable", http.MethodPost, "/api/v1/sdn/flows", `{"config":{"bridgeId":"br0","table":"FLOW_TABLE_7"}}`},
+		{"PathFlowTableIsNotAFlowTable", http.MethodPost, "/api/v1/sdn/bridges/br0/flows", `{"config":{"table":"FLOW_TABLE_7"}}`},
 		{"DeleteFlowIsNotJSON", http.MethodDelete, "/api/v1/sdn/flows", `[`},
 		{"ListFlowsIsNotJSON", http.MethodGet, "/api/v1/sdn/flows", `[`},
 		{"PolicyRulesIsNotAList", http.MethodPost, "/api/v1/sdn/policies", `{"config":{"rules":"all"}}`},

@@ -14,6 +14,7 @@
 package sdn
 
 import (
+	"strconv"
 	"strings"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -239,11 +240,6 @@ func FlowConfigToProto(cfg *FlowConfig) *platformv1.FlowConfig {
 	if cfg == nil {
 		return nil
 	}
-	ft, ok := flowTableToProto[cfg.Table]
-	if !ok {
-		ft = platformv1.FlowTable_FLOW_TABLE_UNSPECIFIED
-	}
-
 	var actions []*platformv1.FlowAction
 	for _, a := range cfg.Actions {
 		actions = append(actions, FlowActionToProto(a))
@@ -251,7 +247,7 @@ func FlowConfigToProto(cfg *FlowConfig) *platformv1.FlowConfig {
 
 	return &platformv1.FlowConfig{
 		BridgeId: cfg.BridgeID,
-		Table:    ft,
+		Table:    FlowTableToProto(cfg.Table),
 		Priority: cfg.Priority,
 		Match:    FlowMatchToProto(cfg.Match),
 		Actions:  actions,
@@ -332,13 +328,28 @@ func PaginationToProto(pageSize uint32) *platformv1.PaginationRequest {
 	}
 }
 
-// FlowTableToProto converts a domain FlowTable to a proto FlowTable.
+// FlowTableToProto converts a domain FlowTable to a proto FlowTable. Only
+// FlowTableUnspecified is the unset table: a number that is not a FlowTable
+// becomes a value the server refuses.
 func FlowTableToProto(ft FlowTable) platformv1.FlowTable {
 	p, ok := flowTableToProto[ft]
 	if !ok {
-		return platformv1.FlowTable_FLOW_TABLE_UNSPECIFIED
+		return unknownFlowTable
 	}
 	return p
+}
+
+// unknownFlowTable is what an unknown FlowTable converts to: a value the
+// proto enum does not define, which the server refuses. The unset table would
+// name the whole bridge in a flush and table 0 in an add.
+const unknownFlowTable platformv1.FlowTable = -1
+
+// checkFlowTable refuses a table that is not a FlowTable.
+func checkFlowTable(ft FlowTable) error {
+	if _, ok := flowTableToProto[ft]; !ok {
+		return &ErrUnknownWireValue{Kind: "flow table", Value: strconv.Itoa(int(ft))}
+	}
+	return nil
 }
 
 // VNIConfigToProto converts a domain VNIConfig to a proto VNIConfig.
