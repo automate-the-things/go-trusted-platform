@@ -1,6 +1,6 @@
 # Barrier Architecture
 
-> **Status: NORMATIVE** · Scope: the platform barrier (`pkg/barrier/`, the barrier gate, `platform.v1.BarrierService`, `platformctl barrier`) and the per-tenant barrier frontage · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: the platform barrier (`pkg/barrier/`, the barrier gate, `platform.v1.BarrierService`, `platformctl barrier`) and the per-tenant barrier frontage · Last verified: 2027-01-02
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: architecture (this file) · [engineering.md](engineering.md) ·
 > [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
@@ -28,6 +28,8 @@ repository and reached through the quicbaas SDK (`Security().Barrier()`,
 |---|---|---|
 | Barrier crypto, seal strategies, Shamir, PINs, ceremony | quicbaas SDK `Security().Barrier()` / `.Ceremony()` | **No** — consumed only |
 | Platform wrapper with local state tracking | `pkg/barrier/` (`Manager`, `Config`) | Yes |
+| Choice and record of the built-in node's seal | `pkg/storage/quicbaas/seal.go`, `pkg/app/node_seal.go` | Yes |
+| Node gate, before the built-in node is built | `pkg/daemon/commands/serve_node_gate.go` | Yes |
 | Daemon start-up gate (pre-unseal listeners) | `pkg/daemon/commands/serve_barrier_gate.go`, `pkg/api/daemon/initonly.go`, `pkg/api/rest/init_handlers.go` | Yes |
 | Platform barrier RPCs on platformd | `platform.v1.BarrierService` — `pkg/api/daemon/barrier_grpc_service.go` | Yes |
 | Operator CLI | `platformctl barrier` — `pkg/cli/commands/barrier/` | Yes |
@@ -116,15 +118,33 @@ The `barrier.seal_strategy` configuration key takes one of these values:
 
 | Value | What platformd does with it |
 |---|---|
-| `software` | **The default.** Alias of `passphrase` |
-| `passphrase` | `/init` initializes the barrier with the user PIN as its secret |
-| `shamir` | M-of-N secret sharing with an officer ceremony |
-| `tpm2`, `pkcs11` | The same `/init` call as `passphrase`; the node seals with the strategy it has registered |
-| `none` | Passes configuration validation, but `/init` refuses it with 500 |
+| `auto` | **The default**, also for an empty or absent key. Chooses `tpm2` or `passphrase` at the first start |
+| `passphrase` | The operator's secret seals the node: the user PIN of `/init`, then the secret of `/unseal` at every start |
+| `software` | Alias of `passphrase` |
+| `tpm2` | The node's TPM seals it under the platform policy; the node opens by itself |
+| `pkcs11` | Handed to the node by name; it has no settings of its own under `barrier:` |
+| `none` | The node is not sealed, warns, and refuses to store secrets |
+| `shamir` | M-of-N secret sharing with an officer ceremony, on a separate quicbaasd only. **The built-in node refuses it by name** |
 
-**Only `shamir` changes how the embedded store seals the barrier.** platformd
-passes that value, and its M-of-N, to the embedded server. It passes no other
-value, so `tpm2` and `pkcs11` do not by themselves select a hardware seal.
+The built-in node (`quicbaas.transport: embedded`) is sealed before it holds
+anything. Its strategy is settled before the node is built:
+
+1. **A recorded strategy holds.** The first start writes it to the data
+   directory. `auto` then follows the record, and any other named strategy that
+   differs from it refuses the start. A machine that loses its TPM therefore
+   fails closed and never falls back to a passphrase.
+2. **Without a record, `auto` checks the TPM.** It takes `tpm2` only if the TPM
+   is not the simulator, opens with its provisioned keys, has a measured platform
+   register, and seals and unseals a random trial value under the platform
+   policy. Otherwise it takes `passphrase` and logs the reason. The check never
+   provisions or clears a TPM. An explicit `tpm2` that fails it is refused.
+3. **A store without a record is refused.** An earlier release made it without a
+   seal. It cannot be opened or converted and is made again on a new data
+   directory.
+
+The platform register has a measurement only if `tpm.golden-pcrs` is not empty,
+so with an empty list `auto` takes the passphrase. A seal to the TPM binds to
+`tpm.platform-pcr` in `tpm.platform-pcr-bank`.
 
 `platformctl barrier init` accepts only `none`, `passphrase` and `shamir`.
 
@@ -139,7 +159,38 @@ presents one.
 
 ## The barrier gate
 
-`platformd serve` runs the gate before it constructs the daemon. The gate:
+Two gates share the same listeners and routes, one after the other.
+
+**The node gate runs before the built-in node is built**, and only if the node
+needs the operator's passphrase. Until `/init` or `/unseal` brings the secret,
+no store is open and the data directory of a new node stays empty. A node that
+its TPM opens, and a node with the strategy `none`, skip it.
+
+```mermaid
+sequenceDiagram
+  participant O as Operator
+  participant G as Node gate
+  participant A as App start
+  participant N as Built-in node
+  A->>A: settle and record the seal strategy
+  A->>G: needs the operator's secret
+  O->>G: /init (first start) or /unseal
+  G->>A: secret
+  A->>N: build and open
+  N-->>G: opened, or wrong secret (403, asked again)
+  G-->>O: /unseal answered
+  A->>A: TPM, CA, keystores
+  A->>G: init ceremony on the open node
+  G-->>O: /init answered with the admin bundle
+```
+
+The secret is handed over once and destroyed after the node has opened. A start
+that provisions the TPM may build the node twice; it keeps the secret until
+the second build is done, so the operator is asked once.
+
+**The daemon gate runs after the app is complete and before `platformd serve`
+constructs the daemon.** It releases at once for a built-in node, which is open
+by then, and waits for a separate quicbaasd that is sealed. The daemon gate:
 
 1. Binds **only** the Unix socket (`--socket-path`, default `/run/platformd.sock`) and a loopback HTTP listener on `127.0.0.1:9446`.
 2. Serves exactly `GET|HEAD /healthz`, `POST /init` and `POST /unseal` on both.
@@ -162,9 +213,11 @@ sequenceDiagram
   D->>D: bind gRPC, REST, QUIC, MCP
 ```
 
-**The gate gates only when a barrier is configured.** The manager exists only
-when the configuration has a `barrier:` section. Without one, the gate binds,
-finds no manager, treats the platform as ready and releases at once.
+**With a separate quicbaasd, the daemon gate waits only when a barrier is
+configured.** There the manager exists only when the configuration has a
+`barrier:` section. Without one, the gate binds, finds no manager, treats the
+platform as ready and releases at once. With the built-in node the manager
+always exists.
 
 ### Trust assumptions
 
@@ -179,16 +232,17 @@ finds no manager, treats the platform as ready and releases at once.
   bundle, and re-attempts a barrier initialize that failed.
 - Every `/init` attempt is rate limited per socket peer uid, with loopback HTTP
   sharing one budget, so PIN guessing cannot run at line rate.
-- A `shamir` init is refused unless the SDK seals the barrier with its Shamir
+- On the built-in node, whoever completes the first `/init` chooses the secret
+  that seals the store. A wrong secret at `/unseal` is refused with 403 and
+  opens nothing.
+- On a separate quicbaasd, a `shamir` init is refused unless the SDK seals the barrier with its Shamir
   strategy, so the quorum is never silently reduced to one operator.
-- A `shamir` init names its Security Officers, one per share, each with a CSR.
+- That `shamir` init names its Security Officers, one per share, each with a CSR.
   The gate checks the set before the ceremony runs, then enrolls each officer
   with the barrier's own share ceremony (`OfficerRegister`), which is separate
   from the bootstrap ceremony's officer list. The split refuses an officer
-  registry whose size differs from the share count. Enrollment signs the CSR
-  with the ceremony CA the embedded SDK was started with, so the platform CA
-  must be loaded before the embedded server starts; if it is not, enrollment
-  fails and `/init` returns 500 without splitting.
+  registry whose size differs from the share count. If
+  enrollment fails, `/init` returns 500 without splitting.
 
 See [api.md §2](api.md#post-init) for the contract.
 
@@ -208,8 +262,12 @@ seal, rekey, and the unseal that follows a seal, on a running node. It has no RE
   ceremony calls, officer enrollment (`RegisterOfficer`, `Officers`) included;
   the ceremony itself is upstream. The ceremony's own surface
   is documented with first boot in [`docs/bootstrap/`](../bootstrap/).
-- **It does not auto-unseal.** `platformd` never unseals the barrier itself; a
-  sealed barrier waits for an operator — see [engineering.md §3](engineering.md#3-configuration).
+- **It does not keep the operator's secret.** A node sealed with a passphrase
+  waits for the operator at every start; only a hardware seal opens by itself.
+- **It does not show a recovery key.** A sealed node makes one on request only,
+  and the platform has no surface for it.
+- **It does not issue an admin bundle on a node the TPM opens.** The bundle
+  comes from `/init`, which such a node never serves.
 - **It does not own tenant lifecycle.** Tenant creation, deletion and quotas are
   in [`docs/tenant/`](../tenant/).
 
