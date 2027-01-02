@@ -4,10 +4,12 @@ package sdn
 
 import (
 	"context"
+	"encoding/json"
 	"net/netip"
 	"testing"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	sdnsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/sdn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -31,6 +33,20 @@ func TestDefaultBridgeOptions_EachCallIsUnique(t *testing.T) {
 	assert.NotEqual(t, first.Name, second.Name)
 }
 
+// cliFlowTable returns the table the CLI adapter reads from the JSON of a flow
+// config, which platformctl prints from the SDK's own type.
+func cliFlowTable(t *testing.T, table sdnsvc.FlowTable) int32 {
+	t.Helper()
+	out, err := json.Marshal(sdnsvc.FlowConfig{Table: table})
+	require.NoError(t, err)
+
+	var config struct {
+		Table any `json:"table"`
+	}
+	require.NoError(t, json.Unmarshal(out, &config))
+	return parseFlowTableFromJSON(config.Table)
+}
+
 // TestFlowTableFromAnswer_KeepsAnUnknownTableUnknown proves that an answer
 // whose flow has no known table never reads as a flow in table 0.
 func TestFlowTableFromAnswer_KeepsAnUnknownTableUnknown(t *testing.T) {
@@ -43,15 +59,16 @@ func TestFlowTableFromAnswer_KeepsAnUnknownTableUnknown(t *testing.T) {
 	}
 	for table, want := range known {
 		assert.Equal(t, want, flowTableFromProto(table), "%s", table)
-		assert.Equal(t, want, parseFlowTableFromJSON(table.String()), "%s by name", table)
-		assert.Equal(t, want, parseFlowTableFromJSON(float64(table)), "%s by number", table)
+		assert.Equal(t, want, cliFlowTable(t, sdnsvc.FlowTable(want)), "table %d from the CLI", want)
 	}
 
 	for _, table := range []platformv1.FlowTable{platformv1.FlowTable_FLOW_TABLE_UNSPECIFIED, 7, -1} {
 		assert.Equal(t, unknownFlowTable, flowTableFromProto(table), "%s", table)
-		assert.Equal(t, unknownFlowTable, parseFlowTableFromJSON(float64(table)), "%s by number", table)
 	}
-	for _, v := range []any{nil, "", "FLOW_TABLE_9", 1.5} {
+	for _, table := range []sdnsvc.FlowTable{sdnsvc.FlowTableUnspecified, 7} {
+		assert.Equal(t, unknownFlowTable, cliFlowTable(t, table), "table %d from the CLI", table)
+	}
+	for _, v := range []any{nil, "FLOW_TABLE_0", 0.5} {
 		assert.Equal(t, unknownFlowTable, parseFlowTableFromJSON(v), "%v", v)
 	}
 
