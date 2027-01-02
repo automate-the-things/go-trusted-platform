@@ -20,16 +20,16 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/dao"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 // deleteRaceZoneDAO starts change inside a zone delete. A delete that does not
-// hold the service's lock goes on once change has read the zone, and change
-// saves it once the zone is gone.
+// hold the service's lock goes on once change has read the stored zone itself,
+// not a name it found no zone under, and change saves it once the zone is gone.
 type deleteRaceZoneDAO struct {
 	dao.ZoneDAO
-	svc     *Service
 	change  func()
 	read    chan struct{}
 	deleted chan struct{}
@@ -38,7 +38,9 @@ type deleteRaceZoneDAO struct {
 
 func (d *deleteRaceZoneDAO) Get(ctx context.Context, id uint64) (*entities.Zone, error) {
 	zone, err := d.ZoneDAO.Get(ctx, id)
-	d.once.Do(func() { close(d.read) })
+	if err == nil && id == util.NewID([]byte(serialZone)) {
+		d.once.Do(func() { close(d.read) })
+	}
 	return zone, err
 }
 
@@ -49,9 +51,9 @@ func (d *deleteRaceZoneDAO) Save(ctx context.Context, zone *entities.Zone) error
 
 func (d *deleteRaceZoneDAO) Delete(ctx context.Context, zone *entities.Zone) error {
 	defer close(d.deleted)
-	unlocked := d.svc.recordMu.TryLock()
+	unlocked := zoneChangeMu.TryLock()
 	if unlocked {
-		d.svc.recordMu.Unlock()
+		zoneChangeMu.Unlock()
 	}
 	d.once = sync.Once{}
 	d.read = make(chan struct{})
@@ -80,7 +82,7 @@ func TestDelete_ParallelRecordChangeDoesNotStoreTheZoneAgain(t *testing.T) {
 			stored := svc.zoneDAO
 			changed := make(chan error, 1)
 			svc.zoneDAO = &deleteRaceZoneDAO{
-				ZoneDAO: stored, svc: svc, read: make(chan struct{}), deleted: make(chan struct{}),
+				ZoneDAO: stored, read: make(chan struct{}), deleted: make(chan struct{}),
 				change: func() { changed <- svc.AddRecord(ctx, "www.example.internal.", "A", "192.0.2.1", 300) },
 			}
 

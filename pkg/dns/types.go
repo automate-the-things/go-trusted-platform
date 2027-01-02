@@ -27,12 +27,14 @@ import (
 type DNSService interface {
 	// Zone operations
 
-	// Save saves a zone to the datastore. If DNSSEC is enabled, the zone
-	// is automatically signed before saving.
+	// Save saves a stored zone to the datastore. If DNSSEC is enabled, the
+	// zone is automatically signed before saving. A zone that is not stored,
+	// or was deleted since it was read, is refused with ErrZoneNotFound:
+	// CreateZoneFrom stores a new zone.
 	Save(ctx context.Context, zone *entities.Zone) error
 
-	// SaveAndSign saves a zone to the datastore after signing it with DNSSEC
-	// if enabled. If DNSSEC is not enabled, the zone is saved without signing.
+	// SaveAndSign saves a zone as Save does, after signing it with DNSSEC if
+	// enabled. If DNSSEC is not enabled, the zone is saved without signing.
 	SaveAndSign(ctx context.Context, zone *entities.Zone) error
 
 	// ChangeZone reads the named zone, hands it to change and saves it as Save

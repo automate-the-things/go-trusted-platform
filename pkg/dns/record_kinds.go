@@ -14,6 +14,7 @@
 package dns
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/entities"
@@ -27,7 +28,7 @@ import (
 type recordKind struct {
 	// add stores a record of the type, parsed from its value.
 	add func(zone *entities.Zone, name, value string, ttl uint32) error
-	// remove deletes the first record of the type that name owns.
+	// remove deletes the record of the type FindRecord returns for name.
 	remove func(zone *entities.Zone, name string)
 	// records lists the stored records of the type with their owner names.
 	records func(rs *entities.RecordSet) []ownedRecord
@@ -184,6 +185,25 @@ func owned[T any](records []*T, owner func(*T) string) []ownedRecord {
 		pairs = append(pairs, ownedRecord{name: owner(record), record: record})
 	}
 	return pairs
+}
+
+// ownerNames lists the owner names of records, in order.
+func ownerNames(records []ownedRecord) []string {
+	names := make([]string, 0, len(records))
+	for _, record := range records {
+		names = append(names, record.name)
+	}
+	return names
+}
+
+// storedName returns the name to look a record of the kind up by, for a name
+// given without a zone. Such a name is fully qualified with or without its
+// trailing dot. A record stored in exactly the spelling given comes first.
+func (k recordKind) storedName(zone *entities.Zone, name string) string {
+	if slices.Contains(ownerNames(k.records(&zone.RecordSet)), name) {
+		return name
+	}
+	return dns.Fqdn(name)
 }
 
 // parseRData parses value as the presentation-form RDATA of recordType. A

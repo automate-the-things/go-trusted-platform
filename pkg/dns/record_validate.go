@@ -85,19 +85,19 @@ func ValidateTLSAUsage(usage uint32) error {
 	return nil
 }
 
-// FindRecord returns the record of recordType that name owns in rs. A name
-// that owns no such record is a RecordError wrapping ErrRecordNotFound.
-func FindRecord(rs *entities.RecordSet, recordType, name string) (interface{}, error) {
+// FindRecord returns the record of recordType that name owns in zone, the one
+// the zone's Remove method for the type deletes (entities.Zone.OwnerIndex). A
+// name that owns no such record is a RecordError wrapping ErrRecordNotFound.
+func FindRecord(zone *entities.Zone, recordType, name string) (interface{}, error) {
 	kind, err := lookupRecordKind(recordType)
 	if err != nil {
 		return nil, err
 	}
 
-	for _, rec := range kind.records(rs) {
-		if rec.name == name {
-			return rec.record, nil
-		}
+	records := kind.records(&zone.RecordSet)
+	i := zone.OwnerIndex(ownerNames(records), name)
+	if i < 0 {
+		return nil, &RecordError{Op: "find", Type: recordType, Name: name, Err: ErrRecordNotFound}
 	}
-
-	return nil, &RecordError{Op: "find", Type: recordType, Name: name, Err: ErrRecordNotFound}
+	return records[i].record, nil
 }

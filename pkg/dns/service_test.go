@@ -73,6 +73,7 @@ func TestService_AddTLSARecord(t *testing.T) {
 	}
 
 	ctx := context.Background()
+	storeBareZone(t, svc, zone)
 	err = svc.Save(ctx, zone)
 	require.NoError(t, err)
 
@@ -135,6 +136,7 @@ func TestService_AddTLSARecord_MultipleRecords(t *testing.T) {
 	}
 
 	ctx := context.Background()
+	storeBareZone(t, svc, zone)
 	err = svc.Save(ctx, zone)
 	require.NoError(t, err)
 
@@ -344,6 +346,7 @@ func TestService_AddTLSARecord_PreservesExistingRecords(t *testing.T) {
 	}
 
 	ctx := context.Background()
+	storeBareZone(t, svc, zone)
 	err = svc.Save(ctx, zone)
 	require.NoError(t, err)
 
@@ -1039,6 +1042,7 @@ func TestService_Delete(t *testing.T) {
 	}
 
 	// Save the zone
+	storeBareZone(t, svc, zone)
 	err = svc.Save(ctx, zone)
 	require.NoError(t, err)
 
@@ -1074,8 +1078,9 @@ func TestService_Delete_Error(t *testing.T) {
 	ctx := context.Background()
 	zone := &entities.Zone{ID: 1, Name: "test.com.", TenantID: "platform"}
 
+	storeBareZone(t, svc, zone)
 	err := svc.Delete(ctx, zone)
-	assert.Error(t, err)
+	assert.ErrorIs(t, err, expectedErr)
 	assert.Contains(t, err.Error(), "failed to delete zone")
 }
 
@@ -1230,11 +1235,6 @@ func TestService_Zone_WithoutTrailingDot(t *testing.T) {
 // TestService_Save_Error verifies error handling when save fails.
 func TestService_Save_Error(t *testing.T) {
 	mockDAO := mocks.NewMockZoneDAO()
-	expectedErr := errors.New("mock save error")
-	mockDAO.SaveFunc = func(ctx context.Context, zone *entities.Zone) error {
-		return expectedErr
-	}
-
 	svc := &Service{
 		params: &Params{
 			TenantID: "platform",
@@ -1245,10 +1245,19 @@ func TestService_Save_Error(t *testing.T) {
 
 	ctx := context.Background()
 	zone := &entities.Zone{ID: 1, Name: "test.com.", TenantID: "platform"}
+	storeBareZone(t, svc, zone)
+
+	expectedErr := errors.New("mock save error")
+	writes := 0
+	mockDAO.SaveFunc = func(ctx context.Context, zone *entities.Zone) error {
+		writes++
+		return expectedErr
+	}
 
 	err := svc.Save(ctx, zone)
-	assert.Error(t, err)
+	require.ErrorIs(t, err, expectedErr)
 	assert.Contains(t, err.Error(), "failed to save zone")
+	assert.Equal(t, 1, writes)
 }
 
 // TestService_Register_Disabled verifies registration disabled error.
@@ -2060,12 +2069,6 @@ func TestService_EnsureZoneTenantID_MissingServiceTenantID(t *testing.T) {
 func TestService_Save_SetsTenantID(t *testing.T) {
 	mockDAO := mocks.NewMockZoneDAO()
 
-	var savedZone *entities.Zone
-	mockDAO.SaveFunc = func(ctx context.Context, zone *entities.Zone) error {
-		savedZone = zone
-		return nil
-	}
-
 	svc := &Service{
 		params: &Params{
 			TenantID: "platform",
@@ -2081,6 +2084,12 @@ func TestService_Save_SetsTenantID(t *testing.T) {
 		TenantID: "", // No tenant
 	}
 
+	storeBareZone(t, svc, zone)
+	var savedZone *entities.Zone
+	mockDAO.SaveFunc = func(ctx context.Context, zone *entities.Zone) error {
+		savedZone = zone
+		return nil
+	}
 	err := svc.Save(ctx, zone)
 	require.NoError(t, err)
 	assert.Equal(t, "platform", savedZone.TenantID)
@@ -2130,6 +2139,7 @@ func TestService_SaveAndSign_AuthorizesAccess(t *testing.T) {
 			TenantID: "tenant-A",
 		}
 
+		storeBareZone(t, svc, zone)
 		err := svc.SaveAndSign(ctx, zone)
 		require.NoError(t, err)
 	})
@@ -2170,6 +2180,7 @@ func TestService_Delete_AuthorizesAccess(t *testing.T) {
 			TenantID: "tenant-A",
 		}
 
+		storeBareZone(t, svc, zone)
 		err := svc.Delete(ctx, zone)
 		require.NoError(t, err)
 	})
@@ -2636,12 +2647,13 @@ func TestService_CreateZoneFrom_FreesTheName(t *testing.T) {
 type lookedUpZoneDAO struct {
 	dao.ZoneDAO
 	afterLookUp func()
+	once        sync.Once
 }
 
 func (d *lookedUpZoneDAO) ForEachPage(
 	ctx context.Context, query datastore.PageQuery, fn datastore.PagerFunc[*entities.Zone]) error {
 	err := d.ZoneDAO.ForEachPage(ctx, query, fn)
-	d.afterLookUp()
+	d.once.Do(d.afterLookUp)
 	return err
 }
 

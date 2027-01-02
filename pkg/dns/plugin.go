@@ -615,24 +615,26 @@ func processZone(zone entities.Zone, zoneDAO dao.ZoneDAO, serverType string) err
 	}
 	// Queries look the zone up by its absolute name.
 	zone.Name = absoluteZoneName(zone.Name)
+	if zone.ID == 0 {
+		zone.ID = util.NewID([]byte(zone.Name))
+	}
 
 	ctx := context.Background()
+
+	zoneChangeMu.Lock()
+	defer zoneChangeMu.Unlock()
 
 	// Check if the zone already exists in the datastore. Only the typed miss
 	// lets the zone be saved: Save replaces a stored row, and a failed read
 	// such as "shard not found" does not show that there is none.
-	existingZone, err := zoneDAO.GetByName(ctx, zone.Name)
-	var missing quicbaas.ErrNotFoundByIndex
-	if err != nil && !errors.As(err, &missing) {
+	existingZone, err := findStoredZone(ctx, zoneDAO, zone.Name, zone.ID)
+	if err != nil {
 		return &ZoneError{Op: "look up", Zone: zone.Name, Err: err}
 	}
 
 	// Save the zone to the datastore if it doesn't already exist
 	if existingZone == nil {
 		log.Infof("Zone %s (%s server) not found in datastore, saving...", zone.Name, serverType)
-		if zone.ID == 0 {
-			zone.ID = util.NewID([]byte(zone.Name))
-		}
 
 		// Expand config file macros
 		if err := Expand(&zone); err != nil {
@@ -648,7 +650,8 @@ func processZone(zone entities.Zone, zoneDAO dao.ZoneDAO, serverType string) err
 			return &ZoneError{Op: "sign", Zone: zone.Name, Err: err}
 		}
 
-		// Save the zone to the datastore
+		// Save the new zone to the datastore
+		stampCreation(&zone)
 		if err := zoneDAO.Save(ctx, &zone); err != nil {
 			return &ZoneError{Op: "save", Zone: zone.Name, Err: err}
 		}
@@ -790,62 +793,62 @@ func SignUnsignedZones() error {
 
 	ctx := context.Background()
 
-	// Collect zones that need signing from the configured servers
-	type zoneRef struct {
-		name       string
-		serverType string
-	}
-	var zones []zoneRef
-
 	if Configuration.InternalServer != nil && Configuration.InternalServer.Zone.Name != "" {
-		zones = append(zones, zoneRef{
-			name:       absoluteZoneName(Configuration.InternalServer.Zone.Name),
-			serverType: "internal",
-		})
+		signStoredZone(ctx, &Configuration.InternalServer.Zone, "internal")
 	}
 	if Configuration.PublicServer != nil && Configuration.PublicServer.Zone.Name != "" {
-		zones = append(zones, zoneRef{
-			name:       absoluteZoneName(Configuration.PublicServer.Zone.Name),
-			serverType: "public",
-		})
-	}
-
-	for _, zr := range zones {
-		zone, err := zoneDAO.GetByName(ctx, zr.name)
-		if err != nil {
-			log.Warningf("Failed to retrieve zone %s for deferred DNSSEC signing: %v", zr.name, err)
-			continue
-		}
-		if zone == nil {
-			continue
-		}
-
-		if !needsDNSSECSigning(zone) {
-			continue
-		}
-
-		log.Infof("Deferred DNSSEC signing for zone %s (%s server)", zr.name, zr.serverType)
-
-		if err := signZoneIfEnabled(zone); err != nil {
-			log.Warningf("Failed deferred DNSSEC signing for zone %s: %v", zr.name, err)
-			continue
-		}
-
-		if err := zoneDAO.Save(ctx, zone); err != nil {
-			log.Warningf("Failed to save zone %s after deferred DNSSEC signing: %v", zr.name, err)
-			continue
-		}
-
-		log.Infof("Zone %s (%s server) DNSSEC signed via deferred signing", zr.name, zr.serverType)
+		signStoredZone(ctx, &Configuration.PublicServer.Zone, "public")
 	}
 
 	return nil
 }
 
-// Saves a new zone file to the datastore. If DNSSEC is enabled, the zone
-// is signed before saving. A zone that is stored already keeps the higher SOA
-// serial, raised by one when its records change. This function uses the global zoneDAO that's
-// initialized during plugin setup.
+// signStoredZone signs the configured zone as it is stored and saves it, unless
+// it is signed already. A zone that is not stored is not stored by it. A
+// failure is logged: the other zones are still signed.
+func signStoredZone(ctx context.Context, configured *entities.Zone, serverType string) {
+	name, id := absoluteZoneName(configured.Name), configured.ID
+	if id == 0 {
+		id = util.NewID([]byte(name))
+	}
+
+	zoneChangeMu.Lock()
+	defer zoneChangeMu.Unlock()
+
+	zone, err := findStoredZone(ctx, zoneDAO, name, id)
+	if err != nil {
+		log.Warningf("Failed to retrieve zone %s for deferred DNSSEC signing: %v", name, err)
+		return
+	}
+	if zone == nil {
+		log.Warningf("Zone %s (%s server) is not stored, no deferred DNSSEC signing", name, serverType)
+		return
+	}
+	if !needsDNSSECSigning(zone) {
+		return
+	}
+
+	log.Infof("Deferred DNSSEC signing for zone %s (%s server)", name, serverType)
+
+	if err := signZoneIfEnabled(zone); err != nil {
+		log.Warningf("Failed deferred DNSSEC signing for zone %s: %v", name, err)
+		return
+	}
+	if err := zoneDAO.Save(ctx, zone); err != nil {
+		log.Warningf("Failed to save zone %s after deferred DNSSEC signing: %v", name, err)
+		return
+	}
+
+	log.Infof("Zone %s (%s server) DNSSEC signed via deferred signing", name, serverType)
+}
+
+// Save saves a zone that is stored already. If DNSSEC is enabled, the zone is
+// signed before saving. The zone keeps the higher SOA serial, raised by one
+// when its records change. A zone that is not stored, or was deleted since it
+// was read, is ErrZoneNotFound, also when its name was created again: the
+// plugin creates its configured zones when it is set up, and
+// Service.CreateZoneFrom creates any other. This function uses the global
+// zoneDAO that's initialized during plugin setup.
 func Save(ctx context.Context, zone *entities.Zone) error {
 	if zoneDAO == nil {
 		return &MessageError{Msg: "zone DAO not initialized - plugin setup may not have completed"}
@@ -858,9 +861,14 @@ func Save(ctx context.Context, zone *entities.Zone) error {
 		zone.ID = util.NewID([]byte(zone.Name))
 	}
 
-	if err := carryStoredSerial(ctx, zoneDAO, zone); err != nil {
+	zoneChangeMu.Lock()
+	defer zoneChangeMu.Unlock()
+
+	stored, err := replacedZone(ctx, zoneDAO, zone)
+	if err != nil {
 		return err
 	}
+	carrySerial(stored, zone)
 
 	// Sign the zone with DNSSEC if enabled
 	if err := signZoneIfEnabled(zone); err != nil {

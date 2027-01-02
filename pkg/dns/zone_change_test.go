@@ -29,7 +29,6 @@ import (
 // they read it without the service's lock.
 type meetingZoneDAO struct {
 	dao.ZoneDAO
-	svc   *Service
 	mu    sync.Mutex
 	first chan struct{}
 }
@@ -37,11 +36,11 @@ type meetingZoneDAO struct {
 func (d *meetingZoneDAO) Get(ctx context.Context, id uint64) (*entities.Zone, error) {
 	zone, err := d.ZoneDAO.Get(ctx, id)
 	d.mu.Lock()
-	if !d.svc.recordMu.TryLock() {
+	if !zoneChangeMu.TryLock() {
 		d.mu.Unlock()
 		return zone, err
 	}
-	d.svc.recordMu.Unlock()
+	zoneChangeMu.Unlock()
 	if d.first == nil {
 		d.first = make(chan struct{})
 		other := d.first
@@ -61,7 +60,7 @@ func TestChangeZone_KeepsParallelChanges(t *testing.T) {
 	ctx := context.Background()
 	svc := newSerialService(t, serialStart, serialZone)
 	stored := svc.zoneDAO
-	svc.zoneDAO = &meetingZoneDAO{ZoneDAO: stored, svc: svc}
+	svc.zoneDAO = &meetingZoneDAO{ZoneDAO: stored}
 
 	done := make(chan error, 2)
 	for _, name := range []string{"one", "two"} {

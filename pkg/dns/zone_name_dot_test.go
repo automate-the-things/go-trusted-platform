@@ -22,6 +22,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/mocks"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -84,6 +85,10 @@ func TestSave_NameWithoutTrailingDotIsServed(t *testing.T) {
 	Configuration = &Config{Logger: logging.DefaultLogger()}
 	dao := mocks.NewMockZoneDAO()
 	zoneDAO = dao
+
+	stored := undottedZone()
+	stored.ID = util.NewID([]byte("example.com."))
+	require.NoError(t, dao.Save(context.Background(), &stored))
 
 	zone := undottedZone()
 	require.NoError(t, Save(context.Background(), &zone))

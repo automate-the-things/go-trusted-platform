@@ -100,12 +100,6 @@ type Service struct {
 	// zoneClaims is the guarded create of the store the zones are in; nil
 	// when that store has none, and then no zone can be created.
 	zoneClaims quicbaas.GuardedCreator
-
-	// recordMu is held from the read of a zone to its save by every call that
-	// changes a stored zone. A save writes the whole zone, so without it one
-	// of two parallel calls would undo the other's, and both would save the
-	// same SOA serial.
-	recordMu sync.Mutex
 }
 
 // NewService creates a new DNSService instance.
@@ -216,17 +210,20 @@ func (s *Service) ensureZoneTenantID(zone *entities.Zone) error {
 // automatically signed before saving. Authorization is checked to ensure
 // the caller owns the zone. A zone that changes the stored records has the
 // stored SOA serial raised by one, unless the caller set a newer serial.
+//
+// Save replaces a stored zone only: one that is not stored, or was deleted
+// since it was read, is ErrZoneNotFound. CreateZoneFrom stores a new zone.
 func (s *Service) Save(ctx context.Context, zone *entities.Zone) error {
-	s.recordMu.Lock()
-	defer s.recordMu.Unlock()
+	zoneChangeMu.Lock()
+	defer zoneChangeMu.Unlock()
 	return s.saveLocked(ctx, zone, "save")
 }
 
 // SaveAndSign saves a zone as Save does. If DNSSEC is not enabled, the zone is
 // saved without signing.
 func (s *Service) SaveAndSign(ctx context.Context, zone *entities.Zone) error {
-	s.recordMu.Lock()
-	defer s.recordMu.Unlock()
+	zoneChangeMu.Lock()
+	defer zoneChangeMu.Unlock()
 	return s.saveLocked(ctx, zone, "save_and_sign")
 }
 
@@ -243,10 +240,10 @@ func (s *Service) SaveAndSign(ctx context.Context, zone *entities.Zone) error {
 func (s *Service) ChangeZone(
 	ctx context.Context, zoneName string, change func(*entities.Zone) error) error {
 
-	s.recordMu.Lock()
-	defer s.recordMu.Unlock()
+	zoneChangeMu.Lock()
+	defer zoneChangeMu.Unlock()
 
-	zone, err := s.Zone(ctx, zoneName)
+	zone, err := s.storedZone(ctx, zoneName)
 	if err != nil {
 		return err
 	}
@@ -256,8 +253,9 @@ func (s *Service) ChangeZone(
 	return s.saveLocked(ctx, zone, "save")
 }
 
-// saveLocked checks that the caller owns zone and stores it. action names the
-// call in a refusal. The caller holds recordMu.
+// saveLocked checks that the caller owns zone and the stored zone it replaces,
+// and stores it. action names the call in a refusal. The caller holds
+// zoneChangeMu.
 func (s *Service) saveLocked(ctx context.Context, zone *entities.Zone, action string) error {
 	// Ensure zone has TenantID
 	if err := s.ensureZoneTenantID(zone); err != nil {
@@ -268,27 +266,49 @@ func (s *Service) saveLocked(ctx context.Context, zone *entities.Zone, action st
 	if err := s.authorizeZoneAccess(zone, action); err != nil {
 		return err
 	}
-	return s.storeLocked(ctx, zone)
+
+	ensureZoneID(zone)
+	stored, err := replacedZone(ctx, s.zoneDAO, zone)
+	if err != nil {
+		return err
+	}
+	// A stored zone without a tenant is claimed by the save.
+	if stored.TenantID != "" {
+		if err := s.authorizeZoneAccess(stored, action); err != nil {
+			return err
+		}
+	}
+	return s.storeLocked(ctx, zone, stored)
+}
+
+// replaceLocked stores zone over the stored one without checking the tenant.
+// The caller holds zoneChangeMu and read zone under it.
+func (s *Service) replaceLocked(ctx context.Context, zone *entities.Zone) error {
+	stored, err := replacedZone(ctx, s.zoneDAO, zone)
+	if err != nil {
+		return err
+	}
+	return s.storeLocked(ctx, zone, stored)
+}
+
+// ensureZoneID gives a zone without an ID the one derived from its name, under
+// which a look-up by name reads it first.
+func ensureZoneID(zone *entities.Zone) {
+	if zone.ID == 0 {
+		zone.ID = util.NewID([]byte(absoluteZoneName(zone.Name)))
+	}
 }
 
 // storeLocked is the one way the service writes a zone: it sets the SOA
 // serial, then signs, so that the signature covers the new serial, then saves.
-// It does not check the tenant. The caller holds recordMu.
-func (s *Service) storeLocked(ctx context.Context, zone *entities.Zone) error {
-	// Stamp a deterministic, name-derived ID so subsequent
-	// `Zone(ctx, name)` lookups can find the zone by hash. Without this
-	// the DAO assigned an auto-incrementing/timestamp ID at save time
-	// and `util.NewID(name)`-based reads always 404'd.
-	if zone.ID == 0 {
-		name := zone.Name
-		if !strings.HasSuffix(name, ".") {
-			name += "."
-		}
-		zone.ID = util.NewID([]byte(name))
-	}
-
-	if err := carryStoredSerial(ctx, s.zoneDAO, zone); err != nil {
-		return err
+// stored is the zone that zone replaces, and nil for a new zone, whose name and
+// ID the caller found free. It does not check the tenant. The caller holds
+// zoneChangeMu.
+func (s *Service) storeLocked(ctx context.Context, zone, stored *entities.Zone) error {
+	if stored != nil {
+		carrySerial(stored, zone)
+	} else {
+		stampCreation(zone)
 	}
 
 	// Sign the zone if DNSSEC is enabled
@@ -324,25 +344,45 @@ func (s *Service) DNSSECService() *DNSSECService {
 	return s.dnssecSvc
 }
 
-// Delete deletes a zone from the datastore. Authorization is checked to ensure
-// the caller owns the zone. A change of the zone through ChangeZone or a record
+// Delete deletes a zone from the datastore. The caller must own zone and the
+// zone that is stored under its ID now: a zone that changed hands since it was
+// read is ErrUnauthorizedZoneAccess. For a zone that is not stored any more
+// there is nothing to do, but when its name was created again since, the new
+// zone is left alone and the answer is ErrZoneNotFound. A change of the zone through ChangeZone or a record
 // call is saved before the delete, or finds no zone after it.
 func (s *Service) Delete(ctx context.Context, zone *entities.Zone) error {
-	s.recordMu.Lock()
-	defer s.recordMu.Unlock()
-	return s.deleteLocked(ctx, zone)
+	zoneChangeMu.Lock()
+	defer zoneChangeMu.Unlock()
+
+	// The given zone comes first: a caller that does not own it learns
+	// nothing about what is stored.
+	if err := s.authorizeZoneAccess(zone, "delete"); err != nil {
+		return err
+	}
+	stored, err := s.readStored(ctx, zone.ID)
+	if isConfirmedMiss(err) {
+		return nil
+	}
+	if err != nil {
+		return &ZoneError{Op: "look up", Zone: zone.Name, Err: err}
+	}
+	if !isSameCreation(stored, zone) {
+		return &ZoneError{Op: "delete", Zone: zone.Name, Err: ErrZoneNotFound}
+	}
+	return s.deleteLocked(ctx, stored)
 }
 
-// deleteLocked is Delete for a caller that holds recordMu.
-func (s *Service) deleteLocked(ctx context.Context, zone *entities.Zone) error {
+// deleteLocked deletes stored, a zone the caller read from the store since it
+// took zoneChangeMu, which it still holds.
+func (s *Service) deleteLocked(ctx context.Context, stored *entities.Zone) error {
 	// Authorize access to the zone - must be owner to delete
-	if err := s.authorizeZoneAccess(zone, "delete"); err != nil {
+	if err := s.authorizeZoneAccess(stored, "delete"); err != nil {
 		return err
 	}
 
 	// A stored zone has no claim: a claim found here belongs to a create in
 	// progress, which releases it itself.
-	if err := s.zoneDAO.Delete(ctx, zone); err != nil {
+	if err := s.zoneDAO.Delete(ctx, stored); err != nil {
 		return &WrappedError{Msg: "failed to delete zone", Err: err}
 	}
 	return nil
@@ -351,16 +391,26 @@ func (s *Service) deleteLocked(ctx context.Context, zone *entities.Zone) error {
 // Zone retrieves a zone from the datastore.
 // Authorization is checked to ensure the caller owns the zone.
 func (s *Service) Zone(ctx context.Context, zoneName string) (*entities.Zone, error) {
+	return s.zoneFrom(ctx, zoneName, s.zoneDAO.Get)
+}
 
-	if !strings.HasSuffix(zoneName, ".") {
-		zoneName += "."
-	}
+// storedZone is Zone for a caller that changes the zone and saves it: it reads
+// the zone as readStoredZone does. The caller holds zoneChangeMu.
+func (s *Service) storedZone(ctx context.Context, zoneName string) (*entities.Zone, error) {
+	return s.zoneFrom(ctx, zoneName, s.readStored)
+}
 
-	id := util.NewID([]byte(zoneName))
+// readStored is readStoredZone on the service's store.
+func (s *Service) readStored(ctx context.Context, id uint64) (*entities.Zone, error) {
+	return readStoredZone(ctx, s.zoneDAO, id)
+}
 
-	zone, err := s.zoneDAO.Get(ctx, id)
+// zoneFrom reads the named zone with read and checks that the caller owns it.
+func (s *Service) zoneFrom(ctx context.Context, zoneName string, read zoneRead) (*entities.Zone, error) {
+	zone, err := s.namedZone(ctx, zoneName, read,
+		func() (map[string]uint64, error) { return zoneIDs(ctx, s.zoneDAO, zoneName) })
 	if err != nil {
-		return nil, &WrappedError{Msg: "failed to get zone", Err: err}
+		return nil, err
 	}
 
 	// Check authorization - caller must own the zone
@@ -369,6 +419,31 @@ func (s *Service) Zone(ctx context.Context, zoneName string) (*entities.Zone, er
 	}
 
 	return zone, nil
+}
+
+// namedZone is lookUpZone for a zone that must be stored: one that is not is
+// ErrZoneNotFound, with the store's miss as its cause.
+func (s *Service) namedZone(
+	ctx context.Context, zoneName string, read zoneRead,
+	scan func() (map[string]uint64, error)) (*entities.Zone, error) {
+
+	id := util.NewID([]byte(absoluteZoneName(zoneName)))
+	zone, err := lookUpZone(ctx, zoneName, id, read, scan)
+	if err != nil && !errors.Is(err, errZoneIDTaken) {
+		return nil, &WrappedError{Msg: "failed to get zone", Err: err}
+	}
+	if zone == nil {
+		return nil, &SentinelCauseError{
+			Sentinel: ErrZoneNotFound, Cause: quicbaas.ErrNotFound{EntityType: "Zone", ID: id}}
+	}
+	return zone, nil
+}
+
+// changedZone is namedZone for a caller that changes the zone and saves it. It
+// does not check the tenant. The caller holds zoneChangeMu.
+func (s *Service) changedZone(ctx context.Context, zoneName string) (*entities.Zone, error) {
+	return s.namedZone(ctx, zoneName, s.readStored,
+		func() (map[string]uint64, error) { return zoneIDs(ctx, s.zoneDAO, zoneName) })
 }
 
 // InternalDomain returns the internal server's zone name, or "" when no
@@ -444,8 +519,8 @@ func (s *Service) Register(ctx context.Context, fqdn, ip string) (*entities.Zone
 		return nil, ErrRegistrationDisabled
 	}
 
-	s.recordMu.Lock()
-	defer s.recordMu.Unlock()
+	zoneChangeMu.Lock()
+	defer zoneChangeMu.Unlock()
 
 	// Normalize the FQDN
 	fqdn = strings.ToLower(fqdn)
@@ -519,7 +594,7 @@ func (s *Service) Register(ctx context.Context, fqdn, ip string) (*entities.Zone
 }
 
 // Registers a new DNS record or zone based on the provided domain components
-// with the platform DNS service. The caller holds recordMu.
+// with the platform DNS service. The caller holds zoneChangeMu.
 func (s *Service) register(
 	ctx context.Context, hostname, subdomains, rootDomain, tld, ip string) (*entities.Zone, error) {
 
@@ -538,6 +613,7 @@ func (s *Service) register(
 	// form is IPv6 and is written as AAAA, which the A parser would drop.
 	parsedIP := net.ParseIP(ip)
 	isIPv6 := parsedIP != nil && parsedIP.To4() == nil
+	store := s.replaceLocked
 
 	// Check if zoneName matches one of the server's configured zones
 	matchesInternalZone := s.params.Config.InternalServer != nil &&
@@ -549,9 +625,9 @@ func (s *Service) register(
 
 		// Zone matches the internal or public server zone -
 		// add a new record to the existing zone
-		zone, err = s.zoneDAO.Get(ctx, id)
+		zone, err = s.changedZone(ctx, zoneName)
 		if err != nil {
-			return nil, ErrZoneNotFound
+			return nil, &ZoneError{Op: "get", Zone: zoneName, Err: err}
 		}
 
 		if isIPv6 {
@@ -569,12 +645,14 @@ func (s *Service) register(
 	} else {
 
 		// DEFERRED: Domain ownership verification not yet implemented. Blocked by: IAM domain ownership model.
-		existingZone, err := s.zoneDAO.Get(ctx, id)
-		if err == nil && existingZone != nil {
-			return nil, ErrZoneAlreadyExists
+		// The name must be free whoever holds it, in any letter case and
+		// under any ID.
+		if err := checkZoneFree(ctx, s.zoneDAO, zoneName, id); err != nil {
+			return nil, err
 		}
 
 		// Create new zone file with a minimal set of records
+		store = func(ctx context.Context, zone *entities.Zone) error { return s.storeLocked(ctx, zone, nil) }
 		zone = &entities.Zone{
 			ID:          id,
 			Name:        zoneName,
@@ -603,20 +681,22 @@ func (s *Service) register(
 				},
 			},
 		}
-		// The apex, the name server and the host all point at ip.
+		// The apex, the name server and the host all point at ip. The host
+		// may be one of the other two, which then holds the address once.
+		if hostname == "" {
+			hostname = "@"
+		}
 		for _, name := range []string{"@", "ns1", hostname} {
 			if isIPv6 {
-				zone.RecordSet.AAAARecords = append(zone.RecordSet.AAAARecords,
-					&entities.AAAARecord{Name: name, Value: ip, TTL: s.params.Config.RecordTTL()})
+				zone.AddAAAARecord(&entities.AAAARecord{Name: name, Value: ip, TTL: s.params.Config.RecordTTL()})
 			} else {
-				zone.RecordSet.ARecords = append(zone.RecordSet.ARecords,
-					&entities.ARecord{Name: name, Value: ip, TTL: s.params.Config.RecordTTL()})
+				zone.AddARecord(&entities.ARecord{Name: name, Value: ip, TTL: s.params.Config.RecordTTL()})
 			}
 		}
 	}
 
 	// Save is not called: its tenant check refuses the server's own zones.
-	if err := s.storeLocked(ctx, zone); err != nil {
+	if err := store(ctx, zone); err != nil {
 		return nil, err
 	}
 
@@ -634,7 +714,8 @@ func (s *Service) register(
 //
 // The sub-zone <networkZone>.<domain> must have been pre-created by
 // InitNetworkZoneSubdomains before this method is called; if the sub-zone does
-// not exist, the registration is skipped and nil is returned (best-effort).
+// not exist, the registration is skipped and nil is returned (best-effort). A
+// failed read of the sub-zone is returned.
 func (s *Service) RegisterWithNetworkZone(
 	ctx context.Context,
 	host, networkZone, ip string,
@@ -656,11 +737,11 @@ func (s *Service) RegisterWithNetworkZone(
 	subZoneName := fmt.Sprintf("%s.%s.", networkZone, internalDomain)
 	id := util.NewID([]byte(subZoneName))
 
-	s.recordMu.Lock()
-	defer s.recordMu.Unlock()
+	zoneChangeMu.Lock()
+	defer zoneChangeMu.Unlock()
 
-	subZone, err := s.zoneDAO.Get(ctx, id)
-	if isNotFoundError(err) {
+	subZone, err := s.readStored(ctx, id)
+	if isConfirmedMiss(err) {
 		// Sub-zone not pre-created: skip best-effort.
 		return nil
 	}
@@ -686,7 +767,7 @@ func (s *Service) RegisterWithNetworkZone(
 		TTL:   s.params.Config.RecordTTL(),
 	})
 
-	if err := s.storeLocked(ctx, subZone); err != nil {
+	if err := s.replaceLocked(ctx, subZone); err != nil {
 		return &RecordError{Op: "save", Type: "A", Name: host + "." + subZoneName, Err: err}
 	}
 
@@ -1032,12 +1113,10 @@ func (s *Service) AddTLSARecord(ctx context.Context, zoneName string, record *en
 		zoneName += "."
 	}
 
-	id := util.NewID([]byte(zoneName))
+	zoneChangeMu.Lock()
+	defer zoneChangeMu.Unlock()
 
-	s.recordMu.Lock()
-	defer s.recordMu.Unlock()
-
-	zone, err := s.zoneDAO.Get(ctx, id)
+	zone, err := s.changedZone(ctx, zoneName)
 	if err != nil {
 		return &ZoneError{Op: "get", Zone: zoneName, Err: err}
 	}
@@ -1139,8 +1218,8 @@ func (s *Service) RegisterWebservice(ctx context.Context, cn string) error {
 		cn += "."
 	}
 
-	s.recordMu.Lock()
-	defer s.recordMu.Unlock()
+	zoneChangeMu.Lock()
+	defer zoneChangeMu.Unlock()
 
 	// Determine which zone this CN belongs to
 	var zone *entities.Zone
@@ -1160,14 +1239,14 @@ func (s *Service) RegisterWebservice(ctx context.Context, cn string) error {
 	switch {
 	// Check if CN matches internal zone
 	case internalZoneName != "" && strings.HasSuffix(cn, internalZoneName):
-		zone, err = s.InternalZone(ctx)
+		zone, err = s.storedZone(ctx, internalZoneName)
 		if err != nil {
 			return &WrappedError{Msg: "failed to get internal zone", Err: err}
 		}
 		ip = configuredOrDetected(s.params.Config.PrivateIPv4, s.params.PrivateIPv4)
 	// Check if CN matches public zone
 	case publicZoneName != "" && strings.HasSuffix(cn, publicZoneName):
-		zone, err = s.PublicZone(ctx)
+		zone, err = s.storedZone(ctx, publicZoneName)
 		if err != nil {
 			return &WrappedError{Msg: "failed to get public zone", Err: err}
 		}
@@ -1258,7 +1337,7 @@ func (s *Service) CreateZone(ctx context.Context, zoneName string) error {
 // the create releases its claim when it ends, and from then on the stored
 // zone refuses the name. A store that cannot be read is an error and nothing
 // is saved; one without a guarded create is ErrZoneCreateUnguarded. Save,
-// UpdateZone and the record calls still overwrite.
+// UpdateZone and the record calls replace a stored zone.
 func (s *Service) CreateZoneFrom(ctx context.Context, zone *entities.Zone) error {
 	if zone == nil {
 		return errors.New("zone is required")
@@ -1307,15 +1386,20 @@ func (s *Service) CreateZoneFrom(ctx context.Context, zone *entities.Zone) error
 // saveClaimedZone saves zone under id, the name-derived ID, unless its name
 // is stored already: the claim tells only of creates in progress.
 func (s *Service) saveClaimedZone(ctx context.Context, zone *entities.Zone, name string, id uint64) error {
-	stored, err := s.zoneNameStored(ctx, name, id)
-	if err != nil {
-		return &WrappedError{Msg: "failed to look up zone", Err: err}
+	if err := checkZoneFree(ctx, s.zoneDAO, name, id); err != nil {
+		return err
 	}
-	if stored {
-		return ErrZoneAlreadyExists
+
+	zoneChangeMu.Lock()
+	defer zoneChangeMu.Unlock()
+
+	// The plugin stores its zones without a claim, so the name can have been
+	// taken since the look-up above.
+	if err := checkZoneFree(ctx, s.zoneDAO, name, id); err != nil {
+		return err
 	}
 	zone.ID = id
-	return s.Save(ctx, zone)
+	return s.storeLocked(ctx, zone, nil)
 }
 
 // zoneClaimKey is the store key CreateZoneFrom creates, once, to claim a
@@ -1360,45 +1444,12 @@ func isConfirmedMiss(err error) bool {
 	return errors.As(err, &notFound)
 }
 
-// zoneScanPageSize is the page size of the name scan in zoneNameStored.
-const zoneScanPageSize = 1000
-
-// zoneNameStored reports whether the zone table holds a zone of this name, in
-// any letter case, under id, the name-derived ID, or any other: a configured
-// zone keeps the explicit ID its configuration gives it. It reads the table,
-// not Service.Zone: Zone checks the tenant, and another tenant's zone must be
-// refused, not missed.
-func (s *Service) zoneNameStored(ctx context.Context, name string, id uint64) (bool, error) {
-	if _, err := s.zoneDAO.Get(ctx, id); err == nil {
-		return true, nil
-	} else if !isConfirmedMiss(err) {
-		return false, err
-	}
-
-	// The read above is not proof that the name is free: the store client
-	// answers a missing shard or route as a missing row. A list reports
-	// both as errors, so only a list that succeeds frees the name.
-	key := zoneNameKey(name)
-	stored := false
-	err := s.zoneDAO.ForEachPage(ctx, datastore.PageQuery{Page: 1, PageSize: zoneScanPageSize},
-		func(page datastore.PageResult[*entities.Zone]) error {
-			for _, zone := range page.Entities {
-				if zoneNameKey(zone.Name) == key {
-					stored = true
-					return datastore.ErrStopIteration
-				}
-			}
-			return nil
-		})
-	return stored, err
-}
-
 // DeleteZone deletes a zone by name.
 func (s *Service) DeleteZone(ctx context.Context, zoneName string) error {
-	s.recordMu.Lock()
-	defer s.recordMu.Unlock()
+	zoneChangeMu.Lock()
+	defer zoneChangeMu.Unlock()
 
-	zone, err := s.Zone(ctx, zoneName)
+	zone, err := s.storedZone(ctx, zoneName)
 	if err != nil {
 		return err
 	}
@@ -1421,20 +1472,23 @@ func (s *Service) AddRecord(ctx context.Context, name string, recordType string,
 		return &RecordError{Op: "add", Type: recordType, Name: name, Err: err}
 	}
 
-	s.recordMu.Lock()
-	defer s.recordMu.Unlock()
+	zoneChangeMu.Lock()
+	defer zoneChangeMu.Unlock()
 
-	zone, err := s.zoneForName(ctx, name)
+	zone, err := s.zoneWith(ctx, name, s.readStored)
 	if err != nil {
 		return &RecordError{Op: "find the zone of", Type: recordType, Name: name, Err: err}
 	}
 
-	if err := kind.add(zone, name, value, recordTTL); err != nil {
+	// name is fully qualified with or without its trailing dot; stored
+	// without it, it would be relative to the zone.
+	owner := dns.Fqdn(name)
+	if err := kind.add(zone, owner, value, recordTTL); err != nil {
 		return &RecordError{Op: "add", Type: recordType, Name: name, Err: err}
 	}
 	// The operator now owns this name: a restart must not restore the
 	// template record a first boot held back for it.
-	clearPendingAddressRecords(zone, strings.ToUpper(recordType), name)
+	clearPendingAddressRecords(zone, strings.ToUpper(recordType), owner)
 
 	return s.saveLocked(ctx, zone, "save")
 }
@@ -1459,26 +1513,28 @@ func (s *Service) DeleteRecord(ctx context.Context, name string, recordType stri
 		return err
 	}
 
-	s.recordMu.Lock()
-	defer s.recordMu.Unlock()
+	zoneChangeMu.Lock()
+	defer zoneChangeMu.Unlock()
 
-	zone, err := s.zoneForName(ctx, name)
+	zone, err := s.zoneWith(ctx, name, s.readStored)
 	if err != nil {
 		return &RecordError{Op: "find the zone of", Type: recordType, Name: name, Err: err}
 	}
 
-	if _, err := FindRecord(&zone.RecordSet, recordType, name); err != nil {
+	stored := kind.storedName(zone, name)
+	if _, err := FindRecord(zone, recordType, stored); err != nil {
 		return err
 	}
-	kind.remove(zone, name)
-	clearPendingAddressRecords(zone, strings.ToUpper(recordType), name)
+	kind.remove(zone, stored)
+	clearPendingAddressRecords(zone, strings.ToUpper(recordType), dns.Fqdn(name))
 
 	return s.saveLocked(ctx, zone, "save")
 }
 
 // GetRecord retrieves a DNS record by name and type.
 func (s *Service) GetRecord(ctx context.Context, name string, recordType string) (interface{}, error) {
-	if _, err := lookupRecordKind(recordType); err != nil {
+	kind, err := lookupRecordKind(recordType)
+	if err != nil {
 		return nil, err
 	}
 
@@ -1487,7 +1543,7 @@ func (s *Service) GetRecord(ctx context.Context, name string, recordType string)
 		return nil, &RecordError{Op: "find the zone of", Type: recordType, Name: name, Err: err}
 	}
 
-	return FindRecord(&zone.RecordSet, recordType, name)
+	return FindRecord(zone, recordType, kind.storedName(zone, name))
 }
 
 // ListRecords lists all records in a zone.
@@ -1533,15 +1589,33 @@ func (s *Service) Resolve(ctx context.Context, name string, recordType string) (
 // otherwise. A lookup that fails for any reason other than "not found" is
 // returned rather than skipped.
 func (s *Service) zoneForName(ctx context.Context, name string) (*entities.Zone, error) {
+	return s.zoneWith(ctx, name, s.zoneDAO.Get)
+}
+
+// zoneWith is zoneForName with the zones read by read. The zone table is
+// scanned at most once for all the suffixes of name.
+func (s *Service) zoneWith(ctx context.Context, name string, read zoneRead) (*entities.Zone, error) {
 	labels := dns.SplitDomainName(name)
+	suffixes := make([]string, 0, len(labels))
 	for i := range labels {
-		zone, err := s.Zone(ctx, strings.Join(labels[i:], "."))
-		if err == nil {
-			return zone, nil
+		suffixes = append(suffixes, strings.Join(labels[i:], "."))
+	}
+	scan := sync.OnceValues(func() (map[string]uint64, error) { return zoneIDs(ctx, s.zoneDAO, suffixes...) })
+
+	for _, suffix := range suffixes {
+		zone, err := s.namedZone(ctx, suffix, read, scan)
+		if isConfirmedMiss(err) {
+			continue
 		}
-		if !isNotFoundError(err) {
+		if err != nil {
 			return nil, err
 		}
+		// The name belongs to this zone, not to a shorter one the caller
+		// happens to own.
+		if err := s.authorizeZoneAccess(zone, "get"); err != nil {
+			return nil, err
+		}
+		return zone, nil
 	}
 	return nil, &DetailError{Err: ErrZoneNotFound, Detail: ": no zone contains " + name}
 }

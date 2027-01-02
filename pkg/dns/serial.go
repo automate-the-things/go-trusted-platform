@@ -14,11 +14,9 @@
 package dns
 
 import (
-	"context"
 	"maps"
 	"math"
 
-	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/dao"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/entities"
 	"github.com/miekg/dns"
 )
@@ -39,30 +37,20 @@ func serialNewer(given, held uint32) bool {
 	return given != 0 && distance != 0 && distance < 1<<31
 }
 
-// carryStoredSerial sets the serial zone is to be saved with, from the zone
-// stored under its ID. A newer serial the caller set is kept. Otherwise zone
-// takes the stored serial, raised by one when zone changes the data a
-// secondary transfers. A zone that is not stored yet keeps its serial. An
-// error means the stored zone could not be read, and zone must not be saved.
-func carryStoredSerial(ctx context.Context, zones dao.ZoneDAO, zone *entities.Zone) error {
-	stored, err := zones.Get(ctx, zone.ID)
-	if isConfirmedMiss(err) {
-		return nil
-	}
-	if err != nil {
-		return &ZoneError{Op: "read the stored serial of", Zone: zone.Name, Err: err}
-	}
-
+// carrySerial sets the serial zone is to be saved with, from stored, the zone
+// it replaces. A newer serial the caller set is kept. Otherwise zone takes the
+// stored serial, raised by one when zone changes the data a secondary
+// transfers.
+func carrySerial(stored, zone *entities.Zone) {
 	held := stored.RecordSet.SOARecord.Serial
 	soa := &zone.RecordSet.SOARecord
 	if serialNewer(soa.Serial, held) {
-		return nil
+		return
 	}
 	soa.Serial = held
 	if !maps.Equal(transferredData(stored), transferredData(zone)) {
 		soa.Serial = nextSerial(held)
 	}
-	return nil
 }
 
 // transferredData returns the set of records a transfer of zone holds, without
