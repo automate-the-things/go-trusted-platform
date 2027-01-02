@@ -15,10 +15,12 @@ package dns
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/mocks"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -369,15 +371,18 @@ func TestService_RegisterWithNetworkZone_Idempotent(t *testing.T) {
 	assert.Equal(t, 1, count, "duplicate registration must be de-duped")
 }
 
-// TestService_RegisterWithNetworkZone_GetFails: a sub-zone that is absent is
-// skipped, but any other failure reading it is returned, not swallowed.
+// TestService_RegisterWithNetworkZone_GetFails: a sub-zone the store answers it
+// does not hold is skipped, but any other failure reading it is returned, not
+// swallowed, also when its text says that something was not found.
 func TestService_RegisterWithNetworkZone_GetFails(t *testing.T) {
+	errShard := errors.New("shard not found")
 	cases := map[string]struct {
 		getErr  error
 		wantErr error
 	}{
-		"not found":   {getErr: mocks.ErrZoneNotFound},
-		"read failed": {getErr: mocks.ErrMockGet, wantErr: mocks.ErrMockGet},
+		"not found":       {getErr: errors.Join(mocks.ErrZoneNotFound, quicbaas.ErrNotFound{EntityType: "Zone"})},
+		"read failed":     {getErr: mocks.ErrMockGet, wantErr: mocks.ErrMockGet},
+		"shard not found": {getErr: errShard, wantErr: errShard},
 	}
 
 	for name, tc := range cases {
