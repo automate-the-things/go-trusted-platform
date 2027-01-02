@@ -751,31 +751,40 @@ func TestInitXKMSService_ReopensTPM2BackendOnNewTPM(t *testing.T) {
 	}
 }
 
-// zoneReadCountingStorage is a quicbaas.Storage that counts the zone reads
-// a DNS service built on it makes, and finds no zone.
-type zoneReadCountingStorage struct {
-	quicbaas.Storage
-	gets int
-}
+// daneTestZone is the zone each service of danePublishService stores.
+const daneTestZone = "example.com."
 
-func (s *zoneReadCountingStorage) Get(context.Context, string, uint64, uint64) ([]byte, bool, error) {
-	s.gets++
-	return nil, false, nil
-}
-
-// countingDNSService builds a DNS service whose zone reads go to the
-// returned storage.
-func countingDNSService(t *testing.T, logger *logging.Logger) (*dns.Service, *zoneReadCountingStorage) {
+// danePublishService builds a DNS service on a store of its own that holds
+// daneTestZone.
+func danePublishService(t *testing.T, logger *logging.Logger) *dns.Service {
 	t.Helper()
-	storage := &zoneReadCountingStorage{}
+	storage := quicbaas.NewMockStorage()
+	if err := storage.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	svc, err := dns.NewService(&dns.Params{
+		TenantID:  "platform",
 		Config:    &dns.Config{Logger: logger},
 		Datastore: dns.NewDatastore(storage, logger),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return svc, storage
+	if err := svc.CreateZone(context.Background(), daneTestZone); err != nil {
+		t.Fatal(err)
+	}
+	return svc
+}
+
+// storedTLSARecords returns the number of TLSA records svc stores in
+// daneTestZone.
+func storedTLSARecords(t *testing.T, svc *dns.Service) int {
+	t.Helper()
+	zone, err := svc.Zone(context.Background(), daneTestZone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(zone.RecordSet.TLSARecords)
 }
 
 // TestDetachFactory_DropsDANEPublisherWithDNSService checks that the cached
@@ -784,8 +793,8 @@ func countingDNSService(t *testing.T, logger *logging.Logger) (*dns.Service, *zo
 // of the stopped one (#3556).
 func TestDetachFactory_DropsDANEPublisherWithDNSService(t *testing.T) {
 	logger := logging.NewLoggerWithFormat(slog.LevelDebug, logging.FormatJSON, io.Discard)
-	stale, staleStorage := countingDNSService(t, logger)
-	fresh, freshStorage := countingDNSService(t, logger)
+	stale := danePublishService(t, logger)
+	fresh := danePublishService(t, logger)
 	a := &App{
 		Logger:     logger,
 		DNSConfig:  &dns.Config{DANE: &dns.DANEConfig{Enabled: true}},
@@ -802,13 +811,18 @@ func TestDetachFactory_DropsDANEPublisherWithDNSService(t *testing.T) {
 	if publisher == first {
 		t.Fatal("the DANE publisher on the stopped DNS service was kept")
 	}
-	records := []*entities.TLSARecord{{Name: "_443._tcp.host.example.com."}}
-	if err := publisher.PublishRecords(context.Background(), "example.com.", records); err == nil {
+	records := []*entities.TLSARecord{{
+		Name: "_443._tcp.host.example.com.", Usage: 3, Selector: 1, MatchingType: 1,
+		Data: strings.Repeat("ab", 32), TTL: 300,
+	}}
+	if err := publisher.PublishRecords(context.Background(), "missing.example.", records); err == nil {
 		t.Fatal("want the publish refused on the missing zone")
 	}
-	if freshStorage.gets == 0 || staleStorage.gets != 0 {
-		t.Fatalf("the publish did not reach the new DNS service (new %d, stopped %d reads)",
-			freshStorage.gets, staleStorage.gets)
+	if err := publisher.PublishRecords(context.Background(), daneTestZone, records); err != nil {
+		t.Fatal(err)
+	}
+	if got, old := storedTLSARecords(t, fresh), storedTLSARecords(t, stale); got != 1 || old != 0 {
+		t.Fatalf("the publish did not reach the new DNS service only (new %d, stopped %d records)", got, old)
 	}
 }
 
