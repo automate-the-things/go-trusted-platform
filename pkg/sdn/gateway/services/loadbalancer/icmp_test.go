@@ -122,6 +122,26 @@ func TestICMPErrorRules(t *testing.T) {
 	}
 }
 
+// The ICMP error flows are for IPv4, and an IPv4 match holds no IPv6 address.
+func TestICMPErrorRules_IPv6VIPHasNoDrop(t *testing.T) {
+	deps, controller, bridge, _ := testDeps(ipv6.vip())
+	svc := startService(t, deps)
+
+	if got := len(errorDrops(bridge, ipv6.vip().Address)); got != 0 {
+		t.Errorf("%d IPv4 error drops for an IPv6 VIP, want 0", got)
+	}
+	rules := controller.allRules()
+	if len(rules) <= len(svc.baseRules()) {
+		t.Fatalf("%d flows installed, want those of the VIP too", len(rules))
+	}
+	for _, rule := range rules {
+		mod := &ovs.FlowMod{Table: rule.Table, Priority: rule.Priority, Match: rule.Match, Actions: rule.Actions, Cookie: rule.Cookie}
+		if err := ovs.ValidateFlowMod(mod); err != nil {
+			t.Errorf("the switch client refuses %q -> %q: %v", rule.Match, rule.Actions, err)
+		}
+	}
+}
+
 // An echo that reached a flow with the commit flag would get a connection of
 // its own in a zone of the VIPs. An error never does.
 func TestICMPErrorRules_OnlyErrorTypesCommit(t *testing.T) {

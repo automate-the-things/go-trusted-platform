@@ -371,8 +371,8 @@ func (s *Service) baseRules() []zoneflows.FlowRule {
 //   - table 29: per backend, for a packet back from the hairpin zone,
 //     ct(nat) in the connection zone, which reverses the DNAT so the
 //     reply's source is the VIP;
-//   - table 29: the drop of an ICMP error sent to the VIP's address about
-//     no known connection, which VIPs on one address share.
+//   - table 29: for IPv4, the drop of an ICMP error sent to the VIP's address
+//     about no known connection, which VIPs on one address share.
 //
 // The hairpin flows match the mark: after the DNAT the packet's destination
 // is the backend, so the mark is what still says which VIP it is for. Both
@@ -440,7 +440,11 @@ func (s *Service) vipFlowRules(vip VIP, groupID uint32) []zoneflows.FlowRule {
 			},
 		)
 	}
-	return s.stamp(append(rules, s.icmpErrorDropRule(vip.Address)))
+	// The ICMP error flows are for IPv4.
+	if family == familyIPv4 {
+		rules = append(rules, s.icmpErrorDropRule(vip.Address))
+	}
+	return s.stamp(rules)
 }
 
 // groupMod builds the select group for a VIP from its healthy backends.
