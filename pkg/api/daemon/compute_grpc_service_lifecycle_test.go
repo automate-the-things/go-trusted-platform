@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"testing"
@@ -279,18 +281,27 @@ func TestBoost_ComputeGRPCService_GetVM_EmptyID(t *testing.T) {
 	}
 }
 
-func TestBoost_ComputeGRPCService_GetVM_NotFound(t *testing.T) {
-	svc, orch := boostComputeService()
-	orch.getFunc = func(ctx context.Context, id string) (*compute.Instance, error) {
-		return nil, ErrServiceNotFound{ServiceName: id}
-	}
+func TestBoost_ComputeGRPCService_GetVM_LookupErrors(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err  error
+		want codes.Code
+	}{
+		"unknown VM":     {fmt.Errorf("get: %w", compute.ErrInstanceNotFound), codes.NotFound},
+		"invalid ID":     {compute.ErrInvalidInstanceID, codes.InvalidArgument},
+		"provider fails": {errors.New("the provider refused the credentials"), codes.Internal},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, orch := boostComputeService()
+			orch.getFunc = func(context.Context, string) (*compute.Instance, error) { return nil, tc.err }
 
-	_, err := svc.GetVM(context.Background(), &platformv1.GetVMRequest{Id: "vm-1"})
-	if err == nil {
-		t.Fatal("expected error for not found")
-	}
-	if status.Code(err) != codes.NotFound {
-		t.Fatalf("expected NotFound, got %v", status.Code(err))
+			_, err := svc.GetVM(context.Background(), &platformv1.GetVMRequest{Id: "vm-1"})
+			if status.Code(err) != tc.want {
+				t.Fatalf("status = %v, want %v", status.Code(err), tc.want)
+			}
+			if got := status.Convert(err).Message(); got != tc.err.Error() {
+				t.Errorf("message = %q, want the error of the look-up %q", got, tc.err)
+			}
+		})
 	}
 }
 

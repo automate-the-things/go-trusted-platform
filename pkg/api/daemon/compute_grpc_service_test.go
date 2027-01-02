@@ -184,7 +184,7 @@ func (m *grpcMockOrchestrator) Get(ctx context.Context, instanceID string) (*com
 
 	instance, ok := m.instances[instanceID]
 	if !ok {
-		return nil, errors.New("instance not found")
+		return nil, compute.ErrInstanceNotFound
 	}
 	return instance, nil
 }

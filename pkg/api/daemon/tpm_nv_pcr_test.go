@@ -14,6 +14,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"math"
@@ -208,6 +209,54 @@ func TestTPMGRPCService_NVRAM_WriteReadUndefine(t *testing.T) {
 	whole, err := svc.ReadNVRAM(ctx, &platformv1.ReadNVRAMRequest{Index: testNVIndex, Size: math.MaxUint32, Password: "pw"})
 	require.NoError(t, err)
 	assert.Len(t, whole.GetData(), 16, "a size past 65535 reads the whole index")
+
+	const longIndex, emptyIndex = testNVIndex + 1, testNVIndex + 2
+	attrs := tpmgo.TPMANV{AuthRead: true, AuthWrite: true, NoDA: true}
+	payload := bytes.Repeat([]byte("0123456789"), 110)
+	tpm.nv.Define(longIndex, uint16(len(payload)), attrs, []byte("pw"))
+	tpm.nv.Define(emptyIndex, 0, attrs, []byte("pw"))
+	_, err = svc.WriteNVRAM(ctx, &platformv1.WriteNVRAMRequest{Index: longIndex, Data: payload, Password: "pw"})
+	require.NoError(t, err)
+
+	for _, tt := range []struct {
+		name         string
+		size, offset uint32
+		want         []byte
+	}{
+		{"offset and no size", 0, 100, payload[100:]},
+		{"size past the end", 2000, 0, payload},
+		{"offset and size past the end", 1000, 600, payload[600:]},
+		{"offset plus size above 16 bits", math.MaxUint16, 600, payload[600:]},
+		{"size up to the end", 500, 600, payload[600:]},
+		{"size short of the end", 499, 600, payload[600:1099]},
+		{"last byte", 0, 1099, payload[1099:]},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			rsp, err := svc.ReadNVRAM(ctx, &platformv1.ReadNVRAMRequest{Index: longIndex, Size: tt.size, Offset: tt.offset, Password: "pw"})
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, rsp.GetData())
+		})
+	}
+	for _, tt := range []struct {
+		name          string
+		index, offset uint32
+		message       string
+	}{
+		{"offset at the end", longIndex, 1100, "at or past the end of the 1100-byte NV index"},
+		{"offset past the end", longIndex, 1101, "at or past the end of the 1100-byte NV index"},
+		{"largest offset", longIndex, math.MaxUint16, "at or past the end of the 1100-byte NV index"},
+		{"offset 0 of an empty index", emptyIndex, 0, "at or past the end of the 0-byte NV index"},
+		{"offset past an empty index", emptyIndex, 1, "at or past the end of the 0-byte NV index"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, size := range []uint32{0, 1, math.MaxUint16} {
+				rsp, err := svc.ReadNVRAM(ctx, &platformv1.ReadNVRAMRequest{Index: tt.index, Size: size, Offset: tt.offset, Password: "pw"})
+				assert.Nil(t, rsp)
+				assert.Equal(t, codes.InvalidArgument, status.Code(err), "size %d: %v", size, err)
+				assert.ErrorContains(t, err, tt.message)
+			}
+		})
+	}
 
 	_, err = svc.UndefineNVRAM(ctx, &platformv1.UndefineNVRAMRequest{Index: testNVIndex, ParentPassword: "owner"})
 	require.NoError(t, err)

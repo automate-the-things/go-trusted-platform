@@ -191,7 +191,7 @@ func TestComputeGRPCService_GetContainerLogs(t *testing.T) {
 
 		require.NoError(t, err)
 		require.Len(t, stream.entries, 1)
-		assert.Equal(t, "container log line\n", stream.entries[0].GetMessage())
+		assert.Equal(t, "container log line", stream.entries[0].GetMessage())
 		assert.Equal(t, "container-1", stream.entries[0].GetSource())
 		assert.Equal(t, 1, orchestrator.logsCalls)
 	})

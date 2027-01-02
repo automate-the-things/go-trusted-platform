@@ -391,6 +391,14 @@ func (m *podmanManager) InspectContainer(ctx context.Context, id string) (*Conta
 
 	container := mapContainerState(state)
 
+	// A container also ends without a stop, which only the OCI runtime knows.
+	if container.State == ContainerStateRunning && !containerRunning(m.runtime, ctx, container.ID) {
+		if err := ctx.Err(); err != nil {
+			return nil, NewContainerError(id, "inspect", err)
+		}
+		container.State = ContainerStateExited
+	}
+
 	// Update cache
 	m.containers.Store(container.ID, container)
 	m.containers.Store(container.Name, container)
@@ -452,21 +460,21 @@ func (m *podmanManager) GetContainerLogs(ctx context.Context, id string, follow 
 		return nil, NewContainerError("", "logs", ErrContainerNotFound)
 	}
 
-	// For now, return empty logs - full log support requires
-	// integration with conmon or direct log file reading
-	m.logger.Debug("getting container logs - not fully implemented", "container", id)
-
-	logs := &ContainerLogs{
-		ContainerID: id,
-		Stdout:      []byte{},
-		Stderr:      []byte{},
-		Until:       time.Now(),
+	state, err := m.runtime.lookupContainer(id)
+	if err != nil {
+		return nil, err
 	}
 
+	logs := &ContainerLogs{ContainerID: state.ID, Until: time.Now()}
 	if since != nil {
 		logs.Since = *since
 	}
-
+	if logs.Stdout, err = readLogFile(state.BundleDir, stdoutLogFile, since); err != nil {
+		return nil, NewContainerError(id, "logs", err)
+	}
+	if logs.Stderr, err = readLogFile(state.BundleDir, stderrLogFile, since); err != nil {
+		return nil, NewContainerError(id, "logs", err)
+	}
 	return logs, nil
 }
 
@@ -499,6 +507,8 @@ func (m *podmanManager) Close() error {
 
 // mapContainerState converts containerState to Container
 func mapContainerState(state *containerState) *Container {
+	state.mu.Lock()
+	defer state.mu.Unlock()
 	container := &Container{
 		ID:        state.ID,
 		Name:      state.Name,
