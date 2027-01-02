@@ -267,6 +267,47 @@ func TestRibProducer_SendsTheWholeSetOnANewSession(t *testing.T) {
 	})
 }
 
+// A learned route the owner names as not installed is sent again at the
+// interval until the feed names it installed. One that is installed, or no
+// longer learned, is not.
+func TestRibProducer_SendsARouteThatIsNotInstalledAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const first, second, adopted = "198.18.1.0/24", "198.18.2.0/24", "198.18.3.0/24"
+		owner := newFakeOwner()
+		p := startProducer(t, owner)
+		p.learn(testRoute(first, "192.0.2.1"))
+		p.learn(testRoute(second, "192.0.2.1"))
+		synctest.Wait()
+		feed := owner.feed(0)
+		feed <- routeEvent(1, first, false)
+		feed <- routeEvent(2, second, true)
+		feed <- routeEvent(3, adopted, false)
+		feed <- snapshotEnd(4)
+		synctest.Wait()
+		owner.mu.Lock()
+		clear(owner.held)
+		owner.mu.Unlock()
+		owner.takeCalls()
+
+		time.Sleep(routeMissingRetry)
+		synctest.Wait()
+		assert.Equal(t, []string{"add"}, owner.takeCalls())
+		assert.Equal(t, map[netip.Prefix]rib.Route{netip.MustParsePrefix(first): testRoute(first, "192.0.2.1")}, owner.routes())
+
+		feed <- routeEvent(5, second, false) // the kernel lost it
+		feed <- routeEvent(6, first, true)
+		time.Sleep(routeMissingRetry)
+		synctest.Wait()
+		assert.Equal(t, []string{"add"}, owner.takeCalls())
+		assert.Contains(t, owner.routes(), netip.MustParsePrefix(second))
+
+		feed <- removedEvent(7, second)
+		time.Sleep(3 * routeMissingRetry)
+		synctest.Wait()
+		assert.Empty(t, owner.takeCalls())
+	})
+}
+
 // A planned stop takes everything that was sent back from the owner.
 func TestRibProducer_PlannedStopWithdrawsTheRoutes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

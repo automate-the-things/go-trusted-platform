@@ -35,6 +35,9 @@ const (
 	// routeOwnerPatience bounds the withdrawal of the routes at a planned
 	// stop.
 	routeOwnerPatience = 5 * time.Second
+	// routeMissingRetry is the time between two attempts at the learned routes
+	// the owner does not have installed: a next hop may be reachable by now.
+	routeMissingRetry = 10 * time.Second
 	// routeBatch bounds the routes of one request, so that a full table does
 	// not become one message.
 	routeBatch = 4096
@@ -73,11 +76,13 @@ type ribProducer struct {
 	gate   *exportGate
 	logger *slog.Logger
 
-	// mu guards learned and changed.
+	// mu guards learned, changed and missing.
 	mu      sync.Mutex
 	learned map[rib.RouteKey]rib.Route
 	// changed names the routes that differ from what the owner was sent.
 	changed map[rib.RouteKey]struct{}
+	// missing names the routes the feed says are not installed.
+	missing map[rib.RouteKey]struct{}
 	// wake holds one token while changed is not empty.
 	wake chan struct{}
 
@@ -90,7 +95,8 @@ func newRibProducer(owner RouteOwner, gate *exportGate, logger *slog.Logger) *ri
 	return &ribProducer{
 		owner: owner, gate: gate, logger: logger,
 		learned: make(map[rib.RouteKey]rib.Route), changed: make(map[rib.RouteKey]struct{}),
-		wake: make(chan struct{}, 1), sent: make(map[rib.RouteKey]struct{}),
+		missing: make(map[rib.RouteKey]struct{}),
+		wake:    make(chan struct{}, 1), sent: make(map[rib.RouteKey]struct{}),
 	}
 }
 
@@ -124,6 +130,36 @@ func (p *ribProducer) changedLocked(key rib.RouteKey) {
 	select {
 	case p.wake <- struct{}{}:
 	default:
+	}
+}
+
+// setMissing records what the feed says of one route.
+func (p *ribProducer) setMissing(key rib.RouteKey, missing bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if missing {
+		p.missing[key] = struct{}{}
+		return
+	}
+	delete(p.missing, key)
+}
+
+// clearMissing forgets what an earlier feed said.
+func (p *ribProducer) clearMissing() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	clear(p.missing)
+}
+
+// retryMissing marks the learned routes that are not installed as changed, so
+// that they are sent again.
+func (p *ribProducer) retryMissing() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for key := range p.missing {
+		if _, held := p.learned[key]; held {
+			p.changedLocked(key)
+		}
 	}
 }
 
@@ -214,8 +250,12 @@ func (p *ribProducer) session(ctx context.Context) (synced bool, err error) {
 	ctx, cancel := context.WithCancel(ctx)
 	ended := make(chan error, 1)
 	go func() { ended <- p.follow(ctx) }()
+	retry := time.NewTicker(routeMissingRetry)
+	defer retry.Stop()
 	for {
 		select {
+		case <-retry.C:
+			p.retryMissing()
 		case err := <-ended:
 			cancel()
 			return true, err
@@ -230,7 +270,7 @@ func (p *ribProducer) session(ctx context.Context) (synced bool, err error) {
 }
 
 // add sends routes in batches. The owner says through the feed which of them
-// it installed.
+// it installed, and retryMissing sends the others again.
 func (p *ribProducer) add(ctx context.Context, routes []rib.Route) error {
 	for batch := range slices.Chunk(routes, routeBatch) {
 		for _, route := range batch {
@@ -295,6 +335,7 @@ func (p *ribProducer) follow(ctx context.Context) error {
 // had a message. The snapshot is collected aside and replaces the gate's set
 // once it is complete, so the earlier set holds until then.
 func (p *ribProducer) readFeed(ctx context.Context) (read bool, err error) {
+	p.clearMissing()
 	want := uint64(1)
 	snapshot := make(map[netip.Prefix]struct{})
 	complete := false
@@ -309,14 +350,18 @@ func (p *ribProducer) readFeed(ctx context.Context) (read bool, err error) {
 			snapshot, complete = nil, true
 		case event.Route != nil && event.Route.Route.Table == rib.MainTable:
 			prefix := event.Route.Route.Prefix
+			p.setMissing(bgpRouteKey(prefix), !event.Route.Installed)
 			switch {
 			case complete:
 				p.gate.set(prefix, event.Route.Installed)
 			case event.Route.Installed:
 				snapshot[prefix] = struct{}{}
 			}
-		case event.Removed != nil && event.Removed.Table == rib.MainTable && complete:
-			p.gate.set(event.Removed.Prefix, false)
+		case event.Removed != nil && event.Removed.Table == rib.MainTable:
+			p.setMissing(*event.Removed, false)
+			if complete {
+				p.gate.set(event.Removed.Prefix, false)
+			}
 		}
 		return nil
 	})
