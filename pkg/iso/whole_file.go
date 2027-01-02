@@ -21,6 +21,10 @@ import (
 	"path/filepath"
 )
 
+// temporaryFilePattern matches the names writeWholeFile gives its temporary
+// files: a dot, the name of the finished file, and .tmp- with a number.
+const temporaryFilePattern = ".*.tmp-[0-9]*"
+
 // writeWholeFile puts what write produces at path with the given mode. The
 // data goes to a temporary file of its own in the same directory, which is
 // renamed to path only when it is complete and closed and ctx is not done: an
@@ -33,7 +37,7 @@ import (
 //
 // A killed build can leave its temporary file behind. Its name starts with a
 // dot and ends in a number, so no pattern for a finished file (*.apk,
-// APKINDEX*) matches it.
+// APKINDEX*) matches it, and temporaryFilePattern keeps it out of the ISO.
 func writeWholeFile(ctx context.Context, path string, mode fs.FileMode, write func(*os.File) error) (err error) {
 	// A rename would put a regular file in the place of a device or a pipe.
 	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() && info.Mode().Type() != fs.ModeSymlink {

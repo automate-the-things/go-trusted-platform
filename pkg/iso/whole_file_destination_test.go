@@ -20,6 +20,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -250,5 +251,39 @@ func TestBuildLocalRepository_MarkerThatCannotBeStored(t *testing.T) {
 	requireFile(t, marker, "earlier marker")
 	for _, name := range dirEntries(t, isoDir) {
 		assert.NotContains(t, name, ".tmp-", "no temporary file stays behind")
+	}
+}
+
+// A killed build leaves its temporary file in the tree, and a retry in the same
+// tree must not ship it: xorriso is told to leave out the names writeWholeFile
+// gives those files, and no name of a finished file.
+func TestBuildISO_LeavesOutTemporaryFiles(t *testing.T) {
+	tmpDir := createTestISODirectory(t)
+	isoDir, outputISO := filepath.Join(tmpDir, "iso"), filepath.Join(tmpDir, "test.iso")
+	builder := fakeXorrisoBuilder(outputISO, nil, nil)
+	runner, ok := builder.runner.(*mockXorrisoRunner)
+	require.True(t, ok)
+	require.NoError(t, builder.BuildISO(context.Background(), &ISOConfig{ISODir: isoDir, OutputISO: outputISO, VolumeID: "TEST_ISO"}))
+
+	args := runner.capturedArgs
+	at := slices.Index(args, "-m")
+	require.NotEqual(t, -1, at, "xorriso gets a pattern to leave out")
+	require.Less(t, at+1, len(args)-1, "the pattern stands before the tree")
+	pattern := args[at+1]
+	assert.Equal(t, isoDir, args[len(args)-1])
+
+	finished := []string{"busybox-1.0-r0.apk", "initramfs-lts", ".pre-fetch", "APKINDEX.tar.gz", "alpine-minirootfs-3.22.2-x86_64.tar.gz"}
+	for _, name := range finished {
+		var temporary string
+		require.NoError(t, writeWholeFile(context.Background(), filepath.Join(t.TempDir(), name), 0o644, func(out *os.File) error {
+			temporary = filepath.Base(out.Name())
+			return nil
+		}))
+		left, err := filepath.Match(pattern, temporary)
+		require.NoError(t, err)
+		assert.True(t, left, "%s is left out", temporary)
+		packed, err := filepath.Match(pattern, name)
+		require.NoError(t, err)
+		assert.False(t, packed, "%s is packed", name)
 	}
 }
