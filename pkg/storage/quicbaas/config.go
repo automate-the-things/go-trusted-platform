@@ -184,14 +184,10 @@ type Config struct {
 	WebAuthnRPOrigins     []string `yaml:"-" json:"-" mapstructure:"-"`
 
 	// BarrierSealStrategy, BarrierShamirThreshold and BarrierShamirShares
-	// select the embedded server's data-plane barrier strategy. Only
-	// "shamir" is passed through (seal.strategy: shamir, with the M-of-N
-	// when set; quicbaas defaults 2-of-3 otherwise), because the Shamir
-	// strategy is the one the SDK registers from config alone. They are
-	// populated programmatically from the platform's barrier section — they
-	// are NOT platform YAML keys. Without them the barrier is single-key,
-	// and a shamir /init would split only the user PIN while that PIN alone
-	// still unseals.
+	// are the strategy the embedded node is sealed with. They are populated
+	// programmatically from the platform's barrier section — they are NOT
+	// platform YAML keys. An empty strategy is barrier.DefaultSealStrategy.
+	// The embedded server refuses to start with shamir or with a split.
 	BarrierSealStrategy    string `yaml:"-" json:"-" mapstructure:"-"`
 	BarrierShamirThreshold int    `yaml:"-" json:"-" mapstructure:"-"`
 	BarrierShamirShares    int    `yaml:"-" json:"-" mapstructure:"-"`
@@ -203,6 +199,22 @@ type Config struct {
 	// a node whose platform TPM is elsewhere (a swtpm socket) is a TPM the
 	// platform never configured.
 	TPMDevice string `yaml:"-" json:"-" mapstructure:"-"`
+
+	// TPMPlatformPCR and TPMPlatformPCRBank are the register and bank of the
+	// platform's own TPM policy (tpm.platform-pcr, tpm.platform-pcr-bank).
+	// The embedded server seals its root key to them, so the key opens only
+	// on the platform state the platform itself requires.
+	TPMPlatformPCR     uint   `yaml:"-" json:"-" mapstructure:"-"`
+	TPMPlatformPCRBank string `yaml:"-" json:"-" mapstructure:"-"`
+
+	// SealTPMChecked says the caller checked that the TPM can seal to the
+	// platform policy. The embedded server refuses a tpm2 seal without it.
+	SealTPMChecked bool `yaml:"-" json:"-" mapstructure:"-"`
+
+	// SealSecret hands over the operator's secret when the embedded node is
+	// sealed with a passphrase. The server calls it once per start and
+	// destroys what it gets. It is never a configuration key.
+	SealSecret SealSecretFunc `yaml:"-" json:"-" mapstructure:"-"`
 
 	// BootstrapAdminCSRPath, BootstrapAdminPIVCertPath, AdminFactors and
 	// PasskeyDevice select how the FIRST administrator is enrolled at first
@@ -575,11 +587,19 @@ func (c *Config) ToQuicBaaSConfig() *quicbaas.ServerFullConfig {
 	// the upstream "preferred" default, which lets such a credential enrol.
 	cfg.IAM.WebAuthn.ResidentKeyRequirement = webAuthnResidentKeyRequired
 
-	// Data-plane barrier: a shamir barrier must be sealed by the Shamir
-	// strategy, or InitializeShamir runs in credential mode and the quorum
-	// is not enforced. Every other strategy keeps the embedded default.
-	if c.BarrierSealStrategy == barrier.SealStrategyShamir {
-		cfg.Seal.Strategy = barrier.SealStrategyShamir
+	// The node is always sealed, with the strategy the platform names. auto
+	// names none, so the node's own record may still decide.
+	cfg.Seal.Enabled = true
+	cfg.Seal.Strategy = canonicalSealStrategy(c.BarrierSealStrategy)
+	cfg.Seal.StrategyExplicit = cfg.Seal.Strategy != barrier.SealStrategyAuto
+	cfg.Seal.TPM2.KeyDir = c.DataDir + "/tpm2-keys"
+	if c.TPMPlatformPCR != 0 {
+		cfg.Seal.TPM2.PCR = c.TPMPlatformPCR
+	}
+	if c.TPMPlatformPCRBank != "" {
+		cfg.Seal.TPM2.PCRBank = c.TPMPlatformPCRBank
+	}
+	if cfg.Seal.Strategy == barrier.SealStrategyShamir {
 		if c.BarrierShamirThreshold > 0 {
 			cfg.Seal.Threshold = c.BarrierShamirThreshold
 		}

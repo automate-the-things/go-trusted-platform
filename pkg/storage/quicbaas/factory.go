@@ -276,7 +276,7 @@ var openDataStore = func(client quicbaas.Client) (quicbaas.QRDBKVStore, error) {
 // adoptQRDBStore makes the qrdb data store the factory's store for the user,
 // registration and WebAuthn DAOs and points the client's facade at it, so
 // those types are read and written only at their slash-separated qrdb keys.
-// The store stays sealed until the barrier gate unseals it after Start.
+// The embedded node is open by then: its start fails while it is sealed.
 func (f *Factory) adoptQRDBStore(_ context.Context, store quicbaas.QRDBKVStore) error {
 	if store == nil {
 		return fmt.Errorf("adopt qrdb store: store cannot be nil")

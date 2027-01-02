@@ -20,9 +20,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	quicbaasserver "github.com/jeremyhahn/go-quicbaas/pkg/server"
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/secure"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 )
@@ -147,8 +149,14 @@ func (s *EmbeddedServer) Start(ctx context.Context) error {
 		return ErrOperationFailed{Operation: "embedded server start", Cause: errEmbeddedServerHeld}
 	}
 
+	plan, err := s.config.ResolveSeal(nil)
+	if err != nil {
+		return err
+	}
+
 	// Convert to QuicBaaS native config
 	dbConfig := s.config.ToQuicBaaSConfig()
+	dbConfig.Seal.Strategy, dbConfig.Seal.StrategyExplicit = plan.Strategy, true
 	if s.adjustServerConfig != nil {
 		s.adjustServerConfig(dbConfig)
 	}
@@ -174,6 +182,20 @@ func (s *EmbeddedServer) Start(ctx context.Context) error {
 		s.logger.Debug("QuicBaaS embedded server using the platform container attestor")
 	}
 
+	if plan.NeedsSecret() {
+		// Only a passphrase node is given the secret: a TPM seal made with
+		// one is bound to the secret instead of the platform policy.
+		passphrase, err := s.config.takeSealSecret()
+		if err != nil {
+			return err
+		}
+		defer secure.Wipe(passphrase)
+		serverOpts = append(serverOpts, quicbaasserver.WithSealPassphrase(passphrase))
+	}
+	if err := s.config.recordSeal(plan); err != nil {
+		return err
+	}
+
 	// Create the server with options
 	srv, err := newEmbeddedQuicBaaSServer(dbConfig, serverOpts...)
 	if err != nil {
@@ -197,6 +219,14 @@ func (s *EmbeddedServer) Start(ctx context.Context) error {
 	// Verify service is available
 	if srv.Service() == nil {
 		return s.abandonStart(ErrServerNotStarted{})
+	}
+
+	// A node that opens by itself is set up once it is open. One that needs
+	// the operator's secret is set up when the initialization completes.
+	if !plan.Completed && !plan.NeedsSecret() {
+		if err := CompleteSealRecord(s.config.DataDir); err != nil {
+			return s.abandonStart(err)
+		}
 	}
 
 	s.started.Store(true)

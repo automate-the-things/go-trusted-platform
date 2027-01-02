@@ -14,10 +14,12 @@
 package quicbaas
 
 import (
+	"crypto/rand"
 	"net"
 	"time"
 
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/secure"
 )
 
 // This file holds the test-only configuration constructors. Production
@@ -31,6 +33,15 @@ type TestingT interface {
 	Name() string
 	Helper()
 	Fatalf(format string, args ...any)
+}
+
+// testSealSecret returns the operator of a test node: it hands over the same
+// random secret at every start, so a node started again on its data directory
+// opens. The node itself is sealed as in production.
+func testSealSecret(t TestingT) SealSecretFunc {
+	t.Helper()
+	secret := rand.Text()
+	return func() (*secure.Secret, error) { return secure.NewSecret([]byte(secret)) }
 }
 
 // TestConfig returns a configuration optimized for unit testing.
@@ -47,6 +58,7 @@ func TestConfig(t TestingT) *Config {
 		StorageBackend:    quicbaas.StorageBackendPebble, // High-performance local storage, no Raft
 		SPIFFETrustDomain: "example.internal",
 		DataDir:           dataDir,
+		SealSecret:        testSealSecret(t),
 		WALDir:            dataDir + "/wal",
 		RaftAddress:       FreeLoopbackAddress(t),
 		NodeID:            1,
@@ -74,6 +86,7 @@ func MemoryTestConfig(t TestingT) *Config {
 		StorageBackend:    quicbaas.StorageBackendMemory,
 		SPIFFETrustDomain: "example.internal",
 		DataDir:           dataDir,
+		SealSecret:        testSealSecret(t),
 		WALDir:            dataDir + "/wal",
 		RaftAddress:       "",              // Not needed for memory backend
 		NodeID:            0,               // Not needed for memory backend
@@ -98,6 +111,7 @@ func FileTestConfig(t TestingT) *Config {
 		StorageBackend:    quicbaas.StorageBackendFile,
 		SPIFFETrustDomain: "example.internal",
 		DataDir:           dataDir,
+		SealSecret:        testSealSecret(t),
 		WALDir:            dataDir + "/wal",
 		RaftAddress:       "",              // Not needed for file backend
 		NodeID:            0,               // Not needed for file backend
@@ -123,6 +137,7 @@ func RaftTestConfig(t TestingT) *Config {
 		StorageBackend:    quicbaas.StorageBackendPebble, // Raft uses pebble for storage
 		SPIFFETrustDomain: "example.internal",
 		DataDir:           dataDir,
+		SealSecret:        testSealSecret(t),
 		WALDir:            dataDir + "/wal",
 		RaftAddress:       FreeLoopbackAddress(t),
 		NodeID:            1,

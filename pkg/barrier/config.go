@@ -20,6 +20,11 @@ import (
 )
 
 const (
+	// SealStrategyAuto takes the platform's TPM when it is usable and the
+	// passphrase otherwise. The built-in node decides at its first start and
+	// keeps the recorded strategy afterwards.
+	SealStrategyAuto = "auto"
+
 	// SealStrategyNone disables encryption; the barrier is always open.
 	SealStrategyNone = "none"
 
@@ -42,7 +47,7 @@ const (
 	SealStrategyPKCS11 = "pkcs11"
 
 	// DefaultSealStrategy is the default seal strategy when none is specified.
-	DefaultSealStrategy = SealStrategySoftware
+	DefaultSealStrategy = SealStrategyAuto
 
 	// MinShamirThreshold is the smallest M accepted for an M-of-N Shamir
 	// split. With M = 1 every share is the whole key: copies, not a split.
@@ -52,6 +57,7 @@ const (
 // sealStrategies lists every accepted seal strategy, in the order the
 // validation message names them.
 var sealStrategies = []string{
+	SealStrategyAuto,
 	SealStrategyNone,
 	SealStrategyPassphrase,
 	SealStrategySoftware,
@@ -72,8 +78,8 @@ func ValidateShamirSplit(threshold, shares int) error {
 
 // Config holds barrier manager configuration.
 type Config struct {
-	// SealStrategy is the preferred sealing strategy (none, passphrase,
-	// software, shamir, tpm2, pkcs11). Empty selects DefaultSealStrategy.
+	// SealStrategy is the preferred sealing strategy (auto, none,
+	// passphrase, software, shamir, tpm2, pkcs11). Empty selects DefaultSealStrategy.
 	SealStrategy string `yaml:"seal_strategy" json:"seal_strategy" mapstructure:"seal_strategy"`
 
 	// ShamirThreshold is the M in M-of-N Shamir splitting (0 = single key).
@@ -138,13 +144,14 @@ func (c *Config) IsShamir() bool {
 
 // RequiresCeremony returns true when the seal strategy requires an M-of-N
 // officer enrollment ceremony before the barrier can be used: always for
-// shamir, and for a passphrase strategy (passphrase, its alias software, or
-// the empty default) that is split into Shamir shares.
+// shamir, and for a strategy that is or may become the passphrase
+// (passphrase, its alias software, auto, or the empty default) that is split
+// into Shamir shares.
 func (c *Config) RequiresCeremony() bool {
 	switch c.SealStrategy {
 	case SealStrategyShamir:
 		return true
-	case SealStrategyPassphrase, SealStrategySoftware, "":
+	case SealStrategyPassphrase, SealStrategySoftware, SealStrategyAuto, "":
 		return c.ShamirThreshold >= MinShamirThreshold
 	default:
 		return false

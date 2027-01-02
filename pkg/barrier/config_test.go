@@ -24,8 +24,8 @@ func TestDefaultConfig(t *testing.T) {
 	if cfg == nil {
 		t.Fatal("DefaultConfig returned nil")
 	}
-	if cfg.SealStrategy != SealStrategySoftware {
-		t.Errorf("expected SealStrategy %q, got %q", SealStrategySoftware, cfg.SealStrategy)
+	if cfg.SealStrategy != SealStrategyAuto {
+		t.Errorf("expected SealStrategy %q, got %q", SealStrategyAuto, cfg.SealStrategy)
 	}
 	if cfg.ShamirThreshold != 0 {
 		t.Errorf("expected ShamirThreshold 0, got %d", cfg.ShamirThreshold)
@@ -44,6 +44,7 @@ func TestDefaultConfig_Validate(t *testing.T) {
 
 func TestConfig_Validate_ValidStrategies(t *testing.T) {
 	strategies := []string{
+		SealStrategyAuto,
 		SealStrategyNone,
 		SealStrategyPassphrase,
 		SealStrategySoftware,
@@ -233,6 +234,7 @@ func TestConfig_Validate_InvalidStrategyListsEveryStrategy(t *testing.T) {
 		t.Fatalf("expected ConfigError, got %T: %v", err, err)
 	}
 	for _, s := range []string{
+		SealStrategyAuto,
 		SealStrategyNone,
 		SealStrategyPassphrase,
 		SealStrategySoftware,
@@ -258,6 +260,8 @@ func TestConfig_RequiresCeremony(t *testing.T) {
 		{"passphrase with a split", SealStrategyPassphrase, 2, 3, true},
 		{"software with a split", SealStrategySoftware, 3, 5, true},
 		{"default strategy with a split", "", 3, 5, true},
+		{"auto with a split", SealStrategyAuto, 3, 5, true},
+		{"auto single key", SealStrategyAuto, 0, 0, false},
 		{"passphrase single key", SealStrategyPassphrase, 0, 0, false},
 		{"software single key", SealStrategySoftware, 0, 0, false},
 		{"tpm2 with a split", SealStrategyTPM2, 3, 5, false},
