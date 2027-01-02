@@ -325,6 +325,58 @@ func (d *GenericDAO[E]) ListTenant(ctx context.Context, tenantIDs ...string) ([]
 	return found, nil
 }
 
+// aliased reports whether a stored record names aliasID as the ID its tenant
+// knows it by. A record whose alias cannot be read is an error: it may be the
+// one that is asked for.
+func aliased(data []byte, aliasID uint64) (bool, error) {
+	var record struct {
+		AliasID uint64 `json:"alias_id"`
+	}
+	err := json.Unmarshal(data, &record)
+	return err == nil && record.AliasID == aliasID, err
+}
+
+// LookupAlias returns the record of tenantIDs that carries aliasID, the one
+// with the lowest ID when several do. A record that carries it and does not
+// decode is an error, not a miss. Records of other tenants are not looked at.
+func (d *GenericDAO[E]) LookupAlias(ctx context.Context, aliasID uint64, tenantIDs ...string) (E, TenantLookup, error) {
+	var found E
+	if err := d.checkContext(ctx, "LookupAlias"); err != nil {
+		return found, TenantLookupMissing, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, d.requestTimeout)
+	defer cancel()
+
+	lookup, lowest, pageToken := TenantLookupMissing, uint64(0), ""
+	for {
+		stored, nextToken, err := d.storage.List(ctx, d.entityType, 1000, pageToken, d.shardID)
+		if err != nil {
+			return found, TenantLookupMissing, err
+		}
+		for _, record := range stored {
+			if !ownedBy(record.Data, tenantIDs) {
+				continue
+			}
+			entity := d.newEntity()
+			named, err := aliased(record.Data, aliasID)
+			if err == nil && named {
+				err = datastore.DecodeEntity(record.Data, entity)
+			}
+			if err != nil {
+				return found, TenantLookupOwn, ErrDeserializationFailed{EntityType: d.entityType, Cause: err}
+			}
+			if named && (lookup == TenantLookupMissing || record.ID < lowest) {
+				found, lookup, lowest = entity, TenantLookupOwn, record.ID
+				d.read(ctx).note(record.ID, record.Data)
+			}
+		}
+		if nextToken == "" {
+			return found, lookup, nil
+		}
+		pageToken = nextToken
+	}
+}
+
 func sortByID[E interface{ EntityID() uint64 }](found []E) {
 	sort.Slice(found, func(i, j int) bool { return found[i].EntityID() < found[j].EntityID() })
 }
@@ -378,6 +430,31 @@ func (d *QRDBGenericDAO[E]) ListTenant(ctx context.Context, tenantIDs ...string)
 	}
 	sortByID(found)
 	return found, nil
+}
+
+// LookupAlias returns the record of tenantIDs that carries aliasID; see
+// GenericDAO.LookupAlias. The index names the tenants' records, and each is
+// read from the store.
+func (d *QRDBGenericDAO[E]) LookupAlias(ctx context.Context, aliasID uint64, tenantIDs ...string) (E, TenantLookup, error) {
+	var none E
+	own, err := d.ListTenant(ctx, tenantIDs...)
+	if err != nil {
+		return none, TenantLookupMissing, err
+	}
+	for _, entity := range own {
+		data, err := json.Marshal(entity)
+		if err != nil {
+			return none, TenantLookupOwn, ErrSerializationFailed{EntityType: d.entityType, Cause: err}
+		}
+		named, err := aliased(data, aliasID)
+		if err != nil {
+			return none, TenantLookupOwn, ErrDeserializationFailed{EntityType: d.entityType, Cause: err}
+		}
+		if named {
+			return entity, TenantLookupOwn, nil
+		}
+	}
+	return none, TenantLookupMissing, nil
 }
 
 // ProfileRulesMatch reports whether a profile's match rules fit a machine, in

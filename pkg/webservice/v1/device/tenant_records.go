@@ -99,6 +99,7 @@ func templateRecords(templates device.DeviceTemplateService) device.TenantRecord
 		get:   templates.Get,
 		page:  templates.Page,
 		owner: func(template *entities.DeviceTemplate) string { return template.TenantID },
+		alias: func(template *entities.DeviceTemplate) uint64 { return template.AliasID },
 	}
 }
 
@@ -116,6 +117,7 @@ func profileRecords(profiles device.DeviceProfileService) device.TenantRecords[*
 		get:   profiles.Get,
 		page:  profiles.Page,
 		owner: func(profile *entities.DeviceProfile) string { return profile.TenantID },
+		alias: func(*entities.DeviceProfile) uint64 { return 0 },
 	}
 }
 
@@ -131,6 +133,8 @@ type serviceRecords[E comparable] struct {
 	get   func(ctx context.Context, id uint64) (E, error)
 	page  func(ctx context.Context, query datastore.PageQuery) (datastore.PageResult[E], error)
 	owner func(record E) string
+	// alias returns the record's AliasID, 0 for none.
+	alias func(record E) uint64
 }
 
 func (r *serviceRecords[E]) Exclusive(ctx context.Context, fn func(ctx context.Context) error) error {
@@ -152,6 +156,20 @@ func (r *serviceRecords[E]) LookupTenant(ctx context.Context, id uint64, tenantI
 	default:
 		return record, quicbaas.TenantLookupOwn, nil
 	}
+}
+
+func (r *serviceRecords[E]) LookupAlias(ctx context.Context, aliasID uint64, tenantIDs ...string) (E, quicbaas.TenantLookup, error) {
+	var none E
+	own, err := r.ListTenant(ctx, tenantIDs...)
+	if err != nil {
+		return none, quicbaas.TenantLookupMissing, err
+	}
+	for _, record := range own {
+		if r.alias(record) == aliasID {
+			return record, quicbaas.TenantLookupOwn, nil
+		}
+	}
+	return none, quicbaas.TenantLookupMissing, nil
 }
 
 func (r *serviceRecords[E]) ListTenant(ctx context.Context, tenantIDs ...string) ([]E, error) {

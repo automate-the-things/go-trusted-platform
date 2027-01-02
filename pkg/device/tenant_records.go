@@ -33,6 +33,10 @@ type TenantRecords[E any] interface {
 	// does not answer is an error, never a miss.
 	LookupTenant(ctx context.Context, id uint64, tenantIDs ...string) (E, quicbaas.TenantLookup, error)
 
+	// LookupAlias reads the record of tenantIDs whose AliasID is aliasID. One
+	// that is stored and cannot be read is an error, never a miss.
+	LookupAlias(ctx context.Context, aliasID uint64, tenantIDs ...string) (E, quicbaas.TenantLookup, error)
+
 	// ListTenant reads every record of tenantIDs in ascending ID order.
 	ListTenant(ctx context.Context, tenantIDs ...string) ([]E, error)
 }
