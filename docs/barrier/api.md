@@ -81,9 +81,11 @@ selects the barrier operation:
 
 | `barrier.seal_strategy` | Barrier operation |
 |---|---|
-| `shamir` | `Manager.RegisterOfficer` for each `officers` entry not yet enrolled (`Security().Barrier()` `OfficerRegister`, after `OfficerList`), then `Manager.InitializeShamir(user_pin, threshold, shares)`. The shares go to those Security Officers, who claim them ([`docs/cli/cli.md`](cli.md#platformctl-ceremony)); none is returned |
+| `shamir` | `Manager.RegisterOfficer` for each `officers` entry not yet enrolled (`Security().Barrier()` `OfficerRegister`, after `OfficerList`), then `Manager.InitializeShamir(user_pin, threshold, shares)`. The shares go to those Security Officers, who claim them ([cli.md](cli.md#platformctl-ceremony)); none is returned |
 | `software`, `passphrase`, `tpm2`, `pkcs11` | `Manager.Initialize(user_pin)`; the node seals the key with its registered strategy |
-| `none`, anything else | refused with 500 (`ErrBarrierStrategyUnsupported`): the SDK's system-barrier initialize cannot select an unencrypted barrier |
+| `none` | refused with 500 (`ErrBarrierStrategyUnsupported`): the SDK's system-barrier initialize cannot select an unencrypted barrier |
+
+Any other name fails the configuration check, and platformd does not start.
 
 These are refused **before the ceremony runs**, so no admin bundle is minted:
 
@@ -110,7 +112,7 @@ These are refused **before the ceremony runs**, so no admin bundle is minted:
 | Barrier, for `shamir` | Result |
 |---|---|
 | Sealed by any other strategy, or the daemon has no barrier manager | 409 (`ErrInitBarrierConflict` wrapping `ErrBarrierShamirUnenforceable`); nothing is initialized |
-| The state is known, but this status read fails | 500 (`ErrBarrierStatusUnavailable`); the quorum is never assumed |
+| The state is known, but this status read fails | The code of the read error, 500 when it is unclassified (`ErrBarrierStatusUnavailable`); the quorum is never assumed |
 
 The daemon passes `barrier.seal_strategy: shamir`, with
 `barrier.shamir_threshold` / `barrier.shamir_shares` when set (2-of-3
@@ -120,10 +122,12 @@ fixed when the barrier is initialized: set `barrier.seal_strategy` before
 supported.
 
 The gate then runs the upstream ceremony initialize. If that fails, the gate
-returns 500 and the platform stays `uninitialized`, so the request can simply be
-repeated. If it succeeds, the gate keeps the response (below) and initializes
-the barrier with `user_pin` as the secret. If that fails, the gate returns 500
-(`ErrBarrierInitFailed`), including when enrolling an officer with the barrier
+answers with the code of the error ([Status codes](#status-codes); 500 when it
+is unclassified) and the platform stays `uninitialized`, so the request can
+simply be repeated. If it succeeds, the gate keeps the response (below) and
+initializes the barrier with `user_pin` as the secret. If that fails, the gate
+answers with `ErrBarrierInitFailed` and the code of the barrier error, 500 when
+it is unclassified. The same holds when enrolling an officer with the barrier
 fails; an identical retry enrolls only the officers still missing. Last, it
 refreshes the state from upstream. A failed
 refresh is logged, and the response reports the state cached by the barrier

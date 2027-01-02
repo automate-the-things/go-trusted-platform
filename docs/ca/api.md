@@ -28,9 +28,9 @@ MCP: ten `ca_*` tools.
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded |
 |---|---|---|---|---|---|
 | CA info | `GET /api/v1/ca/info` | `GetCAInfo` | `OpCAInfo` (`0xA0`) | `ca_info` | ✅ |
-| Initialise the CA | `POST /api/v1/ca/init` (`ca:create`) | `InitCA` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
-| Install CA certificates | `POST /api/v1/ca/trust/install` (`trust:write`) | `InstallCACertificates` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
-| Uninstall CA certificates | `POST /api/v1/ca/trust/uninstall` (`trust:write`) | `UninstallCACertificates` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
+| Initialise the CA | `POST /api/v1/ca/init` (`ca:create`, web service only) | `InitCA` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
+| Install CA certificates | `POST /api/v1/ca/trust/install` (`trust:write`, web service only) | `InstallCACertificates` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
+| Uninstall CA certificates | `POST /api/v1/ca/trust/uninstall` (`trust:write`, web service only) | `UninstallCACertificates` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
 | Issue certificate | `POST /api/v1/ca/certificates` | `IssueCertificate` | `OpCAIssue` (`0xA1`) | `ca_issue` | ✅ |
 | Sign CSR (certify a KMS key for code signing) | `POST /api/v1/ca/sign-csr` | `SignCSR` | `OpKMSExtendedCategory` (`0xCD`) sub `KMSSubSignCSR` (`0x07`) | `ca_sign_csr` | ✅ |
 | List certificates | `GET /api/v1/ca/certificates` | `ListCertificates` | `OpCAList` (`0xA5`) | `ca_list` | ✅ |
@@ -111,6 +111,11 @@ go-xkms trust fetcher asks for by default.
   page number and the status and issuer filters. The status it reports comes
   from the validity window alone, so a revoked certificate is not shown as
   revoked; use the CRL or `VerifyCertificate`.
+- **List on the other transports** differs. The web service takes `limit`
+  (default 50, maximum 1000), ignores `cursor` and always answers the first
+  page. The daemon REST listener honours `page` and `page_size` (default 50,
+  maximum 1000). QUIC `OpCAList` returns the root and the intermediate only,
+  never the stored certificates. MCP `ca_list` ignores `cursor` and `status`.
 - **The revocation reason** is recorded only by the web service's `DELETE`.
   The other transports accept a reason but do not record it.
 - **Verify** always checks the chain, and an expired certificate fails that
@@ -367,12 +372,12 @@ nothing, and sign-csr refuses every call that brings no token. None of this
 reaches the network transports, which never use the embedded connection.
 
 The embedded host brings up the node's CA the way `platformd serve` does,
-through the same two functions: `App.LoadOrInitCA` loads it from storage, or
-initializes it when there is none yet. `daemon.AttachNodeCA` then sets it as
-the daemon's CA service. A node with no CA configured, or whose CA can be
-neither loaded nor initialized, still hosts everything else. Its embedded
-registry still carries the CA service, so every CA call, `ca sign-csr`
-included, answers `FailedPrecondition` with `ErrCANotInitialized`
+through the same function, `daemon.AttachNodeCA`. It calls
+`App.LoadOrInitCA`, which loads the CA from storage, or initializes it when
+there is none yet, and then sets it as the daemon's CA service. A node with
+no CA configured, or whose CA can be neither loaded nor initialized, still
+hosts everything else. Its embedded registry still carries the CA service, so
+every CA call, `ca sign-csr` included, answers `FailedPrecondition` with `ErrCANotInitialized`
 ("certificate authority not initialized"), not an unregistered method.
 Authorization runs first, so a non-root caller is still refused sign-csr with
 `PermissionDenied`.
@@ -380,8 +385,9 @@ Authorization runs first, so a non-root caller is still refused sign-csr with
 `InitCA` hands the CA it brings up to the embedded QuicBaaS, as start-up does.
 When the embedded QuicBaaS refuses that CA, `InitCA` fails with `Internal`
 (`embedded QuicBaaS refused the CA: ...`) and nothing stays published.
-`App.ActivateCA` restores `App.CA` and the embedded ceremony CA to what they
-held before the call, and the daemon's CA holder is not set. Every CA reader
+`App.ActivateCA` sets `App.CA` only after the embedded QuicBaaS accepted the
+CA, so `App.CA` keeps what it held. It puts the embedded ceremony CA back to
+what it was, and the daemon's CA holder is not set. Every CA reader
 then agrees that there is no new CA: heartbeat, NTS, the ceremony, gRPC, REST,
 QUIC, attestation and boot delivery. A retried `InitCA` loads the stored CA
 and hands it to the embedded QuicBaaS again.
@@ -431,18 +437,19 @@ the public half. **This does not change the gRPC or MCP positions above.**
 
 | QUIC byte | Name | REST | CA cause |
 |---|---|---|---|
-| `0x00` | `StatusOK` | 200 | — |
+| `0x00` | `StatusOK` | 200; 201 for issue and sign-csr | — |
 | `0x01` | `StatusInvalidRequest` | 400 | Payload that does not decode |
-| `0x02` | `StatusNotFound` | 404 | Unknown serial |
+| `0x02` | `StatusNotFound` | 404 | Unknown serial, an empty CA bundle; on `/ca/root` and `/ca/intermediate` also a CA that does not hold that certificate |
 | `0x03` | `StatusUnauthorized` | 401 | Token missing or invalid |
 | `0x04` | `StatusInternalError` | 500 | Signing or keystore failure |
 | `0x07` | `StatusPermissionDenied` | 403 | Missing scope; Sign CSR without `ca:sign-csr` |
 | `0x09` | `StatusInvalidArgument` | 400 | Missing common name or serial, unknown store type or key algorithm, a CSR the Sign CSR policy refuses |
-| `0x0A` | `StatusUnavailable` | 503 | CA not wired into the daemon, or not initialised |
-| `0x0B` | `StatusNotImplemented` | 501 | The CA does not support a CRL |
+| `0x0A` | `StatusUnavailable` | 503 | CA not wired into the daemon, or not initialised; over QUIC also a list with no certificate store, and a renewal whose key stores are unavailable |
+| `0x0B` | `StatusNotImplemented` | 501 on the daemon listener, 500 on the web service | The CA does not support a CRL |
 
 `POST /api/v1/ca/init` with `force` on an initialised CA answers 409. Over
-gRPC, a call to a CA that is not initialised answers `FailedPrecondition`.
+gRPC, a call to a CA that is not initialised answers `FailedPrecondition`, and
+`GetCRL` on a CA that does not support a CRL answers `Unimplemented`.
 
 ACME authenticates by its own protocol mechanisms (account keys, EAB) rather
 than by platform tokens, so the token rows above do not apply to it. A 429 on
