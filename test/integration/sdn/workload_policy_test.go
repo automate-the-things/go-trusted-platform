@@ -43,6 +43,8 @@ const (
 	wpIPA     = "198.18.60.5"
 	wpIPB     = "198.18.60.6"
 	wpSpoofIP = "198.18.60.66"
+	wpIP6A    = "2001:db8:60::5"
+	wpIP6B    = "2001:db8:60::6"
 	wpSpoof   = "02:00:5e:00:00:66"
 
 	wpPort      = 9443
@@ -52,7 +54,7 @@ const (
 )
 
 // wpBridge is a live bridge with two instance ports, a and b, that have no
-// policy yet. The port's policy drops ARP, so each end has a permanent
+// policy yet. A port with no rule drops ARP, so each end has a permanent
 // neighbour entry for the other.
 type wpBridge struct {
 	t        *testing.T
@@ -240,6 +242,102 @@ func TestWorkloadPolicy_AllowedPeerPasses(t *testing.T) {
 	require.NoError(t, w.enforcer.Replace(ctx, workloadpolicy.PortPolicy{
 		Port: w.portB(), Rules: []workloadpolicy.Rule{wpAllow(workloadpolicy.Ingress, wpSpoofIP+"/32")},
 	}, zoneflows.TerminalNormal))
+	w.settle()
+	requireDropped(t, w.a, wpIPA, wpIPB, wpPort)
+}
+
+// TestWorkloadPolicy_ResolvesNeighbours: ports with an allow rule find each
+// other's MAC through the bridge, which every allowed connection needs first.
+func TestWorkloadPolicy_ResolvesNeighbours(t *testing.T) {
+	w := newWPBridge(t, "neigh")
+	startEchoServer(t, w.b.NS, wpAddr(wpIPB, wpPort))
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	w.admit(ctx, w.portA(), wpAllow(workloadpolicy.Egress, wpIPB+"/32"))
+	w.admit(ctx, w.portB(), wpAllow(workloadpolicy.Ingress, wpIPA+"/32"))
+	runCmd(t, "ip", "-n", w.a.NS, "neigh", "del", wpIPB, "dev", w.a.DataIf)
+	runCmd(t, "ip", "-n", w.b.NS, "neigh", "del", wpIPA, "dev", w.b.DataIf)
+	requirePasses(t, w.a, wpIPA, wpIPB, wpPort)
+}
+
+// TestWorkloadPolicy_ResolvesNeighboursIPv6: the same over IPv6, with neighbour
+// discovery. The switch refuses a whole batch for one flow it does not take, so
+// this also proves that it takes the flows of a port with an IPv6 address.
+func TestWorkloadPolicy_ResolvesNeighboursIPv6(t *testing.T) {
+	w := newWPBridge(t, "neigh6")
+	portA, portB := w.portA(), w.portB()
+	portA.IPv6, portB.IPv6 = netip.MustParseAddr(wpIP6A), netip.MustParseAddr(wpIP6B)
+	addNSAddress(t, w.a, wpIP6A+"/64")
+	addNSAddress(t, w.b, wpIP6B+"/64")
+	startEchoServer(t, w.b.NS, wpAddr(wpIP6B, wpPort))
+	startEchoServer(t, w.b.NS, wpAddr(wpIP6B, wpOtherPort))
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	w.admit(ctx, portA, wpAllow(workloadpolicy.Egress, wpIP6B+"/128"))
+	w.admit(ctx, portB, wpAllow(workloadpolicy.Ingress, wpIP6A+"/128"))
+	requirePasses(t, w.a, wpIP6A, wpIP6B, wpPort)
+	requireDropped(t, w.a, wpIP6A, wpIP6B, wpOtherPort)
+}
+
+// TestWorkloadPolicy_RemovedRuleEndsReplies: what the peer sends on an open
+// connection no longer reaches the port once the rule of the connection is
+// gone. The peer has no policy, so only the port's own flows decide.
+func TestWorkloadPolicy_RemovedRuleEndsReplies(t *testing.T) {
+	w := newWPBridge(t, "reply")
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	listener, err := nsListen(w.b.NS, wpAddr(wpIPB, wpPort))
+	require.NoError(t, err)
+	defer listener.Close()
+
+	w.admit(ctx, w.portA(), wpAllow(workloadpolicy.Egress, wpIPB+"/32"))
+	client, err := wpDial(w.a, wpIPA, wpIPB, wpPort, 5*time.Second)
+	require.NoError(t, err)
+	defer client.Close()
+	server, err := listener.Accept()
+	require.NoError(t, err)
+	defer server.Close()
+
+	buf := make([]byte, 16)
+	receive := func(wait time.Duration) (string, error) {
+		require.NoError(t, client.SetReadDeadline(time.Now().Add(wait)))
+		n, readErr := client.Read(buf)
+		return string(buf[:n]), readErr
+	}
+	_, err = fmt.Fprint(server, "before")
+	require.NoError(t, err)
+	got, err := receive(5 * time.Second)
+	require.NoError(t, err)
+	require.Equal(t, "before", got)
+
+	require.NoError(t, w.enforcer.Replace(ctx, workloadpolicy.PortPolicy{
+		Port: w.portA(), Rules: []workloadpolicy.Rule{wpAllow(workloadpolicy.Egress, wpSpoofIP+"/32")},
+	}, zoneflows.TerminalNormal))
+	w.settle()
+	_, err = fmt.Fprint(server, "after")
+	require.NoError(t, err)
+	got, err = receive(2 * time.Second)
+	var netErr net.Error
+	require.ErrorAs(t, err, &netErr, "received %q", got)
+	require.True(t, netErr.Timeout(), "the read must time out: %v", err)
+}
+
+// TestWorkloadPolicy_OtherOwnersDenyHolds: a sender that another owner of the
+// bridge drops, a quarantined port for example, does not reach a port whose
+// policy allows it.
+func TestWorkloadPolicy_OtherOwnersDenyHolds(t *testing.T) {
+	w := newWPBridge(t, "quar")
+	startEchoServer(t, w.b.NS, wpAddr(wpIPB, wpPort))
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	w.admit(ctx, w.portB(), wpAllow(workloadpolicy.Ingress, wpIPA+"/32"))
+	requirePasses(t, w.a, wpIPA, wpIPB, wpPort)
+
+	runCmd(t, "ovs-ofctl", "-O", "OpenFlow13", "add-flow", w.name,
+		fmt.Sprintf("cookie=0x1,table=0,priority=1100,in_port=%d,actions=drop", w.a.OFPort))
 	w.settle()
 	requireDropped(t, w.a, wpIPA, wpIPB, wpPort)
 }
