@@ -659,18 +659,45 @@ func (c *Client) sendPortMod(ctx context.Context, bridgeName string, portNo uint
 	return ofClient.SetPortDown(ctx, portNo, hwAddr, down)
 }
 
-// closeOpenFlowClient closes the OpenFlow client of a bridge and forgets it,
-// so the next use of that bridge name connects anew. An attempt to connect is
-// given up without waiting for it: the request that runs it closes its
-// client. A bridge without a client is left as it is.
+// heldOpenFlowClient returns the OpenFlow client held for a bridge, connected
+// or still connecting, and nil when there is none. A bridge delete takes it
+// before it reads the bridge: a client that is there by then cannot belong to
+// a bridge created under the same name after the delete.
+func (c *Client) heldOpenFlowClient(bridgeName string) *openflow.Client {
+	c.ofClientsMu.RLock()
+	defer c.ofClientsMu.RUnlock()
+	if dial, ok := c.ofDials[bridgeName]; ok {
+		return dial.client
+	}
+	return c.ofClients[bridgeName]
+}
+
+// closeOpenFlowClient closes whichever OpenFlow client is held for a bridge
+// and forgets it, so the next use of that bridge name connects anew.
 func (c *Client) closeOpenFlowClient(bridgeName string) {
+	c.forgetOpenFlowClient(bridgeName, c.heldOpenFlowClient(bridgeName))
+}
+
+// forgetOpenFlowClient closes this OpenFlow client of a bridge and forgets
+// it; another client held for the same name stays. An attempt to connect is
+// given up without waiting for it: the request that runs it closes its
+// client. A nil client is nothing to do.
+func (c *Client) forgetOpenFlowClient(bridgeName string, ofClient *openflow.Client) {
+	if ofClient == nil {
+		return
+	}
+
 	c.ofClientsMu.Lock()
-	ofClient := c.ofClients[bridgeName]
-	delete(c.ofClients, bridgeName)
-	delete(c.ofDials, bridgeName)
+	if dial, ok := c.ofDials[bridgeName]; ok && dial.client == ofClient {
+		delete(c.ofDials, bridgeName)
+	}
+	held := c.ofClients[bridgeName] == ofClient
+	if held {
+		delete(c.ofClients, bridgeName)
+	}
 	c.ofClientsMu.Unlock()
 
-	if ofClient != nil {
+	if held {
 		// The error is dropped: the client is forgotten whether or not its
 		// close succeeds, and the caller has nothing left to undo.
 		_ = ofClient.Close()
