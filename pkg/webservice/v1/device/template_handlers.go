@@ -366,6 +366,7 @@ func (s *tenantTemplateService) Update(ctx context.Context, template *entities.D
 		record := *template
 		record.ID, record.AliasID = stored.ID, stored.AliasID
 		record.BMC = keepBMCPassword(record.BMC, stored.BMC)
+		record.Config = entities.KeepConfigPassword(record.Config, stored.Config)
 		if err := s.DeviceTemplateService.Update(ctx, &record); err != nil {
 			return err
 		}
@@ -940,6 +941,8 @@ func (h *TemplateHandler) requestToTemplate(req *TemplateRequest) (*entities.Dev
 	return template, nil
 }
 
+// templateToResponse maps a template onto its reply. The management password
+// inside the configuration is write-only: the reply leaves it out.
 func (h *TemplateHandler) templateToResponse(t *entities.DeviceTemplate) *TemplateResponse {
 	if t == nil {
 		return nil
@@ -951,7 +954,7 @@ func (h *TemplateHandler) templateToResponse(t *entities.DeviceTemplate) *Templa
 		Name:        t.Name,
 		Description: t.Description,
 		Role:        string(t.Role),
-		Config:      t.Config,
+		Config:      entities.RedactConfigPassword(t.Config),
 		CreatedAt:   t.CreatedAt,
 		UpdatedAt:   t.UpdatedAt,
 	}
