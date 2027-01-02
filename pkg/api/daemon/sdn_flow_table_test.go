@@ -32,14 +32,14 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 )
 
-// flowTableNumbers states the OpenFlow table of every enum value that names
-// one, written out so that the test does not repeat the code's own mapping.
+// flowTableNumbers states the OpenFlow table of every enum value that a flow
+// can be in, written out so that the test does not repeat the code's own
+// mapping.
 var flowTableNumbers = map[platformv1.FlowTable]int{
-	platformv1.FlowTable_FLOW_TABLE_0:    0,
-	platformv1.FlowTable_FLOW_TABLE_1:    1,
-	platformv1.FlowTable_FLOW_TABLE_2:    2,
-	platformv1.FlowTable_FLOW_TABLE_3:    3,
-	platformv1.FlowTable_FLOW_TABLE_DROP: 255,
+	platformv1.FlowTable_FLOW_TABLE_0: 0,
+	platformv1.FlowTable_FLOW_TABLE_1: 1,
+	platformv1.FlowTable_FLOW_TABLE_2: 2,
+	platformv1.FlowTable_FLOW_TABLE_3: 3,
 }
 
 // newFlowTableBridge returns a service whose bridge br0 holds one flow per
@@ -116,6 +116,19 @@ func TestSDNService_AddFlow_RefusesAnUnknownTable(t *testing.T) {
 	}
 }
 
+// Table 254 is the last table a flow can be in: 255 is OFPTT_ALL, every table.
+func TestSDNService_AddFlow_RefusesTheDropTable(t *testing.T) {
+	svc, m, installed := newFlowTableBridge(t, 0)
+	resp, err := svc.AddFlow(context.Background(), &platformv1.AddFlowRequest{
+		Config: &platformv1.FlowConfig{BridgeId: "br0", Table: platformv1.FlowTable_FLOW_TABLE_DROP},
+	})
+	assert.Nil(t, resp)
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+	assert.ErrorContains(t, err, "table")
+	assert.Equal(t, []int{0}, installed())
+	assert.Zero(t, m.GetCallCount("AddFlow"))
+}
+
 func TestSDNService_ListFlows_NamesTheTableOfEachFlow(t *testing.T) {
 	svc, _, _ := newFlowTableBridge(t, 0, 1, 2, 3, 4, 254, 255)
 	resp, err := svc.ListFlows(context.Background(), &platformv1.ListFlowsRequest{BridgeId: "br0"})
@@ -180,6 +193,27 @@ func TestSDNService_FlushFlows_FlushesOnlyTheNamedTable(t *testing.T) {
 			assert.Zero(t, m.GetCallCount("DeleteAllFlows"))
 		})
 	}
+}
+
+// Nothing can be in the drop table, so its flush answers without the switch.
+func TestSDNService_FlushFlows_DropTableAsksTheSwitchNothing(t *testing.T) {
+	svc, m, installed := newFlowTableBridge(t, 0, 1, 7)
+	m.OnListFlows(func(context.Context, string) ([]*ovs.Flow, error) { return nil, errors.New("switch is down") })
+	resp, err := svc.FlushFlows(context.Background(), &platformv1.FlushFlowsRequest{
+		BridgeId: "br0", Table: platformv1.FlowTable_FLOW_TABLE_DROP,
+	})
+	require.NoError(t, err)
+	assert.True(t, resp.GetStatus().GetSuccess())
+	assert.Zero(t, resp.GetDeletedCount())
+	assert.Equal(t, []int{0, 1, 7}, installed())
+	for _, method := range []string{"ListFlows", "DeleteFlow", "DeleteAllFlows"} {
+		assert.Zero(t, m.GetCallCount(method), method)
+	}
+
+	_, err = svc.FlushFlows(context.Background(), &platformv1.FlushFlowsRequest{
+		BridgeId: "br9", Table: platformv1.FlowTable_FLOW_TABLE_DROP,
+	})
+	assert.Equal(t, codes.NotFound, status.Code(err))
 }
 
 func TestSDNService_FlushFlows_NoTableEmptiesTheBridge(t *testing.T) {
