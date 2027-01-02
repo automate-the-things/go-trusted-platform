@@ -238,7 +238,7 @@ start rather than answering requests badly.
 
 `Register` (`POST /api/v1/dns/register`, `DNSService.Register`) creates a zone
 after checking only that the name is not taken. Domain ownership verification is
-explicitly deferred in the code (`pkg/dns/service.go:510`, blocked on the IAM
+explicitly deferred in the code (`pkg/dns/service.go`, blocked on the IAM
 domain-ownership model).
 
 **Before enabling `allow-external-registration`, read

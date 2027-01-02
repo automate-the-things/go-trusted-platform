@@ -1060,7 +1060,7 @@ destination, protocol and direction, and template endpoints) of each policy
 it installs, keeping what earlier installs recorded, in
 `<data-dir>/ipsec-installed.json` (`pkg/sdn/tunnel/ipsec.go:142`,
 `ipsecInventoryEntry` at `pkg/sdn/tunnel/ipsec_inventory.go:82`,
-`ipsecInventoryPath` at `pkg/sdn/gateway/commands/assembly.go:997`), and
+`ipsecInventoryPath` at `pkg/sdn/gateway/commands/assembly.go`), and
 drops the record once the pair's outbound SA is removed or swept; the file
 goes with its last pair, so its existence alone tells `gatewayd serve` there
 is state to sweep (`TestIPsecInventory_StoreRemovesAnEmptiedRecord`). Each
@@ -1165,14 +1165,14 @@ that carrier send in the clear, and leave it so if its deletion then failed.
 A carrier that cannot be deleted keeps the shared policies and fails the
 removal. A start that fails rolls its tunnel back through the same path and
 returns the rollback's `ErrTunnelRemoveFailed` joined with its own failure
-(`withRollback`, `pkg/sdn/tunnel/manager.go:228`; a failed install at
-`pkg/sdn/tunnel/manager.go:209`), so the next attempt, or
+(`withRollback`, `pkg/sdn/tunnel/manager.go`; a failed install in
+`createTransport`, same file), so the next attempt, or
 the next start's sweep, retires the carrier and then the policies
 (`TestManager_EnsureTunnel_IPsecRollbackKeepsSharedPoliciesWhileTheEarlierCarrierStays`).
-A carrier that fails after it was added (`pkg/sdn/tunnel/manager.go:214`),
+A carrier that fails after it was added (`createTransport`),
 and a tunnel that fails to bind to its uplink
-(`pkg/sdn/tunnel/manager.go:157`), are torn down by `teardownTransport`
-(`pkg/sdn/tunnel/manager.go:240`): it deletes the new carrier, returning
+(`BindTunnel`), are torn down by `teardownTransport`
+(`pkg/sdn/tunnel/manager.go`): it deletes the new carrier, returning
 `ErrTunnelRemoveFailed` before any policy is touched if it cannot, then runs
 `removeIPsec` and returns its error too. Both are joined with the start
 failure the same way, so the teardown failure is reported, no half-made
@@ -1182,7 +1182,7 @@ the carrier and then the policies
 `TestManager_EnsureTunnel_IPsecBindFailureReportsAnUnfinishedTeardown`,
 `TestManager_EnsureTunnel_IPsecBindFailureKeepsPoliciesWhileItsCarrierStays`).
 A GRE link that fails after it was added is torn down the same way
-(`pkg/sdn/tunnel/manager.go:202`), so a failed start leaves no down,
+(`createTransport`), so a failed start leaves no down,
 half-configured link behind, and a link that will not go is reported with the
 failure
 (`TestManager_EnsureTunnel_GRECarrierFailureRemovesTheHalfMadeLink`,
@@ -1573,7 +1573,7 @@ can match. A directory the child can already traverse is left unchanged.
 Without the bit the child cannot reach its own `vpn/` and the journal fails
 with `EACCES`. The bit is added to
 whatever mode the data directory already has, because gatewayd's tunnels
-record (`writeTunnelsRecord`, `pkg/sdn/gateway/commands/serve.go:192`) and the
+record (`writeTunnelsRecord`, `pkg/sdn/gateway/commands/serve.go`) and the
 ESP inventory both create it `0700` before any child starts. Others still
 cannot list it, and every entry keeps its own mode. An existing directory has
 its owner and mode set again rather than assumed. A directory that cannot be
