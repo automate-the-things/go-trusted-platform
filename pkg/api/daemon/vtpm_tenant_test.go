@@ -576,20 +576,29 @@ func assertVTPMTargetsHidden(t *testing.T, tenantID string) {
 	assert.NoError(t, err)
 }
 
-// A manifest that does not parse names no owner, so no caller is told that the
-// bundle is invalid: the validation could not run, on every transport.
+// A manifest that does not parse, or whose tenant is no text, names no owner,
+// so no caller is told that the bundle is invalid: the validation could not
+// run, on every transport.
 func TestVTPMVerbs_ValidateWithAnUnknownOwnerIsAnError(t *testing.T) {
 	f := newVTPMTenantFixture(t)
-	dir := f.real.GetBundlePath("damaged")
-	require.NoError(t, os.MkdirAll(dir, 0700))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(`{"version":`), 0600))
+	manifests := map[string]string{
+		"truncated":     `{"version":`,
+		"other-version": `{"version":"99.0","tenant_id":7}`,
+	}
+	for id, manifest := range manifests {
+		dir := f.real.GetBundlePath(id)
+		require.NoError(t, os.MkdirAll(dir, 0700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(manifest), 0600))
+	}
 	for transport, calls := range f.transports(t) {
 		for _, tenant := range []string{vtpmTenantA, vtpmTenantB} {
-			t.Run(transport+"/"+tenant, func(t *testing.T) {
-				answer := calls["ValidateBundle"](vtpmCallers(tenant)[transport], vtpmTarget{bundle: "damaged"})
-				assert.Equal(t, codes.Internal, answer.code, answer.text)
-				assert.NotContains(t, answer.text, f.baseDir)
-			})
+			for id := range manifests {
+				t.Run(transport+"/"+tenant+"/"+id, func(t *testing.T) {
+					answer := calls["ValidateBundle"](vtpmCallers(tenant)[transport], vtpmTarget{bundle: id})
+					assert.Equal(t, codes.Internal, answer.code, answer.text)
+					assert.NotContains(t, answer.text, f.baseDir)
+				})
+			}
 		}
 	}
 }

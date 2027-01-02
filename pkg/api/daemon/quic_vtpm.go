@@ -1239,17 +1239,17 @@ func (h *QUICServiceHandler) mapVTPMError(err error) *quicwire.Response {
 		return h.errorResponse(quicwire.StatusPermissionDenied, ErrQUICOperationFailed{Op: "vTPM", Cause: err})
 	}
 
+	// The text of this error holds the bundle's name and its cause can be any
+	// error below, so it is classed before them.
+	var unreadable vtpm.ErrBundleUnreadable
+	if errors.As(err, &unreadable) {
+		return h.errorResponse(quicwire.StatusInternalError, ErrQUICOperationFailed{Op: "vTPM", Cause: err})
+	}
+
 	// A manifest of a version this build does not read is the client's.
 	var unsupportedVersion vtpm.ErrUnsupportedManifestVersion
 	if errors.As(err, &unsupportedVersion) {
 		return h.errorResponse(quicwire.StatusInvalidArgument, ErrQUICOperationFailed{Op: "vTPM", Cause: err})
-	}
-
-	// The text of this error holds the bundle's name, so it is classed before
-	// any text match.
-	var unreadable vtpm.ErrBundleUnreadable
-	if errors.As(err, &unreadable) {
-		return h.errorResponse(quicwire.StatusInternalError, ErrQUICOperationFailed{Op: "vTPM", Cause: err})
 	}
 
 	// Check for not found errors

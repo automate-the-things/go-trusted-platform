@@ -128,15 +128,16 @@ func (h *VTPMHandlers) handleServiceError(w http.ResponseWriter, r *http.Request
 	}
 
 	// The typed error decides before any text match: its message holds none
-	// of the words below, and a wrapping message may hold the wrong ones.
-	var unsupported vtpm.ErrUnsupportedManifestVersion
-	if errors.As(err, &unsupported) {
-		h.respWriter.Error400(w, r, err)
-		return
-	}
+	// of the words below, and a wrapping message may hold the wrong ones. An
+	// unreadable bundle is first: an unsupported version can be its cause.
 	var unreadable vtpm.ErrBundleUnreadable
 	if errors.As(err, &unreadable) {
 		h.respWriter.Error500(w, r, err)
+		return
+	}
+	var unsupported vtpm.ErrUnsupportedManifestVersion
+	if errors.As(err, &unsupported) {
+		h.respWriter.Error400(w, r, err)
 		return
 	}
 
