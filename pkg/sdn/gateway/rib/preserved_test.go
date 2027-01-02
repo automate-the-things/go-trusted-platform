@@ -667,6 +667,102 @@ func TestPreserved_ResentRouteStaysEvidence(t *testing.T) {
 	}
 }
 
+// bgpNoticeAt is bgpNotice for the route with the distance of an external or
+// an internal peer.
+func bgpNoticeAt(deleted, internal bool) kernelNotice {
+	notice := bgpNotice(deleted, protocolBGP)
+	notice.key.metric = BGP.distance(internal)
+	return notice
+}
+
+// TestPreserved_ChangedDistanceIsNoLoss: a route sent again with another
+// distance is a new kernel route, and rib deletes the old one. Only those two
+// writes are the producer's own.
+func TestPreserved_ChangedDistanceIsNoLoss(t *testing.T) {
+	const gone, internal = true, true
+	both, onlyIPv6 := map[Family]bool{IPv4: true, IPv6: true}, map[Family]bool{IPv6: true}
+	own := []kernelNotice{bgpNoticeAt(!gone, internal), bgpNoticeAt(gone, !internal)}
+	for name, tc := range map[string]struct {
+		before, after []kernelNotice
+		want          map[Family]bool
+	}{
+		"its own two writes":             {nil, nil, both},
+		"the new route deleted":          {nil, []kernelNotice{bgpNoticeAt(gone, internal)}, onlyIPv6},
+		"the old route deleted again":    {nil, []kernelNotice{bgpNoticeAt(gone, !internal)}, onlyIPv6},
+		"the old route added again":      {nil, []kernelNotice{bgpNoticeAt(!gone, !internal)}, onlyIPv6},
+		"the old route deleted before":   {[]kernelNotice{bgpNoticeAt(gone, !internal)}, nil, onlyIPv6},
+		"another program's in its place": {nil, []kernelNotice{told(false, destKey())}, onlyIPv6},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// The test reads the notifications itself, when all are there.
+			l := inSyncOn(t, &fakeNetlink{asleep: true})
+			l.lose()
+			require.Len(t, l.register().Preserved, 2)
+			route := advertised(dest, "192.0.2.1")
+			route.Internal = internal
+			missing, err := l.AddRoutes(BGP, []Route{route}, nil)
+			require.NoError(t, err)
+			require.Empty(t, missing)
+			l.nl.notices.send(slices.Concat(tc.before, own, tc.after)...)
+			assert.Equal(t, tc.want, l.preservedRead())
+
+			// The record of the two writes ends with the queue.
+			if tc.want[IPv4] {
+				l.nl.notices.send(own[1])
+				assert.Equal(t, onlyIPv6, l.preservedRead())
+			}
+		})
+	}
+
+	t.Run("the old route was gone already", func(t *testing.T) {
+		l := inSyncOn(t, &fakeNetlink{asleep: true})
+		l.lose()
+		require.Len(t, l.register().Preserved, 2)
+		// Another program deletes it, and then there is nothing to delete.
+		l.nl.routes = slices.DeleteFunc(l.nl.routes, func(r netlink.Route) bool { return prefixOf(&r).String() == dest })
+		route := advertised(dest, "192.0.2.1")
+		route.Internal = internal
+		_, err := l.AddRoutes(BGP, []Route{route}, nil)
+		require.NoError(t, err)
+		l.nl.notices.send(bgpNoticeAt(gone, !internal), bgpNoticeAt(!gone, internal))
+		assert.Equal(t, onlyIPv6, l.preservedRead())
+	})
+	t.Run("the new route was refused", func(t *testing.T) {
+		// Another program has the place of the new one, so none is left.
+		l := inSyncOn(t, &fakeNetlink{asleep: true, routes: []netlink.Route{
+			inKernel(dest, "192.0.2.9", unix.RTPROT_STATIC, BGP.distance(internal)),
+		}})
+		l.lose()
+		require.Len(t, l.register().Preserved, 2)
+		route := advertised(dest, "192.0.2.1")
+		route.Internal = internal
+		missing, err := l.AddRoutes(BGP, []Route{route}, nil)
+		require.NoError(t, err)
+		require.Len(t, missing, 1)
+		l.nl.notices.send(bgpNoticeAt(gone, !internal))
+		assert.Equal(t, onlyIPv6, l.preservedRead())
+	})
+	t.Run("just before the loss", func(t *testing.T) {
+		l := inSyncOn(t, &fakeNetlink{asleep: true})
+		route := advertised(dest, "192.0.2.1")
+		route.Internal = internal
+		_, err := l.AddRoutes(BGP, []Route{route}, nil)
+		require.NoError(t, err)
+		l.nl.notices.send(own...)
+		l.lose()
+		assert.Equal(t, []Family{IPv4, IPv6}, l.register().Preserved)
+	})
+}
+
+// preservedRead is preservedNow for a rib whose watcher sleeps.
+func (l *preservedLife) preservedRead() map[Family]bool {
+	l.t.Helper()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	require.True(l.t, l.readAllLocked())
+	return maps.Clone(l.evidence[BGP].preserved)
+}
+
 func TestPreserved_NoticeNamesTheLinkAndTheSource(t *testing.T) {
 	link := nl.NewIfInfomsg(unix.AF_UNSPEC)
 	link.Index = 3

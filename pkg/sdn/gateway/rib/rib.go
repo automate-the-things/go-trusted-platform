@@ -152,6 +152,10 @@ type RIB struct {
 	// suspected: a notification read since the queue was last empty could
 	// mean a lost route, and with linkSuspected a link that took it.
 	suspected, linkSuspected bool
+	// ownPuts and ownDeletes are the writes of rib whose notifications may
+	// still wait. The queue once empty, there are none.
+	ownPuts    map[ownWrite]struct{}
+	ownDeletes map[ownWrite]int
 	// uncompared: a comparison with the kernel's routes is due at compareAt,
 	// and a second one after it if compareAgain is set.
 	uncompared, compareAgain bool
@@ -244,6 +248,8 @@ func newRIB(cfg Config, nl netlinkOps, clk clock) (*RIB, error) {
 		originated: map[Producer][]netip.Prefix{},
 		changedAt:  map[Producer]map[Family]time.Duration{},
 		evidence:   map[Producer]*evidence{},
+		ownPuts:    map[ownWrite]struct{}{},
+		ownDeletes: map[ownWrite]int{},
 	}, nil
 }
 
@@ -742,6 +748,9 @@ func (r *RIB) deleteRoute(key RouteKey, metric int, p Producer) error {
 	if err != nil && !errors.Is(err, unix.ESRCH) {
 		return &ErrKernel{Operation: "delete", Subject: "route " + key.Prefix.String(), Cause: err}
 	}
+	if err == nil {
+		r.ownDeleteLocked(key, metric, p)
+	}
 	return nil
 }
 
@@ -772,6 +781,7 @@ func (r *RIB) putLocked(key RouteKey, p Producer, route Route, metric int, kerne
 		r.installed[key] = map[int]Producer{}
 	}
 	r.installed[key][metric] = p
+	r.ownPuts[ownWrite{kernelKey{RouteKey: key, metric: metric}, p.protocol()}] = struct{}{}
 	return nil
 }
 
