@@ -59,15 +59,23 @@ staged DB key and installs it as `efi/boot/bootx64.efi` and as the copy inside
 the El Torito `efi.img` that firmware loads. The kernel, the initrd and the
 command line are sections of that one signed image, so firmware in enforcing
 mode verifies all three before the installer runs, and refuses that image if
-it was changed after signing. The systemd stub comes from the media's own
-`systemd-efistub` package under `apks-prefetch/<arch>/`, used only after the
-build has checked it against the APKINDEX beside it: the version, size and
-control checksum the index lists, and the data hash its control segment
-records. The APKINDEX's own signature is not checked at build time. A package
-that fails the check, or more than one version of it, fails the build. With no
-package the build host's stub is used; with neither, the build fails
-(`UKIStubMissingError`). A `grub.cfg` whose `set default=` names an entry other
-than the first is refused.
+it was changed after signing. The systemd stub, which is signed with the DB
+key too, comes from the build host only: the file its package manager
+installed and checked (`/usr/lib/systemd/boot/efi/linuxx64.efi.stub`, or
+`linuxaa64.efi.stub` for arm64; `systemd-efistub` on Alpine). It is never
+taken from the media's prefetched `apks-prefetch/<arch>/` packages, whose only
+check is an APKINDEX from the same mirror. A build host without the stub fails
+the build with `UKIStubMissingError`, which names the missing file.
+
+The entry made into the image is the one the menu boots: the entry the last
+top-level `set default=N` (or bare `default=N`) names, wherever in `grub.cfg`
+it is set, else the first. A default that is not an entry number of the menu
+(a title, `saved`, a variable), or a `submenu`, is refused. Lines are read the
+way GRUB reads them: quotes and backslash escapes are removed, and a `#` that
+starts a word starts a comment. A command-line argument that still holds
+whitespace, a quote or a backslash after that, which GRUB would pass
+re-quoted, is refused, as is a GRUB variable (`$name`), which nothing expands
+in a UKI.
 
 **What is not.** Only the boot chain is verified. The modloop, the apk
 repository and the overlay the installer reads from the media after boot are

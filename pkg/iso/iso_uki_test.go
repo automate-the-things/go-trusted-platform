@@ -103,87 +103,97 @@ func ukiTestStub() []byte {
 	return pe
 }
 
-// writeStubAPK writes an Alpine-style systemd-efistub package into the
-// media's prefetch directory, carrying stub at the x86_64 stub path unless
-// stub is nil.
+// The markers tell which stub a UKI was built on: ukiTestStub carries them in
+// its .text section, which the UKI keeps as it is.
+const (
+	hostStubMarker = "BUILD-HOST-STUB"
+	apkStubMarker  = "PREFETCHED-APK-STUB"
+)
+
+// markedStub is ukiTestStub with marker written into its .text section.
+func markedStub(marker string) []byte {
+	pe := ukiTestStub()
+	copy(pe[0x500:], marker)
+	return pe
+}
+
+// useHostStub points c's build-host stub at a fixture holding stub and
+// returns its path.
+func useHostStub(t *testing.T, c *Customizer, stub []byte) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "linuxx64.efi.stub")
+	require.NoError(t, os.WriteFile(p, stub, 0o644))
+	c.hostStub = func(uki.Architecture) (string, error) { return p, nil }
+	return p
+}
+
+// newUKICustomizer is a media-signing Customizer whose build host has a
+// systemd stub.
+func newUKICustomizer(t *testing.T, isoDir string) *Customizer {
+	t.Helper()
+	c := newSigningCustomizer(t, isoDir, true)
+	useHostStub(t, c, markedStub(hostStubMarker))
+	return c
+}
+
+// writeStubAPK writes the systemd-efistub package a mirror supplies into the
+// media's prefetch directory, carrying stub at the x86_64 stub path: well
+// formed, and listed in the APKINDEX beside it at its true version, size and
+// control checksum.
 func writeStubAPK(t *testing.T, isoDir string, stub []byte) string {
 	t.Helper()
-	data := stubDataSegment(t, stub)
-	return writeStubMedia(t, isoDir, stubControlSegment(t, data), data, nil)
-}
-
-// stubDataSegment is an apk data segment holding stub (or, for nil, a file
-// that is not the stub).
-func stubDataSegment(t *testing.T, stub []byte) []byte {
-	t.Helper()
-	if stub == nil {
-		return apkSegment(t, "usr/share/doc/systemd-efistub/README", "no stub")
-	}
-	return apkSegment(t, "usr/lib/systemd/boot/efi/linuxx64.efi.stub", string(stub))
-}
-
-// stubControlSegment is the control segment abuild writes for data: its
-// .PKGINFO records the data segment's SHA-256.
-func stubControlSegment(t *testing.T, data []byte) []byte {
-	t.Helper()
-	sum := sha256.Sum256(data)
-	return apkSegment(t, ".PKGINFO", "pkgname = systemd-efistub\npkgver = 257.6-r0\ndatahash = "+hex.EncodeToString(sum[:])+"\n")
-}
-
-// writeStubMedia writes the apk control+data to the media's prefetch
-// directory with the APKINDEX entry edit makes of the true one (nil keeps
-// it), and a sibling package whose name extends the stub's.
-func writeStubMedia(t *testing.T, isoDir string, control, data []byte, edit func(string) string) string {
-	t.Helper()
+	data := apkSegment(t, "usr/lib/systemd/boot/efi/linuxx64.efi.stub", string(stub))
+	dataSum := sha256.Sum256(data)
+	control := apkSegment(t, ".PKGINFO", "pkgname = systemd-efistub\npkgver = 257.6-r0\ndatahash = "+hex.EncodeToString(dataSum[:])+"\n")
 	dir := filepath.Join(isoDir, "apks-prefetch", "x86_64")
 	require.NoError(t, os.MkdirAll(dir, 0o755))
 	apk := filepath.Join(dir, "systemd-efistub-257.6-r0.apk")
 	require.NoError(t, os.WriteFile(apk, append(append([]byte{}, control...), data...), 0o644))
 	sum := sha1.Sum(control)
 	entry := fmt.Sprintf("P:systemd-efistub\nV:257.6-r0\nA:x86_64\nS:%d\nC:Q1%s\n", len(control)+len(data), base64.StdEncoding.EncodeToString(sum[:]))
-	if edit != nil {
-		entry = edit(entry)
-	}
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "APKINDEX.tar.gz"), gzipTar(t, map[string]string{"APKINDEX": entry + "\n"}), 0o644))
-	// A sibling package whose name extends the stub's must never be taken.
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "systemd-efistub-doc-257.6-r0.apk"), []byte("not a tar"), 0o644))
 	return apk
 }
 
 func TestISOUKIStub(t *testing.T) {
-	t.Run("the media's prefetched package wins", func(t *testing.T) {
-		isoDir := t.TempDir()
-		stub := ukiTestStub()
-		writeStubAPK(t, isoDir, stub)
-		c := newSigningCustomizer(t, isoDir, true)
+	t.Run("the build host's stub", func(t *testing.T) {
+		c := newSigningCustomizer(t, t.TempDir(), true)
+		want := useHostStub(t, c, ukiTestStub())
 
-		work := t.TempDir()
-		got, err := c.isoUKIStub(work)
+		got, err := c.isoUKIStub()
 		require.NoError(t, err)
-		assert.Equal(t, filepath.Join(work, "linuxx64.efi.stub"), got)
-		data, err := os.ReadFile(got)
-		require.NoError(t, err)
-		assert.Equal(t, stub, data)
+		assert.Equal(t, want, got)
 	})
 
-	t.Run("a package without the stub fails the build", func(t *testing.T) {
-		isoDir := t.TempDir()
-		writeStubAPK(t, isoDir, nil)
-		c := newSigningCustomizer(t, isoDir, true)
+	t.Run("no host stub: a refusal that names the missing file", func(t *testing.T) {
+		c := newSigningCustomizer(t, t.TempDir(), true)
+		missing := filepath.Join(t.TempDir(), "linuxx64.efi.stub")
+		c.hostStub = func(uki.Architecture) (string, error) { return missing, nil }
 
-		_, err := c.isoUKIStub(t.TempDir())
-		var missing *MissingInputError
-		require.ErrorAs(t, err, &missing)
-		assert.Equal(t, "systemd stub", missing.Input)
+		_, err := c.isoUKIStub()
+		var refused *UKIStubMissingError
+		require.ErrorAs(t, err, &refused)
+		assert.Equal(t, missing, refused.HostPath)
+		assert.Contains(t, err.Error(), missing)
 	})
 
-	t.Run("no package: the host's stub, else a typed refusal", func(t *testing.T) {
+	t.Run("a directory at the host path is no stub", func(t *testing.T) {
+		c := newSigningCustomizer(t, t.TempDir(), true)
+		dir := t.TempDir()
+		c.hostStub = func(uki.Architecture) (string, error) { return dir, nil }
+
+		_, err := c.isoUKIStub()
+		var refused *UKIStubMissingError
+		require.ErrorAs(t, err, &refused)
+	})
+
+	t.Run("by default the stub path uki.StubPath gives", func(t *testing.T) {
 		c := newSigningCustomizer(t, t.TempDir(), true)
 		hostPath, err := uki.StubPath(uki.ArchX86_64)
 		require.NoError(t, err)
 
-		got, err := c.isoUKIStub(t.TempDir())
-		if _, statErr := os.Stat(hostPath); statErr == nil {
+		got, err := c.isoUKIStub()
+		if info, statErr := os.Stat(hostPath); statErr == nil && info.Mode().IsRegular() {
 			require.NoError(t, err)
 			assert.Equal(t, hostPath, got)
 			return
@@ -195,91 +205,58 @@ func TestISOUKIStub(t *testing.T) {
 	})
 }
 
-func TestISOUKIStubRefusesAnUnverifiedPackage(t *testing.T) {
-	stub := ukiTestStub()
-	data := stubDataSegment(t, stub)
-	control := stubControlSegment(t, data)
-
-	cases := []struct {
-		name    string
-		control []byte
-		data    []byte
-		edit    func(string) string
-		reason  string
-	}{
-		{
-			name: "a data segment its control segment does not vouch for", control: control,
-			data:   stubDataSegment(t, append([]byte("MZ tampered"), stub[11:]...)),
-			reason: "has data hash",
-		},
-		{
-			name: "a control checksum the APKINDEX does not list", control: control, data: data,
-			edit:   func(e string) string { return strings.Replace(e, "C:Q1", "C:Q1AAAA", 1) },
-			reason: "has control checksum",
-		},
-		{
-			name: "a size the APKINDEX does not list", control: control, data: data,
-			edit:   func(e string) string { return strings.Replace(e, "S:", "S:1", 1) },
-			reason: "bytes, its APKINDEX entry",
-		},
-		{
-			name: "a version the APKINDEX does not list", control: control, data: data,
-			edit:   func(e string) string { return strings.Replace(e, "V:257.6-r0", "V:257.7-r0", 1) },
-			reason: "is not the version the media's APKINDEX lists",
-		},
-		{
-			name: "a package the APKINDEX does not list", control: control, data: data,
-			edit:   func(e string) string { return strings.Replace(e, "P:systemd-efistub", "P:other", 1) },
-			reason: "is not in the media's APKINDEX",
-		},
-		{
-			name: "no recorded data hash", data: data,
-			control: apkSegment(t, ".PKGINFO", "pkgname = systemd-efistub\n"),
-			reason:  "records no data hash",
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			isoDir := t.TempDir()
-			writeStubMedia(t, isoDir, tc.control, tc.data, tc.edit)
-			c := newSigningCustomizer(t, isoDir, true)
-
-			_, err := c.isoUKIStub(t.TempDir())
-			var refused *stubPackageError
-			require.ErrorAs(t, err, &refused)
-			assert.Contains(t, err.Error(), tc.reason)
-		})
-	}
-
-	t.Run("no APKINDEX beside the package", func(t *testing.T) {
+// TestISOUKIStubNeverTakesThePrefetchedPackage: the stub is signed with the
+// organization's DB key, so a mirror's systemd-efistub package, even one the
+// APKINDEX beside it lists exactly, is never the stub.
+func TestISOUKIStubNeverTakesThePrefetchedPackage(t *testing.T) {
+	t.Run("the host's stub, not the package's", func(t *testing.T) {
 		isoDir := t.TempDir()
-		apk := writeStubAPK(t, isoDir, stub)
-		require.NoError(t, os.Remove(filepath.Join(filepath.Dir(apk), "APKINDEX.tar.gz")))
+		writeStubAPK(t, isoDir, markedStub(apkStubMarker))
 		c := newSigningCustomizer(t, isoDir, true)
+		want := useHostStub(t, c, markedStub(hostStubMarker))
 
-		_, err := c.isoUKIStub(t.TempDir())
-		var refused *stubPackageError
-		require.ErrorAs(t, err, &refused)
+		got, err := c.isoUKIStub()
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
 	})
-}
 
-func TestFindPackageFile(t *testing.T) {
-	dir := t.TempDir()
-	got, err := findPackageFile(dir, "systemd-efistub")
-	require.NoError(t, err)
-	assert.Empty(t, got, "no package")
+	t.Run("no host stub fails the build though the media carries the package", func(t *testing.T) {
+		isoDir := t.TempDir()
+		writeStubAPK(t, isoDir, markedStub(apkStubMarker))
+		c := newSigningCustomizer(t, isoDir, true)
+		missing := filepath.Join(t.TempDir(), "linuxx64.efi.stub")
+		c.hostStub = func(uki.Architecture) (string, error) { return missing, nil }
 
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "systemd-efistub-doc-1.0-r0.apk"), nil, 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "systemd-efistub-257.6-r0.apk"), nil, 0o644))
-	got, err = findPackageFile(dir, "systemd-efistub")
-	require.NoError(t, err)
-	assert.Equal(t, filepath.Join(dir, "systemd-efistub-257.6-r0.apk"), got, "the one versioned package, not the sibling")
+		_, err := c.isoUKIStub()
+		var refused *UKIStubMissingError
+		require.ErrorAs(t, err, &refused)
+		assert.Contains(t, err.Error(), missing)
+	})
 
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "systemd-efistub-257.7-r0.apk"), nil, 0o644))
-	_, err = findPackageFile(dir, "systemd-efistub")
-	var refused *stubPackageError
-	require.ErrorAs(t, err, &refused, "two versions: the build cannot tell which the media carries")
-	assert.Contains(t, err.Error(), "systemd-efistub-257.6-r0.apk, systemd-efistub-257.7-r0.apk")
+	t.Run("the signed UKI is built on the host's stub", func(t *testing.T) {
+		fakeEFIImageTools(t)
+		isoDir, _, _ := stageUKIMedia(t)
+		c := newUKICustomizer(t, isoDir)
+
+		require.NoError(t, c.UpdateEFIBootloader(context.Background()))
+		image, err := os.ReadFile(filepath.Join(isoDir, "efi", "boot", "bootx64.efi"))
+		require.NoError(t, err)
+		assert.True(t, bytes.Contains(image, []byte(hostStubMarker)), "the UKI's PE base is the build host's stub")
+		assert.False(t, bytes.Contains(image, []byte(apkStubMarker)), "nothing of the prefetched package's stub is in the UKI")
+	})
+
+	t.Run("no host stub: the build fails and installs nothing", func(t *testing.T) {
+		fakeEFIImageTools(t)
+		isoDir, _, _ := stageUKIMedia(t)
+		c := newSigningCustomizer(t, isoDir, true)
+		c.hostStub = func(uki.Architecture) (string, error) { return filepath.Join(t.TempDir(), "none"), nil }
+
+		var refused *UKIStubMissingError
+		require.ErrorAs(t, c.UpdateEFIBootloader(context.Background()), &refused)
+		data, err := os.ReadFile(filepath.Join(isoDir, "efi", "boot", "bootx64.efi"))
+		require.NoError(t, err)
+		assert.Equal(t, "alpine grub", string(data))
+	})
 }
 
 // fakeEFIImageTools puts stand-ins for the efi.img tools first on PATH: the
@@ -302,8 +279,9 @@ func fakeEFIImageTools(t *testing.T) {
 }
 
 // stageUKIMedia lays down the media a media-signing build boots from: the
-// GRUB configuration, a kernel, an initramfs, the stub package, the DB pair
-// and the Alpine EFI loader the build replaces.
+// GRUB configuration, a kernel, an initramfs, the DB pair, the Alpine EFI
+// loader the build replaces, and a prefetched systemd-efistub package the
+// build must never take its stub from.
 func stageUKIMedia(t *testing.T) (isoDir string, kernel, initrd []byte) {
 	t.Helper()
 	isoDir = t.TempDir()
@@ -315,7 +293,7 @@ func stageUKIMedia(t *testing.T) (isoDir string, kernel, initrd []byte) {
 	require.NoError(t, os.WriteFile(filepath.Join(isoDir, "boot", "vmlinuz-lts"), kernel, 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(isoDir, "boot", "initramfs-lts"), initrd, 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(isoDir, "efi", "boot", "bootx64.efi"), []byte("alpine grub"), 0o644))
-	writeStubAPK(t, isoDir, ukiTestStub())
+	writeStubAPK(t, isoDir, markedStub(apkStubMarker))
 	keysDir := filepath.Join(isoDir, SecureBootKeysISODirName)
 	require.NoError(t, os.MkdirAll(keysDir, 0o755))
 	authenticodetest.WriteKeyPair(t, keysDir)
@@ -336,7 +314,7 @@ func ukiSection(t *testing.T, image []byte, name string) []byte {
 func TestUpdateEFIBootloader_MediaSigningBootsSignedUKI(t *testing.T) {
 	fakeEFIImageTools(t)
 	isoDir, kernel, initrd := stageUKIMedia(t)
-	c := newSigningCustomizer(t, isoDir, true)
+	c := newUKICustomizer(t, isoDir)
 
 	require.NoError(t, c.UpdateEFIBootloader(context.Background()))
 
@@ -370,7 +348,7 @@ func TestUpdateEFIBootloader_MediaSigningFailsClosed(t *testing.T) {
 		isoDir, _, _ := stageUKIMedia(t)
 		require.NoError(t, os.WriteFile(filepath.Join(isoDir, "boot", "grub", "grub.cfg"),
 			[]byte("linux /boot/vmlinuz-lts root=x\n"), 0o644))
-		c := newSigningCustomizer(t, isoDir, true)
+		c := newUKICustomizer(t, isoDir)
 
 		var entryErr *ISOBootEntryError
 		require.ErrorAs(t, c.UpdateEFIBootloader(context.Background()), &entryErr)
@@ -379,7 +357,7 @@ func TestUpdateEFIBootloader_MediaSigningFailsClosed(t *testing.T) {
 	t.Run("kernel missing from the media", func(t *testing.T) {
 		isoDir, _, _ := stageUKIMedia(t)
 		require.NoError(t, os.Remove(filepath.Join(isoDir, "boot", "vmlinuz-lts")))
-		c := newSigningCustomizer(t, isoDir, true)
+		c := newUKICustomizer(t, isoDir)
 
 		err := c.UpdateEFIBootloader(context.Background())
 		require.Error(t, err)
@@ -389,7 +367,7 @@ func TestUpdateEFIBootloader_MediaSigningFailsClosed(t *testing.T) {
 	t.Run("no DB pair staged", func(t *testing.T) {
 		isoDir, _, _ := stageUKIMedia(t)
 		require.NoError(t, os.RemoveAll(filepath.Join(isoDir, SecureBootKeysISODirName)))
-		c := newSigningCustomizer(t, isoDir, true)
+		c := newUKICustomizer(t, isoDir)
 
 		err := c.UpdateEFIBootloader(context.Background())
 		require.Error(t, err)
@@ -406,7 +384,7 @@ func TestUKIMediaJoinsSeveralInitrds(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(isoDir, "boot", "ucode.img"), []byte("UCODE"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(isoDir, "boot", "grub", "grub.cfg"),
 		[]byte("linux /boot/vmlinuz-lts root=x\ninitrd /boot/ucode.img /boot/initramfs-lts\n"), 0o644))
-	c := newSigningCustomizer(t, isoDir, true)
+	c := newUKICustomizer(t, isoDir)
 
 	require.NoError(t, c.UpdateEFIBootloader(context.Background()))
 	image, err := os.ReadFile(filepath.Join(isoDir, "efi", "boot", "bootx64.efi"))
@@ -450,13 +428,82 @@ func TestEFIImageLayoutFor(t *testing.T) {
 	require.Error(t, err, "past FAT16's reach")
 }
 
-func TestParseISOBootEntryRefusesAnotherDefault(t *testing.T) {
-	_, err := parseISOBootEntry("set default=1\n" + ukiTestGrubCfg)
-	var refused *ISOBootEntryError
-	require.ErrorAs(t, err, &refused)
-	assert.Contains(t, err.Error(), "default entry is 1")
+// TestParseISOBootEntryDefault: the UKI is built from the entry the menu
+// boots, the one the last top-level `set default=N` or `default=N` names,
+// wherever in grub.cfg it is set.
+func TestParseISOBootEntryDefault(t *testing.T) {
+	first, second := ukiTestGrubCfg[:strings.Index(ukiTestGrubCfg, "menuentry \"Second\"")], ukiTestGrubCfg[strings.Index(ukiTestGrubCfg, "menuentry \"Second\""):]
+	for _, tc := range []struct {
+		name, cfg, kernel, cmdline string
+	}{
+		{"no default: the first entry", ukiTestGrubCfg, "vmlinuz-lts", "alpine_start=autoinstall"},
+		{"set default=1 after the first menuentry", first + "set default=1\n" + second, "other", "other=1"},
+		{"bare default=1 at the end", ukiTestGrubCfg + "default=1\n", "other", "other=1"},
+		{"quoted set default", "set default=\"1\"\n" + ukiTestGrubCfg, "other", "other=1"},
+		{"the last default wins", "set default=1\n" + ukiTestGrubCfg + "set default=0\n", "vmlinuz-lts", "alpine_start=autoinstall"},
+		{"a default inside an entry is not the menu's", strings.Replace(ukiTestGrubCfg, "initrd\t/boot/initramfs-lts\n", "initrd\t/boot/initramfs-lts\nset default=1\n", 1), "vmlinuz-lts", "alpine_start=autoinstall"},
+		{"a commented default is not set", "# set default=1\n" + ukiTestGrubCfg, "vmlinuz-lts", "alpine_start=autoinstall"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entry, err := parseISOBootEntry(tc.cfg)
+			require.NoError(t, err)
+			assert.Equal(t, filepath.Join("boot", tc.kernel), entry.Kernel)
+			assert.True(t, strings.HasSuffix(entry.Cmdline, tc.cmdline), entry.Cmdline)
+		})
+	}
 
-	entry, err := parseISOBootEntry("set default=\"0\"\n" + ukiTestGrubCfg)
-	require.NoError(t, err)
-	assert.Equal(t, filepath.Join("boot", "vmlinuz-lts"), entry.Kernel)
+	for _, tc := range []struct {
+		name, cfg, want string
+	}{
+		{"a default past the last entry", ukiTestGrubCfg + "default=2\n", "the menu has 2 entries"},
+		{"a default by title", "set default=\"Second\"\n" + ukiTestGrubCfg, "not an entry number"},
+		{"a saved default", "set default=saved\n" + ukiTestGrubCfg, "not an entry number"},
+		{"a default from a variable", "set default=\"${saved_entry}\"\n" + ukiTestGrubCfg, "GRUB variable"},
+		{"a submenu", ukiTestGrubCfg + "submenu \"More\" {\n}\n", "submenu"},
+		{"an entry left open", "menuentry \"x\" {\nlinux /boot/vmlinuz root=x\ninitrd /boot/initramfs\n", "not closed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := parseISOBootEntry(tc.cfg)
+			var refused *ISOBootEntryError
+			require.ErrorAs(t, err, &refused)
+			assert.Contains(t, err.Error(), tc.want)
+		})
+	}
+}
+
+// TestParseISOBootEntryQuoting: a linux or initrd line is read the way GRUB
+// reads it, so quotes and escapes never reach the UKI's command line, and an
+// argument GRUB would pass re-quoted is refused rather than changed.
+func TestParseISOBootEntryQuoting(t *testing.T) {
+	t.Run("quotes and escapes are removed", func(t *testing.T) {
+		entry, err := parseISOBootEntry("linux \"/boot/vmlinuz-lts\" 'console=ttyS0,115200' \"quiet\" root\\=x lit='$x' \"esc=\\$y\" # a comment\ninitrd '/boot/init ramfs'\n")
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Join("boot", "vmlinuz-lts"), entry.Kernel)
+		assert.Equal(t, "console=ttyS0,115200 quiet root=x lit=$x esc=$y", entry.Cmdline)
+		assert.Equal(t, []string{filepath.Join("boot", "init ramfs")}, entry.Initrds)
+	})
+
+	t.Run("a # inside a word is not a comment", func(t *testing.T) {
+		entry, err := parseISOBootEntry("linux /boot/vmlinuz a#b\ninitrd /boot/initramfs\n")
+		require.NoError(t, err)
+		assert.Equal(t, "a#b", entry.Cmdline)
+	})
+
+	for _, tc := range []struct {
+		name, linux, want string
+	}{
+		{"quoted whitespace", `linux /boot/vmlinuz "opt=a b"`, "holds whitespace"},
+		{"a quote inside an argument", `linux /boot/vmlinuz 'opt="x"'`, "holds whitespace, a quote"},
+		{"an escaped backslash", `linux /boot/vmlinuz opt=a\\b`, "a backslash"},
+		{"a quote left open", `linux /boot/vmlinuz "opt=x`, "not closed"},
+		{"a trailing backslash", `linux /boot/vmlinuz opt=x\`, "ends in a backslash"},
+		{"a variable in double quotes", `linux /boot/vmlinuz "root=$root"`, "GRUB variable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := parseISOBootEntry(tc.linux + "\ninitrd /boot/initramfs\n")
+			var refused *ISOBootEntryError
+			require.ErrorAs(t, err, &refused)
+			assert.Contains(t, err.Error(), tc.want)
+		})
+	}
 }

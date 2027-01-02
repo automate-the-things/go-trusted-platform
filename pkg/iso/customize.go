@@ -75,6 +75,10 @@ type Customizer struct {
 	// convention the installer falls back to.
 	sbPKCertFile  string
 	sbKEKCertFile string
+
+	// hostStub returns the build host's systemd stub for an architecture
+	// (uki.StubPath when nil); tests point it at a fixture.
+	hostStub func(uki.Architecture) (string, error)
 }
 
 // NewCustomizer creates a new ISO customizer
