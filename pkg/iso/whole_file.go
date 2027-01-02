@@ -27,9 +27,11 @@ const temporaryFilePattern = ".*.tmp-[0-9]*"
 
 // writeWholeFile puts what write produces at path with the given mode. The
 // data goes to a temporary file of its own in the same directory, which is
-// renamed to path only when it is complete and closed and ctx is not done: an
-// error leaves an earlier file at path as it was and no temporary file, and two
-// writers of one path do not touch each other's data.
+// renamed to path only when it is complete, on the disk and closed, and ctx is
+// not done: an error up to then leaves an earlier file at path as it was and no
+// temporary file, and two writers of one path do not touch each other's data.
+// The folder goes to the disk last. An error there says that a power cut may
+// bring the earlier file back; path holds the whole new one.
 //
 // A link at path is replaced by the file, and what it names stays as it is:
 // most files go into a staging tree that a build may use again, and a link
@@ -48,9 +50,9 @@ func writeWholeFile(ctx context.Context, path string, mode fs.FileMode, write fu
 	if err != nil {
 		return err
 	}
-	closed := false
+	closed, named := false, false
 	defer func() {
-		if err == nil {
+		if err == nil || named {
 			return
 		}
 		if !closed {
@@ -66,7 +68,7 @@ func writeWholeFile(ctx context.Context, path string, mode fs.FileMode, write fu
 		return err
 	}
 	closed = true
-	if err := closeOutput(out); err != nil {
+	if err := errors.Join(syncOutput(out), closeOutput(out)); err != nil {
 		return err
 	}
 	// A build that was cancelled while the last bytes went out publishes
@@ -74,7 +76,21 @@ func writeWholeFile(ctx context.Context, path string, mode fs.FileMode, write fu
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return os.Rename(out.Name(), path)
+	if err := os.Rename(out.Name(), path); err != nil {
+		return err
+	}
+	named = true
+	return syncFolder(path)
+}
+
+// syncFolder puts the folder path stands in on the disk, and with it the name
+// path has just taken.
+func syncFolder(path string) error {
+	dir, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	return errors.Join(syncOutput(dir), dir.Close())
 }
 
 // followLink returns the path of the file a link at path names, and path

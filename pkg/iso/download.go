@@ -284,8 +284,11 @@ func downloadFile(ctx context.Context, config *ISOConfig) error {
 		return &WrappedError{Msg: "failed to write file", Err: err}
 	}
 
-	// The close can report data the disk did not take, so it comes before the
-	// rename. The temp file stays.
+	// The sync and the close can report data the disk did not take, so they
+	// come before the rename. The temp file stays.
+	if err := syncOutput(out); err != nil {
+		return &WrappedError{Msg: "failed to sync temp file", Err: err}
+	}
 	if err := closeOutput(out); err != nil {
 		return &WrappedError{Msg: "failed to close temp file", Err: err}
 	}
@@ -293,6 +296,9 @@ func downloadFile(ctx context.Context, config *ISOConfig) error {
 	// Rename temp file to final name on success
 	if err := os.Rename(config.TempPath(), targetPath); err != nil {
 		return &WrappedError{Msg: "failed to rename temp file", Err: err}
+	}
+	if err := syncFolder(targetPath); err != nil {
+		return &WrappedError{Msg: "failed to sync download folder", Err: err}
 	}
 
 	return nil

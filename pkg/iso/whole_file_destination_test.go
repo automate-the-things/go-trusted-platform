@@ -287,3 +287,97 @@ func TestBuildISO_LeavesOutTemporaryFiles(t *testing.T) {
 		assert.False(t, packed, "%s is packed", name)
 	}
 }
+
+// watchSyncs calls seen with the path of each file or folder that is about to
+// go to the disk, and lets the sync report what seen returns.
+func watchSyncs(t *testing.T, seen func(path string) error) {
+	t.Helper()
+	orig := syncOutput
+	t.Cleanup(func() { syncOutput = orig })
+	syncOutput = func(f *os.File) error { return errors.Join(orig(f), seen(f.Name())) }
+}
+
+// publishers are the two ways a file takes its name: whole files, and the ISO
+// download, which keeps its temporary file for a resume.
+func publishers(t *testing.T) map[string]func(dir string) error {
+	t.Helper()
+	return map[string]func(dir string) error{
+		"whole file": func(dir string) error {
+			return writeWholeFile(context.Background(), filepath.Join(dir, "test.iso"), 0o644, func(out *os.File) error {
+				_, err := out.WriteString("new")
+				return err
+			})
+		},
+		"ISO download": func(dir string) error {
+			return downloadFile(context.Background(), &ISOConfig{Version: "3.22.2", ISO: "test.iso", URL: cuttingMirror(t, 0, "new").URL, WorkDir: dir})
+		},
+	}
+}
+
+// The content is on the disk before the file takes its name, and the folder
+// after it, so a power cut leaves the earlier file or the whole new one.
+func TestPublishedFiles_ReachTheDiskInOrder(t *testing.T) {
+	for name, publish := range publishers(t) {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "test.iso")
+			require.NoError(t, os.WriteFile(path, []byte("earlier"), 0o644))
+			var steps []string
+			watchSyncs(t, func(synced string) error {
+				got, err := os.ReadFile(path)
+				require.NoError(t, err)
+				if synced == dir {
+					steps = append(steps, "folder, name holds "+string(got))
+					return nil
+				}
+				content, err := os.ReadFile(synced)
+				require.NoError(t, err)
+				steps = append(steps, string(content)+", name holds "+string(got))
+				return nil
+			})
+
+			require.NoError(t, publish(dir))
+
+			assert.Equal(t, []string{"new, name holds earlier", "folder, name holds new"}, steps)
+		})
+	}
+}
+
+// Content the disk does not take is not published. A folder the disk does not
+// take is an error too, with the new file at its name.
+func TestPublishedFiles_ReportASyncThatFails(t *testing.T) {
+	for name, publish := range publishers(t) {
+		t.Run(name+", content", func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "test.iso")
+			require.NoError(t, os.WriteFile(path, []byte("earlier"), 0o644))
+			watchSyncs(t, func(string) error { return errOutput })
+
+			require.ErrorIs(t, publish(dir), errOutput)
+
+			requireFile(t, path, "earlier")
+		})
+		t.Run(name+", folder", func(t *testing.T) {
+			dir := t.TempDir()
+			watchSyncs(t, func(synced string) error {
+				if synced == dir {
+					return errOutput
+				}
+				return nil
+			})
+
+			err := publish(dir)
+			require.ErrorIs(t, err, errOutput)
+			assert.NotErrorIs(t, err, os.ErrNotExist, "no temporary file is looked for")
+
+			requireFile(t, filepath.Join(dir, "test.iso"), "new")
+			assert.Equal(t, []string{"test.iso"}, dirEntries(t, dir))
+		})
+	}
+	t.Run("no temporary file stays behind", func(t *testing.T) {
+		dir := t.TempDir()
+		watchSyncs(t, func(string) error { return errOutput })
+		require.ErrorIs(t, publishers(t)["whole file"](dir), errOutput)
+		assert.Empty(t, dirEntries(t, dir))
+	})
+}
