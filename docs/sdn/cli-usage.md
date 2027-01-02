@@ -208,7 +208,8 @@ Examples:
 ```
 
 `--table N` is Open vSwitch table N, for 0 to 3. Table 255 takes no flow and is
-refused. Earlier versions put `--table N` in table N + 1: if you relied on that,
+refused. `platformctl` refuses any other number, names the valid ones and sends
+nothing. Earlier versions put `--table N` in table N + 1: if you relied on that,
 see what to change in [cli.md §4](cli.md#4-platformctl-sdn-flow).
 
 ### Delete Flow
@@ -229,7 +230,8 @@ Examples:
 platformctl sdn flow list --bridge <bridge-id> [options]
 
 Options:
-  --table     Filter by table number
+  --table     Flow table: 0, 1, 2, 3, 255 (drop table) or -1 (every table,
+              the default); any other number is refused
   --limit     Maximum number of results
   --cursor    Pagination cursor
 

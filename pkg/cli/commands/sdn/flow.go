@@ -32,6 +32,23 @@ func (e ErrInvalidFlowActionType) Error() string {
 	return fmt.Sprintf("invalid flow action type: %s (valid: output, normal, flood, drop, set_vlan, strip_vlan, set_field, goto_table, controller)", e.Type)
 }
 
+// The --table numbers that flow add and flow list name in a refusal.
+const (
+	flowAddTables  = "0, 1, 2, 3"
+	flowListTables = "0, 1, 2, 3, 255 for the drop table, -1 for every table"
+)
+
+// ErrInvalidFlowTable indicates a --table number that is no flow table.
+type ErrInvalidFlowTable struct {
+	Table int
+	// Valid lists the numbers the command accepts.
+	Valid string
+}
+
+func (e ErrInvalidFlowTable) Error() string {
+	return fmt.Sprintf("invalid flow table: %d (valid: %s)", e.Table, e.Valid)
+}
+
 // NewFlowCommand creates the flow subcommand
 func NewFlowCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 	cmd := &cobra.Command{
@@ -97,7 +114,7 @@ Examples:
 
 	cmd.Flags().StringVar(&bridgeID, "bridge", "", "Bridge ID (required)")
 	cmd.Flags().StringVar(&flowID, "id", "", "Flow ID (required)")
-	cmd.Flags().IntVar(&table, "table", 0, "Flow table number (required)")
+	cmd.Flags().IntVar(&table, "table", 0, "Switch table number: 0, 1, 2 or 3 (required)")
 	cmd.Flags().IntVar(&priority, "priority", 0, "Flow priority (required)")
 	cmd.Flags().IntVar(&inPort, "in-port", 0, "Match on input port")
 	cmd.Flags().StringVar(&dlSrc, "dl-src", "", "Match on source MAC")
@@ -160,7 +177,7 @@ Examples:
 	}
 
 	cmd.Flags().StringVar(&bridgeID, "bridge", "", "Bridge ID (required)")
-	cmd.Flags().IntVar(&table, "table", -1, "Filter by table number")
+	cmd.Flags().IntVar(&table, "table", -1, "Switch table number: 0, 1, 2, 3, 255 for the drop table, -1 for every table")
 	cmd.Flags().IntVar(&limit, "limit", 0, "Maximum number of results")
 	cmd.Flags().StringVar(&cursor, "cursor", "", "Pagination cursor")
 	cmd.MarkFlagRequired("bridge")
@@ -173,6 +190,11 @@ Examples:
 func runFlowAdd(flags *cli.CommonFlags, bridgeID, flowID string, table, priority,
 	inPort int, dlSrc, dlDst string, dlType int, nwSrc, nwDst string,
 	actions []string, actionPort int) error {
+
+	flowTable := sdnsvc.ParseFlowTable(table)
+	if flowTable == sdnsvc.FlowTableUnspecified {
+		return ErrInvalidFlowTable{Table: table, Valid: flowAddTables}
+	}
 
 	base, err := cli.NewBaseCommand(flags)
 	if err != nil {
@@ -221,7 +243,7 @@ func runFlowAdd(flags *cli.CommonFlags, bridgeID, flowID string, table, priority
 
 	config := &sdnsvc.FlowConfig{
 		BridgeID: bridgeID,
-		Table:    sdnsvc.ParseFlowTable(table),
+		Table:    flowTable,
 		Priority: uint32(priority),
 		Match:    match,
 		Actions:  flowActions,
@@ -265,6 +287,12 @@ func runFlowDelete(flags *cli.CommonFlags, bridgeID, flowID string) error {
 }
 
 func runFlowList(flags *cli.CommonFlags, bridgeID string, table, limit int, cursor string) error {
+	// -1 is the default of --table and asks for every table.
+	flowTable := sdnsvc.ParseFlowTable(table)
+	if flowTable == sdnsvc.FlowTableUnspecified && table != -1 {
+		return ErrInvalidFlowTable{Table: table, Valid: flowListTables}
+	}
+
 	base, err := cli.NewBaseCommand(flags)
 	if err != nil {
 		return err
@@ -272,11 +300,6 @@ func runFlowList(flags *cli.CommonFlags, bridgeID string, table, limit int, curs
 	defer base.Close()
 
 	sdkClient := sdnsvc.NewClientFromGRPC(base.Client().SDN())
-
-	flowTable := sdnsvc.FlowTableUnspecified
-	if table >= 0 {
-		flowTable = sdnsvc.ParseFlowTable(table)
-	}
 
 	ctx, cancel := newCLIContext()
 	defer cancel()
