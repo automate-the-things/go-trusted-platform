@@ -21,8 +21,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 )
 
@@ -491,4 +495,30 @@ func TestRunRestoreCore_InlineRestorer_Close(t *testing.T) {
 	if !restorer.closed {
 		t.Error("restorer.Close() was not called")
 	}
+}
+
+func TestCoverage964b_RestoreBMC(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("nil config", func(t *testing.T) {
+		_, err := (&App{}).RestoreBMC(ctx, 1, nil)
+		require.ErrorAs(t, err, new(bmc.ErrNilConfig))
+	})
+	t.Run("no trust resolver", func(t *testing.T) {
+		_, err := (&App{Logger: logging.DefaultLogger()}).RestoreBMC(ctx, 1, &bmc.Config{Address: "127.0.0.1"})
+		require.ErrorAs(t, err, new(ErrBMCEnrollNoTrustResolver))
+	})
+	t.Run("unreachable BMC fails the restore-cert step", func(t *testing.T) {
+		a := newDANEHarness(t)
+		a.trustResolver = &fakeResolver{tlsErr: errHarnessTLS}
+		seedRestoreDevice(t, a, 9)
+		cfg := harnessBMCConfig()
+		result, err := a.RestoreBMC(ctx, 9, cfg)
+		var certErr ErrBMCRestoreCert
+		require.ErrorAs(t, err, &certErr)
+		require.Equal(t, uint64(9), certErr.DeviceID)
+		require.Len(t, result.Steps, 1)
+		require.Equal(t, "restore-cert", result.Steps[0].Name)
+		require.False(t, result.Steps[0].OK)
+	})
 }

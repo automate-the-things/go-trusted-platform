@@ -36,6 +36,9 @@ type fakeNetlink struct {
 	interrupted int
 	listErr     error
 	delErr      error
+	watchErr    error
+	// notices is what the kernel tells the RIB that watches it.
+	notices *fakeWatch
 }
 
 func (f *fakeNetlink) at(r *netlink.Route) int {

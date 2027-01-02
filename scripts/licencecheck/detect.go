@@ -32,10 +32,16 @@ var (
 		// The OpenBSD wording drops "and/or": match from "distribute".
 		"distribute this software for any purpose with or without fee is hereby granted",
 	}}
-	markerApache2 = marker{id: "Apache-2.0", sentences: []string{
-		"apache license version 2 0",
-	}}
-	markerMPL2 = marker{id: "MPL-2.0", sentences: []string{
+	// apacheTextForm is the head of the Apache-2.0 text up to the end of its last
+	// clause, where the file has it.
+	apacheTextForm = regexp.MustCompile(`apache license version 2 0 january 2004( https? www apache org licenses)? terms and conditions for use reproduction and distribution\b(.*?accepting any such warranty or additional liability\b)?`)
+	// apacheNoticeForm is the notice the Apache-2.0 appendix says to attach, up to
+	// its last words, where the file has them.
+	apacheNoticeForm = regexp.MustCompile(`licensed under the apache license version 2 0( the license)? you may not use [a-z ]{1,40}except in compliance with the license\b(.{0,600}?limitations under the license\b)?`)
+	// restrictions are words of terms that take a permission away. Beside the
+	// Apache-2.0 they say the file has other terms than that licence.
+	restrictions = regexp.MustCompile(`\b(may not|must not|not permitted|not allowed|prohibited|proprietary|confidential|without permission|prior written|non ?commercial|commercial use)\b`)
+	markerMPL2   = marker{id: "MPL-2.0", sentences: []string{
 		"mozilla public license version 2 0",
 	}}
 	// restrictiveMarkers are the names of licences that restrict use. Their
@@ -131,7 +137,7 @@ func isCopyrightLine(lower string) bool {
 func detect(text string) []string {
 	n := normalise(text)
 	var found []string
-	for _, m := range append([]marker{markerMIT, markerISC, markerApache2, markerMPL2}, restrictiveMarkers...) {
+	for _, m := range append([]marker{markerMIT, markerISC, markerMPL2}, restrictiveMarkers...) {
 		if m.in(n) {
 			found = append(found, m.id)
 		}
@@ -147,11 +153,24 @@ func detect(text string) []string {
 		}
 	}
 	found = append(found, detectGNU(n, found)...)
+	if apache, otherTerms := detectApache2(n); apache && (len(found) > 0 || !otherTerms) {
+		found = append(found, "Apache-2.0")
+	}
 	if len(found) == 0 {
 		return []string{licenceUnknown}
 	}
 	sort.Strings(found)
 	return found
+}
+
+// detectApache2 reports whether n holds the Apache-2.0 text or its standard
+// notice, and whether what is left without them has terms that restrict use.
+// A text that only names the licence has neither. Restricting words are the
+// file's own terms only when no other licence is found in it: the BSD
+// licences have such words too.
+func detectApache2(n string) (found, otherTerms bool) {
+	rest := apacheNoticeForm.ReplaceAllString(apacheTextForm.ReplaceAllString(n, " "), " ")
+	return rest != n, restrictions.MatchString(rest)
 }
 
 // detectGNU finds the GNU licences. The MPL-2.0 text names the GPL, LGPL and

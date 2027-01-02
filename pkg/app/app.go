@@ -701,10 +701,11 @@ type App struct {
 
 	// Number of overwrite passes for secure wipe of installer.luks
 	// Options:
-	//   1 = Single random pass + TRIM (NIST SP 800-88, recommended for SSDs)
-	//   3 = DoD 5220.22-M (zeros, ones, random) - for compliance/HDDs
-	//   7 = DoD 5220.22-M ECE (extended) - maximum security
-	// Default: 1 (modern SSD-optimized)
+	//   1 = one random pass, then TRIM
+	//   2 = two random passes, then TRIM
+	//   3 or more = zeros, ones, then random passes, then TRIM
+	// Default: 1, which NIST SP 800-88 Rev. 2 section 3.1.1 calls the clear
+	// method; it needs no further pass.
 	SecureWipePasses int `yaml:"secure-wipe-passes,omitempty" json:"secure_wipe_passes,omitempty" mapstructure:"secure-wipe-passes"`
 
 	// Enable FIDO2 enrollment for LUKS
@@ -1435,6 +1436,21 @@ type IAMProvider interface {
 // This provides access to the underlying data access layer.
 func (app *App) DAOFactory() datastore.Factory {
 	return app.daoFactory
+}
+
+// PlatformStorage returns the QuicBaaS storage client behind the datastore
+// factory, or nil when the app has no QuicBaaS factory or the factory has no
+// client.
+func (app *App) PlatformStorage() quicbaas.Storage {
+	factory, ok := app.daoFactory.(*quicbaas.Factory)
+	if !ok || factory == nil {
+		return nil
+	}
+	client := factory.Client()
+	if client == nil {
+		return nil
+	}
+	return client
 }
 
 // QuicBaaSSDKClient returns the go-quicbaas SDK client for direct SDK access.
@@ -3519,31 +3535,8 @@ func (app *App) CompletePlatformIdentity(
 				return nil, err
 			}
 
-			// Import the IAK certificate
-			iakCert, err := x509.ParseCertificate(iakDER)
-			if err != nil {
+			if err := app.storeLocalIdentity(ctx, platformCA, iakDER, idevidDER); err != nil {
 				return nil, err
-			}
-			if err := platformCA.ImportCertificate(ctx, iakCert); err != nil {
-				return nil, err
-			}
-			// Persist to the TPM certificate store: the daemon's IDevID
-			// API surface reads it from there, and its presence is what
-			// marks the platform identity complete on later boots.
-			if err := app.TPM.ProvisionIAKCert(iakCert); err != nil {
-				return nil, &WrappedError{Msg: "failed to store IAK certificate in the TPM certificate store", Err: err}
-			}
-
-			// Import the IDevID certificate
-			idevidCert, err := x509.ParseCertificate(idevidDER)
-			if err != nil {
-				return nil, err
-			}
-			if err := platformCA.ImportCertificate(ctx, idevidCert); err != nil {
-				return nil, err
-			}
-			if err := app.TPM.ProvisionIDevIDCert(idevidCert); err != nil {
-				return nil, &WrappedError{Msg: "failed to store IDevID certificate in the TPM certificate store", Err: err}
 			}
 
 			// Perform local TPM Quote and store attestation

@@ -161,7 +161,7 @@ field is returned in `match.metadata`.
 or ID), optional `name`, `ports` (tagged with the VLAN) and `labels`. The
 daemon deletes with `DELETE /vlans/{vlan_id}?bridge_id=`. Errors: `400` for a
 malformed body, an out-of-range or non-numeric `vlan_id`, or a missing
-bridge; `404` for an unknown bridge or VLAN; `409` when the bridge already
+bridge; `404` for an unknown bridge, VLAN or port; `409` when the bridge already
 carries the VLAN ID.
 
 ## Policies

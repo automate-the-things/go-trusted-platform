@@ -1,0 +1,4 @@
+# Public names: audit-records. Public surface guard public-names (docs/public-surface/README.md).
+# Written by make update-public-surface; review the diff.
+bmc_console_close resource=bmc_profile event=admin
+bmc_console_open resource=bmc_profile event=admin

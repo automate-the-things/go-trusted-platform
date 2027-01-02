@@ -217,6 +217,20 @@ func (m *MockDNSService) SaveAndSign(ctx context.Context, zone *entities.Zone) e
 	return nil
 }
 
+// ChangeZone implements dns.DNSService.ChangeZone through Zone and Save, so a
+// test that scripts ZoneFunc and SaveFunc scripts the change too.
+func (m *MockDNSService) ChangeZone(ctx context.Context, zoneName string, change func(*entities.Zone) error) error {
+	m.trackCall("ChangeZone")
+	zone, err := m.Zone(ctx, zoneName)
+	if err != nil {
+		return err
+	}
+	if err := change(zone); err != nil {
+		return err
+	}
+	return m.Save(ctx, zone)
+}
+
 // Delete implements dns.DNSService.Delete
 func (m *MockDNSService) Delete(ctx context.Context, zone *entities.Zone) error {
 	m.trackCall("Delete")

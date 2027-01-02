@@ -334,7 +334,7 @@ func TestGRPCMethodPermissions_WellFormed(t *testing.T) {
 	// BMC, the daemon and the VPN posture policies carry the extra verbs; no
 	// other resource may.
 	extraActions := map[string]map[string]bool{
-		"bmc":      {"power": true, "media": true, "admin": true},
+		"bmc":      {"power": true, "media": true, "admin": true, "console": true},
 		"platform": {"admin": true},
 		"vpn":      {"admin": true},
 	}
@@ -479,6 +479,25 @@ func TestGRPCMethodPermissions_AttestationIsAWrite(t *testing.T) {
 func TestMethodPermissions_NetworkTopology(t *testing.T) {
 	if got := ScopeForMethod(platformv1.SDNService_GetNetworkTopology_FullMethodName); got != "sdn:read" {
 		t.Errorf("ScopeForMethod(GetNetworkTopology) = %q, want sdn:read", got)
+	}
+}
+
+// TestMethodPermissions_DiscoverMACs pins that reading the host MAC addresses
+// needs bmc:read and nothing more.
+func TestMethodPermissions_DiscoverMACs(t *testing.T) {
+	const method = platformv1.BMCService_DiscoverMACs_FullMethodName
+	if got := ScopeForMethod(method); got != "bmc:read" {
+		t.Fatalf("ScopeForMethod(%q) = %q, want bmc:read", method, got)
+	}
+}
+
+// TestMethodPermissions_AttachConsole pins that the serial console needs its
+// own permission: what a machine prints and accepts there is not part of
+// reading, powering or administering its controller.
+func TestMethodPermissions_AttachConsole(t *testing.T) {
+	const method = platformv1.BMCService_AttachConsole_FullMethodName
+	if got := ScopeForMethod(method); got != "bmc:console" {
+		t.Fatalf("ScopeForMethod(%q) = %q, want bmc:console", method, got)
 	}
 }
 

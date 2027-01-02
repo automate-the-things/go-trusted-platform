@@ -18,6 +18,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -318,6 +319,32 @@ func TestMachineHealth(t *testing.T) {
 	}
 	if got := status(); got != nil {
 		t.Errorf("Status after it is cleared = %v, want none", got)
+	}
+}
+
+// TestEthernetInterfaces_ServeTheHostMACs proves the host interfaces answer with
+// their addresses, the primary first.
+func TestEthernetInterfaces_ServeTheHostMACs(t *testing.T) {
+	s := &vbmcServer{cfg: config{vendor: "Dell"}}
+
+	rec, collection := get(t, s, "/redfish/v1/Systems/1/EthernetInterfaces")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET EthernetInterfaces = %d, want 200", rec.Code)
+	}
+	members, ok := collection["Members"].([]any)
+	if !ok {
+		t.Fatalf("Members = %v, want a list", collection["Members"])
+	}
+	var macs []string
+	for _, m := range members {
+		link, _ := m.(map[string]any)["@odata.id"].(string)
+		_, iface := get(t, s, link)
+		mac, _ := iface["MACAddress"].(string)
+		macs = append(macs, mac)
+	}
+	want := []string{"02:00:5E:00:53:01", "02:00:5E:00:53:02"}
+	if !slices.Equal(macs, want) {
+		t.Errorf("addresses = %v, want %v", macs, want)
 	}
 }
 

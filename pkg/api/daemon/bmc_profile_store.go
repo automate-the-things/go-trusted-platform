@@ -84,7 +84,7 @@ type deviceProfileStore struct {
 }
 
 // Compile-time check.
-var _ bmc.ProfileStore = (*deviceProfileStore)(nil)
+var _ bmc.ProfileEndpointStore = (*deviceProfileStore)(nil)
 
 // newDeviceProfileStore constructs a deviceProfileStore. tlsProvider may be
 // nil; when non-nil it is injected into every *bmc.Config returned by Get so
@@ -114,6 +114,42 @@ func bmcProfileLookupError(id uint64, err error) error {
 // maps it into a *bmc.Config. Returns bmc.ErrProfileNotFound when the profile
 // is absent or has no BMC configuration.
 func (s *deviceProfileStore) Get(ctx context.Context, id uint64) (*bmc.Config, error) {
+	profile, err := s.profile(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return profileBMCConfig(ctx, id, profile, s.tlsProvider, s.credStore)
+}
+
+// Endpoint implements bmc.ProfileEndpointStore: it reads the profile alone,
+// never the stored account.
+func (s *deviceProfileStore) Endpoint(ctx context.Context, id uint64) (*bmc.Config, error) {
+	profile, err := s.profile(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	cfg := profileBMCToConfig(profile, s.tlsProvider)
+	cfg.Username, cfg.Password = "", ""
+	return cfg, nil
+}
+
+// Account implements bmc.ProfileEndpointStore: one read of the profile gives
+// both the controller check sees and the one whose account is settled.
+func (s *deviceProfileStore) Account(ctx context.Context, id uint64, check func(*bmc.Config) error) (*bmc.Config, error) {
+	profile, err := s.profile(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	endpoint := profileBMCToConfig(profile, s.tlsProvider)
+	endpoint.Username, endpoint.Password = "", ""
+	if err := check(endpoint); err != nil {
+		return nil, err
+	}
+	return profileBMCConfig(ctx, id, profile, s.tlsProvider, s.credStore)
+}
+
+// profile reads the device profile id, which must have a BMC.
+func (s *deviceProfileStore) profile(ctx context.Context, id uint64) (*entities.DeviceProfile, error) {
 	profile, err := s.profileSvc.Get(ctx, id)
 	if err != nil {
 		return nil, bmcProfileLookupError(id, err)
@@ -121,7 +157,7 @@ func (s *deviceProfileStore) Get(ctx context.Context, id uint64) (*bmc.Config, e
 	if profile.BMC == nil {
 		return nil, bmc.ErrProfileNotFound{ProfileID: id}
 	}
-	return profileBMCConfig(ctx, id, profile, s.tlsProvider, s.credStore)
+	return profile, nil
 }
 
 // profileBMCConfig is the one place a device profile becomes the *bmc.Config

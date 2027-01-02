@@ -21,10 +21,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/daemon"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
@@ -209,4 +213,82 @@ func TestRegistryStorage_MetadataEntities(t *testing.T) {
 	if got.Config.Digest != digest {
 		t.Fatalf("config digest = %s; want %s", got.Config.Digest, digest)
 	}
+}
+
+func TestInitRegistryServiceOnConfig_HoldsNoRegistryKeyOnDisk(t *testing.T) {
+	// SPEC row registry: the daemon holds no registry key on disk. It wires
+	// no encryptor, so it creates no key directory, and a push or pull that
+	// asks the registry to encrypt or decrypt is refused, storing nothing.
+	platformDir := t.TempDir()
+	cfg := &daemon.Config{}
+	initRegistryServiceOnConfig(newTestLogger(), &app.App{PlatformDir: platformDir}, cfg)
+	t.Cleanup(func() { delete(registryBackends, cfg) })
+
+	reg, ok := registryBackends[cfg].(*registry.Registry)
+	require.True(t, ok, "registry not wired: backend %T", registryBackends[cfg])
+
+	_, err := os.Stat(filepath.Join(platformDir, "registry", "keys"))
+	assert.True(t, os.IsNotExist(err), "the daemon must create no registry key directory, stat = %v", err)
+
+	ctx := context.Background()
+	err = reg.Push(ctx, "apps/web:enc", registryTestImage(), registry.PushOptions{Encrypt: true, KeyID: "k1"})
+	var notConfigured registry.ErrEncryptionNotConfigured
+	require.ErrorAs(t, err, &notConfigured, "an encrypted push must be refused")
+	_, err = reg.Pull(ctx, "apps/web:enc", registry.PullOptions{})
+	require.Error(t, err, "a refused encrypted push must store nothing")
+
+	require.NoError(t, reg.Push(ctx, "apps/web:v1", registryTestImage(), registry.PushOptions{}))
+	_, err = reg.Pull(ctx, "apps/web:v1", registry.PullOptions{DecryptIfEncrypted: true})
+	require.NoError(t, err, "a pull of a plain image needs no layer key")
+}
+
+func TestInitRegistryServiceOnConfig_WithoutSDKWiresUnsigned(t *testing.T) {
+	logger, logs := bufferLogger()
+	cfg := &daemon.Config{}
+	platformDir := t.TempDir()
+	initRegistryServiceOnConfig(logger, &app.App{PlatformDir: platformDir}, cfg)
+	t.Cleanup(func() { delete(registryBackends, cfg) })
+
+	require.NotNil(t, cfg.RegistryService)
+	assert.NotNil(t, registryDistBackend(cfg))
+	assert.Contains(t, logs.String(), "no QuicBaaS SDK client, signed pushes are refused")
+}
+
+// regularFile returns the path of a regular file, used where a helper expects
+// a directory so that creating anything beneath it fails.
+func regularFile(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "not-a-dir")
+	require.NoError(t, os.WriteFile(path, []byte("x"), 0o600))
+	return path
+}
+
+func TestInitRegistryServiceOnConfig_GuardsAndFailures(t *testing.T) {
+	t.Run("nil inputs are a no-op", func(t *testing.T) {
+		cfg := &daemon.Config{}
+		initRegistryServiceOnConfig(newTestLogger(), nil, cfg)
+		initRegistryServiceOnConfig(newTestLogger(), &app.App{}, nil)
+		assert.Nil(t, cfg.RegistryService)
+		assert.Nil(t, registryDistBackend(cfg))
+	})
+	t.Run("a preconfigured service is kept", func(t *testing.T) {
+		first := &daemon.Config{}
+		initRegistryServiceOnConfig(newTestLogger(), &app.App{PlatformDir: t.TempDir()}, first)
+		t.Cleanup(func() { delete(registryBackends, first) })
+		require.NotNil(t, first.RegistryService)
+		assert.NotNil(t, registryDistBackend(first), "the wired registry is the distribution backend")
+
+		cfg := &daemon.Config{RegistryService: first.RegistryService}
+		initRegistryServiceOnConfig(newTestLogger(), &app.App{PlatformDir: t.TempDir()}, cfg)
+		assert.Equal(t, first.RegistryService, cfg.RegistryService)
+		assert.Nil(t, registryDistBackend(cfg), "no second registry is built")
+	})
+	t.Run("unusable storage leaves the surface dark", func(t *testing.T) {
+		logger, logs := bufferLogger()
+		cfg := &daemon.Config{}
+		initRegistryServiceOnConfig(logger, &app.App{PlatformDir: regularFile(t)}, cfg)
+		assert.Nil(t, cfg.RegistryService)
+		assert.Nil(t, registryDistBackend(cfg))
+		assert.Contains(t, logs.String(), "registry:")
+	})
 }

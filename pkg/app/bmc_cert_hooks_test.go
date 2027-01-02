@@ -487,7 +487,7 @@ func buildRenewalHooksForTest(
 	onDeployed = func(ctx context.Context, leaf, ca *x509.Certificate) error {
 		if bmcHost != "" && pinUpdater != nil {
 			spki := certSPKISHA256(leaf)
-			fp := certDERSHA256(leaf)
+			fp := bmc.CertDERSHA256Hex(leaf)
 			if err := pinUpdater(ctx, bmcHost, 443, spki, fp); err != nil {
 				return err
 			}

@@ -361,6 +361,8 @@ var docsPushScopedJobs = map[string]bool{
 	"integration-distribute": true,
 	"integration":            true,
 	"fips":                   true,
+	"reproducible-build":     true,
+	"reproducible-compare":   true,
 }
 
 // mqSkipExpr is ci-template v1.80's merge queue skip for one job: a merge
@@ -799,10 +801,12 @@ func ciTierFindings(wf ciWorkflow) []error {
 		// preflight (changes and the guard) cannot carry the guard; on bigdiskRoute,
 		// and only on it, a schedule run never reaches the pool. ci-template
 		// v1.65's poolPreflightRunsOn sends a schedule run to ubuntu-latest too,
-		// so it is the other exemption; the withdrawn placements of v1.60
+		// and v1.95.0's lightPreflightRunsOn leaves ubuntu-latest on a
+		// pull_request event only, so they are the other two exemptions; the
+		// withdrawn placements of v1.60
 		// (withdrawnPreflightRunsOn) and v1.89.0
 		// (withdrawnQueuePreflightRunsOn) are not.
-		routed := (j.ID == changesJobID || j.ID == scheduleGuardJobID) && (j.RunsOn == bigdiskRoute || j.RunsOn == poolPreflightRunsOn)
+		routed := (j.ID == changesJobID || j.ID == scheduleGuardJobID) && (j.RunsOn == bigdiskRoute || j.RunsOn == poolPreflightRunsOn || j.RunsOn == lightPreflightRunsOn)
 		if strings.Contains(j.RunsOn, bigdiskLabel) && !guarded && !routed {
 			fail(j.Line, "a bigdisk job's if: carries the schedule guard `("+scheduleGuardExpr+")`: without it a schedule run fills the runner while main is busy")
 		}
@@ -1394,6 +1398,7 @@ func TestCITierFindingsAcceptTheBigdiskRoute(t *testing.T) {
 	}{
 		{"a guarded main-tier job", fixtureFipsJob, "  fips:\n    needs: preflight\n    if: " + mainOnlyGuardedIf + "\n    runs-on: " + bigdiskRoute + "\n"},
 		{"the preflight job", fixturePreflightJob, "  preflight:\n    if: " + prTierIf + "\n    runs-on: " + bigdiskRoute + "\n"},
+		{"the preflight job on its v1.95.0 expression", fixturePreflightJob, "  preflight:\n    if: " + prTierIf + "\n    runs-on: " + lightPreflightRunsOn + "\n"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1500,6 +1505,8 @@ func TestCITierFindingsRejectEachInconsistency(t *testing.T) {
 		{"a preflight job on a literal bigdisk runner", fixturePreflightJob, "  preflight:\n    if: " + prTierIf + "\n    runs-on: bigdisk\n", "preflight: a bigdisk job's if: carries the schedule guard"},
 		{"a preflight job on a bigdisk label list", fixturePreflightJob, "  preflight:\n    if: " + prTierIf + "\n    runs-on: [self-hosted, bigdisk]\n", "preflight: a bigdisk job's if: carries the schedule guard"},
 		{"another unguarded job on the bigdisk route", "  lint:\n    if: " + prTierIf + "\n    runs-on: x\n", "  lint:\n    if: " + prTierIf + "\n    runs-on: " + bigdiskRoute + "\n", "lint: a bigdisk job's if: carries the schedule guard"},
+		{"another unguarded job on preflight's v1.95.0 expression", "  lint:\n    if: " + prTierIf + "\n    runs-on: x\n", "  lint:\n    if: " + prTierIf + "\n    runs-on: " + lightPreflightRunsOn + "\n", "lint: a bigdisk job's if: carries the schedule guard"},
+		{"a preflight job on the v1.95.0 expression without its event test", fixturePreflightJob, "  preflight:\n    if: " + prTierIf + "\n    runs-on: " + strings.Replace(lightPreflightRunsOn, "github.event_name == 'pull_request' && ", "", 1) + "\n", "preflight: a bigdisk job's if: carries the schedule guard"},
 		{"a full-tier job needing a nightly-tier job", "    needs: lint\n  fips:", "    needs: [lint, soak]\n  fips:", "a full-tier job needs nightly-tier job soak"},
 		{"a v1.80 merge queue skip naming another job", "  lint:\n    if: " + prTierIf + "\n", "  lint:\n    if: ${{ " + draftGuard + " && !" + mqSkipExpr("race") + " }}\n", "lint: if: "},
 		{"a v1.80 merge queue skip pair not naming the job itself", "  lint:\n    if: " + prTierIf + "\n", "  lint:\n    if: ${{ " + draftGuard + " && !(" + mqSkipExpr("race") + " && " + mqSkipExpr("race") + ") }}\n", "lint: if: "},

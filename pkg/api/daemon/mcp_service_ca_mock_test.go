@@ -54,6 +54,10 @@ func newMockCertStoreForMCPCoverage() *mockCertStoreForMCPCoverage {
 }
 
 func (s *mockCertStoreForMCPCoverage) StoreCertificate(cert *x509.Certificate) error {
+	// The real store is keyed by CN: a new certificate replaces the old one.
+	if err := s.DeleteCertificate(cert.Subject.CommonName); err != nil {
+		return err
+	}
 	serial := hex.EncodeToString(cert.SerialNumber.Bytes())
 	s.certs[serial] = cert
 	return nil
@@ -62,6 +66,11 @@ func (s *mockCertStoreForMCPCoverage) StoreCertificate(cert *x509.Certificate) e
 func (s *mockCertStoreForMCPCoverage) GetCertificate(serial string) (*x509.Certificate, error) {
 	if cert, ok := s.certs[serial]; ok {
 		return cert, nil
+	}
+	for _, cert := range s.certs {
+		if cert.Subject.CommonName == serial {
+			return cert, nil
+		}
 	}
 	return nil, errors.New("certificate not found")
 }
@@ -74,8 +83,12 @@ func (s *mockCertStoreForMCPCoverage) ListCertificates() ([]*x509.Certificate, e
 	return certs, nil
 }
 
-func (s *mockCertStoreForMCPCoverage) DeleteCertificate(serial string) error {
-	delete(s.certs, serial)
+func (s *mockCertStoreForMCPCoverage) DeleteCertificate(cn string) error {
+	for serial, cert := range s.certs {
+		if serial == cn || cert.Subject.CommonName == cn {
+			delete(s.certs, serial)
+		}
+	}
 	return nil
 }
 

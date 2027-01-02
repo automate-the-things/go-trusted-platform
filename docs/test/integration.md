@@ -534,6 +534,12 @@ it and asserts through the daemon's API over its Unix socket.
 | `TestConfigFile_SectionsMakeTheirObjects` | The start makes the proxy pools, proxy routes and address pools that are missing. The daemon serves the operator's own zone and lists its VLAN on the node's bridge |
 | `TestConfigFile_WritesNoSecondManager` | A proxy route, a proxy pool and an address pool changed through the API are unchanged after a restart with the same file |
 | `TestConfigFile_BuiltinZoneRulesAndOmission` | A built-in zone's rules changed, and an optional built-in zone left out, are served so, both from the file and through the API |
+| `TestConsolePeer_AnotherAccountIsRefused` | A process of another account connects to the daemon's Unix socket and is refused the serial console, with no audit record and nothing sent to the controller; the same process under the daemon's own account has the console |
+
+`TestConsolePeer_AnotherAccountIsRefused` starts the daemon in the test process
+with its Unix listener alone, before a simulated controller, and uses none of
+the runner's variables. It starts its client under another account, so it needs
+root and fails without it.
 
 The address pools are in the `quicbaas` IPAM backend, so they are still stored
 at the next start. The tests run one at a time on one platform directory: the
@@ -704,6 +710,8 @@ manual dispatch and on a weekly schedule.
 | `integration-distribute` | full | Hands that image to the legs |
 | `integration` | full | One job per leg: `make integration-test-leg LEG=<n> IT_PREBUILT=1 IT_FOREIGN_BASELINE=1` (see [Legs](#legs)) |
 | `fips` | off a PR | `make test-fips SHARD=n SHARDS=4`, in 4 shards |
+| `reproducible-build` | off a PR | `scripts/release-assets.sh build` through `scripts/repro-leg.sh`, in 2 legs with another checkout path, user, umask and time zone |
+| `reproducible-compare` | off a PR | `scripts/repro-compare.sh` on both legs' files: fails when one differs or names a builder's path, home, user or host |
 | `soak` | schedule, dispatch | `make integration-test` in a loop for `SOAK_MINUTES` (30) |
 
 The tiers:

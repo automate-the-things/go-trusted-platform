@@ -55,6 +55,28 @@ type greetingServer struct {
 // true, nothing.
 func startGreetingServer(t *testing.T, mute bool, opening func(n int) string) *greetingServer {
 	t.Helper()
+	return startAnsweringServer(t, opening, func(_, _ int, req qmpRequest) string {
+		if mute {
+			return ""
+		}
+		return properReply(req)
+	})
+}
+
+// properReply is the reply of QEMU to req: query-status gives "paused" and
+// every other command an empty return.
+func properReply(req qmpRequest) string {
+	if req.Execute == "query-status" {
+		return req.withID(`{"return":{"running":false,"singlestep":false,"status":"paused"}}`)
+	}
+	return req.withID(`{"return":{}}`)
+}
+
+// startAnsweringServer serves QMP on a Unix socket. opening returns what the
+// server sends first on connection n, and answer what it sends when command i
+// of that connection, from zero, arrives.
+func startAnsweringServer(t *testing.T, opening func(n int) string, answer func(n, i int, req qmpRequest) string) *greetingServer {
+	t.Helper()
 	dir, err := os.MkdirTemp("", "qmpgreet")
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, os.RemoveAll(dir)) })
@@ -83,16 +105,12 @@ func startGreetingServer(t *testing.T, mute bool, opening func(n int) string) *g
 				// A failed write means the client is gone, which Decode reports.
 				_, _ = io.WriteString(conn, opening(n))
 				dec := json.NewDecoder(conn)
-				for {
+				for i := 0; ; i++ {
 					var req qmpRequest
 					if err := dec.Decode(&req); err != nil {
 						return
 					}
-					reply := `{"return":{}}`
-					if req.Execute == "query-status" {
-						reply = `{"return":{"running":false,"singlestep":false,"status":"paused"}}`
-					}
-					if !mute {
+					if reply := answer(n, i, req); reply != "" {
 						_, _ = io.WriteString(conn, reply+"\n")
 					}
 				}
@@ -239,6 +257,179 @@ func TestMonitor_ConnectEndsWithItsContext(t *testing.T) {
 
 // connectSoon returns the result of Connect, and fails the test when Connect
 // does not return soon.
+const (
+	// lateReply is the reply to a qmp_capabilities without an id.
+	lateReply = `{"return":{}}`
+	// secondNegotiation is QEMU's reply to a second qmp_capabilities.
+	secondNegotiation = `{"error":{"class":"CommandNotFound","desc":"Capabilities negotiation is already complete, command ignored"}}`
+	// noNegotiation is QEMU's reply to any other command before the first.
+	noNegotiation = `{"error":{"class":"CommandNotFound","desc":"Expecting capabilities negotiation with 'qmp_capabilities'"}}`
+)
+
+func greetingFirst(int) string { return qmpGreeting + "\n" }
+
+// afterLateReply answers command i of a connection whose first reply was that
+// to the qmp_capabilities of an earlier client. The refusal of its own comes
+// with the next command, because go-qemu drops what arrives with the first.
+func afterLateReply(i int, req qmpRequest) string {
+	switch i {
+	case 0:
+		return lateReply
+	case 1:
+		return secondNegotiation + "\n" + properReply(req)
+	default:
+		return properReply(req)
+	}
+}
+
+// TestMonitor_ConnectHasItsOwnReplies: Connect ends with a connection on which
+// each command gets its own reply, whatever an earlier connection left.
+func TestMonitor_ConnectHasItsOwnReplies(t *testing.T) {
+	cases := map[string]struct {
+		opening func(n int) string
+		answer  func(n, i int, req qmpRequest) string
+		opened  int
+	}{
+		"late reply after a refused connection": {
+			opening: func(n int) string {
+				if n == 0 {
+					return eventFirst(n)
+				}
+				return greetingFirst(n)
+			},
+			answer: func(n, i int, req qmpRequest) string {
+				if n == 1 {
+					return afterLateReply(i, req)
+				}
+				return properReply(req)
+			},
+			opened: 3,
+		},
+		"late reply to another client": {
+			opening: greetingFirst,
+			answer: func(n, i int, req qmpRequest) string {
+				if n == 0 {
+					return afterLateReply(i, req)
+				}
+				return properReply(req)
+			},
+			opened: 2,
+		},
+		"event before the handshake reply": {
+			opening: greetingFirst,
+			answer: func(n, i int, req qmpRequest) string {
+				switch {
+				case n == 0 && i == 0:
+					return greetingEvent
+				case n == 0 && i == 1:
+					return lateReply + "\n" + properReply(req)
+				default:
+					return properReply(req)
+				}
+			},
+			opened: 2,
+		},
+		"late refusal of a refused connection's command": {
+			opening: greetingFirst,
+			answer: func(n, i int, req qmpRequest) string {
+				switch {
+				case n == 0:
+					return afterLateReply(i, req)
+				case n == 1 && i == 0:
+					return noNegotiation
+				default:
+					return properReply(req)
+				}
+			},
+			opened: 3,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			listeners := qmpListeners()
+			srv := startAnsweringServer(t, tc.opening, tc.answer)
+			m := NewMonitor(srv.path, greetingLongTimeout, logging.DefaultLogger())
+			require.NoError(t, connectSoon(context.Background(), t, m))
+			t.Cleanup(func() { _ = m.Close() })
+
+			status, err := m.Status(context.Background())
+			require.NoError(t, err)
+			assert.Equal(t, VMStatusPaused, status)
+			require.NoError(t, m.Pause(context.Background()))
+			assert.Len(t, srv.opened, tc.opened)
+
+			require.NoError(t, m.Close())
+			srv.requireNothingLeft(t, listeners)
+		})
+	}
+}
+
+// TestMonitor_ConnectAlwaysOneReplyBehind: a server whose every reply belongs
+// to the command before gives the typed error within the timeout.
+func TestMonitor_ConnectAlwaysOneReplyBehind(t *testing.T) {
+	listeners := qmpListeners()
+	srv := startAnsweringServer(t, greetingFirst, func(_, i int, _ qmpRequest) string {
+		if i == 0 {
+			return lateReply
+		}
+		return secondNegotiation
+	})
+	m := NewMonitor(srv.path, 500*time.Millisecond, logging.DefaultLogger())
+
+	err := connectSoon(context.Background(), t, m)
+	var failed ErrMonitorHandshakeFailed
+	require.ErrorAs(t, err, &failed)
+	var foreign ErrMonitorForeignReply
+	require.ErrorAs(t, err, &foreign)
+	assert.Equal(t, srv.path, foreign.SocketPath)
+	assert.Contains(t, err.Error(), srv.path)
+	assert.False(t, m.IsConnected())
+	srv.requireNothingLeft(t, listeners)
+}
+
+// TestMonitor_ConnectSilentAfterHandshake: a server that answers only the
+// handshake is a timeout, and a cancelled context ends the wait for it.
+func TestMonitor_ConnectSilentAfterHandshake(t *testing.T) {
+	t.Run("timeout", func(t *testing.T) {
+		listeners := qmpListeners()
+		srv := startAnsweringServer(t, greetingFirst, func(_, i int, req qmpRequest) string {
+			if i == 0 {
+				return properReply(req)
+			}
+			return ""
+		})
+		m := NewMonitor(srv.path, 300*time.Millisecond, logging.DefaultLogger())
+
+		err := connectSoon(context.Background(), t, m)
+		var failed ErrMonitorHandshakeFailed
+		require.ErrorAs(t, err, &failed)
+		var timeout ErrMonitorTimeout
+		require.ErrorAs(t, err, &timeout)
+		assert.False(t, m.IsConnected())
+		assert.Len(t, srv.opened, 1)
+		srv.requireNothingLeft(t, listeners)
+	})
+
+	t.Run("cancelled", func(t *testing.T) {
+		listeners := qmpListeners()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		srv := startAnsweringServer(t, greetingFirst, func(_, i int, req qmpRequest) string {
+			if i == 0 {
+				return properReply(req)
+			}
+			cancel()
+			return ""
+		})
+		m := NewMonitor(srv.path, greetingLongTimeout, logging.DefaultLogger())
+
+		require.ErrorIs(t, connectSoon(ctx, t, m), context.Canceled)
+		assert.False(t, m.IsConnected())
+		assert.Len(t, srv.opened, 1)
+		srv.requireNothingLeft(t, listeners)
+	})
+}
+
 func connectSoon(ctx context.Context, t *testing.T, m *Monitor) error {
 	t.Helper()
 	done := make(chan error, 1)

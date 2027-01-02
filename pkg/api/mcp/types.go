@@ -523,11 +523,14 @@ type IPAMPoolCreateRequest struct {
 // IPAMPoolUpdateRequest represents an IPAM pool update request for MCP.
 // CIDR is immutable and must not be specified.
 type IPAMPoolUpdateRequest struct {
-	Name                 string `json:"name,omitempty"`
-	Gateway              string `json:"gateway,omitempty"`
-	Zone                 string `json:"zone,omitempty"`
-	Description          string `json:"description,omitempty"`
-	LeaseDurationSeconds int64  `json:"lease_duration_seconds,omitempty"`
+	Name        string `json:"name,omitempty"`
+	Gateway     string `json:"gateway,omitempty"`
+	Zone        string `json:"zone,omitempty"`
+	Description string `json:"description,omitempty"`
+	// LeaseDurationSeconds is the new default lease time; 0 means that
+	// allocations never expire, and nil or a negative number keeps the pool's
+	// lease time.
+	LeaseDurationSeconds *int64 `json:"lease_duration_seconds,omitempty"`
 	// Reserved replaces the never-allocatable prefixes when non-nil (an
 	// empty list clears them); nil keeps them.
 	Reserved []string `json:"reserved,omitempty"`
@@ -968,7 +971,7 @@ type ServiceProvider interface {
 	ContainerRemove(ctx context.Context, id string, force bool) error
 	ContainerGet(ctx context.Context, id string) (interface{}, error)
 	ContainerList(ctx context.Context, all bool, filters map[string][]string, limit int) ([]interface{}, error)
-	ContainerLogs(ctx context.Context, id string, follow bool, stdout bool, stderr bool, tail string, timestamps bool) (*ContainerLogTail, error)
+	ContainerLogs(ctx context.Context, id string, follow bool, stdout bool, stderr bool, tail string, timestamps bool) (string, error)
 	ContainerAttest(ctx context.Context, id string) (interface{}, error)
 
 	// IDevID operations (IEEE 802.1AR device identity)

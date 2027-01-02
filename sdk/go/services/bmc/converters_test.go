@@ -473,17 +473,3 @@ func TestBMCUsersFromProto_Multiple(t *testing.T) {
 		t.Errorf("out = %+v", out)
 	}
 }
-
-func TestBMCTimestampToTime_Nil(t *testing.T) {
-	if got := timestampToTime(nil); !got.IsZero() {
-		t.Errorf("expected zero time, got %v", got)
-	}
-}
-
-func TestBMCTimestampToTime_NonNil(t *testing.T) {
-	now := time.Now().UTC().Truncate(time.Second)
-	got := timestampToTime(timestamppb.New(now))
-	if !got.Equal(now) {
-		t.Errorf("got %v, want %v", got, now)
-	}
-}

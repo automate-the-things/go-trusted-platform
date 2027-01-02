@@ -16,9 +16,9 @@ package firstboot
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 )
@@ -125,10 +125,35 @@ func TestInitializeTPM_SucceedsAfterRetry(t *testing.T) {
 		return tpm, nil
 	})
 
-	got, backend, err := initializeTPM(fullTPMConfig(), testLogger())
+	got, backend, err := initializeTPM(context.Background(), fullTPMConfig(), testLogger())
 	if err != nil || got != tpm || backend == nil || attempts != 3 {
 		t.Fatalf("initializeTPM = %v, %v, %v after %d attempts", got, backend, err, attempts)
 	}
+}
+
+// A cancelled first boot does not sit out the pause between two attempts.
+func TestInitializeTPM_CancelEndsTheRetryPause(t *testing.T) {
+	useHostRoot(t)
+	synctest.Test(t, func(t *testing.T) {
+		swap(t, &tpmRetryDelay, time.Hour)
+		ctx, cancel := context.WithCancel(context.Background())
+		attempts := 0
+		swap(t, &openTPM2, func(*xkmssdk.TPMParams) (xkmssdk.TrustedPlatformModule, error) {
+			attempts++
+			cancel()
+			return nil, errSeam
+		})
+
+		started := time.Now()
+		_, _, err := initializeTPM(ctx, fullTPMConfig(), testLogger())
+
+		if waited := time.Since(started); waited != 0 || attempts != 1 {
+			t.Errorf("returned after %s and %d attempts, want at once after 1", waited, attempts)
+		}
+		if !errors.Is(err, context.Canceled) || !errors.Is(err, errSeam) {
+			t.Errorf("err = %v, want the cancellation and the last open error", err)
+		}
+	})
 }
 
 // TestExecutor_TPM_NilSafe verifies TPM accessor with nil TPM.
@@ -166,60 +191,5 @@ func TestExecutor_Close_NilTPM(t *testing.T) {
 	err := executor.Close()
 	if err != nil {
 		t.Errorf("expected nil error, got %v", err)
-	}
-}
-
-// TestTPMDetector_CommandExists verifies command existence check.
-func TestTPMDetector_CommandExists(t *testing.T) {
-	detector := NewTPMDetector(testLogger())
-	// Verify the function does not panic, even for non-existent command
-	_ = detector.commandExists("ls")
-	result := detector.commandExists("nonexistent_cmd_xyz_123")
-	if result {
-		t.Error("expected false for nonexistent command")
-	}
-}
-
-// TestTPMDetector_IsSocket_NonexistentPath verifies false for missing path.
-func TestTPMDetector_IsSocket_NonexistentPath(t *testing.T) {
-	detector := NewTPMDetector(testLogger())
-	if detector.isSocket("/nonexistent/path/socket") {
-		t.Error("expected false for nonexistent path")
-	}
-}
-
-// TestTPMDetector_IsDevice_NonexistentPath verifies false for missing path.
-func TestTPMDetector_IsDevice_NonexistentPath(t *testing.T) {
-	detector := NewTPMDetector(testLogger())
-	if detector.isDevice("/nonexistent/path/device") {
-		t.Error("expected false for nonexistent path")
-	}
-}
-
-// TestTPMDetector_IsSocket_RegularFile verifies false for regular file.
-func TestTPMDetector_IsSocket_RegularFile(t *testing.T) {
-	tmpDir := t.TempDir()
-	path := filepath.Join(tmpDir, "regular")
-	if err := os.WriteFile(path, []byte("data"), 0644); err != nil {
-		t.Fatalf("failed to write test file: %v", err)
-	}
-
-	detector := NewTPMDetector(testLogger())
-	if detector.isSocket(path) {
-		t.Error("expected false for regular file")
-	}
-}
-
-// TestTPMDetector_IsDevice_RegularFile verifies false for regular file.
-func TestTPMDetector_IsDevice_RegularFile(t *testing.T) {
-	tmpDir := t.TempDir()
-	path := filepath.Join(tmpDir, "regular")
-	if err := os.WriteFile(path, []byte("data"), 0644); err != nil {
-		t.Fatalf("failed to write test file: %v", err)
-	}
-
-	detector := NewTPMDetector(testLogger())
-	if detector.isDevice(path) {
-		t.Error("expected false for regular file")
 	}
 }

@@ -126,12 +126,23 @@ type ServeConfig struct {
 // fields alike.
 var serveDecodeHook = config.DecodeHook()
 
-// LoadServeConfig extracts the gatewayd configuration sections from a viper
-// instance.
 // removedEdgeP2PKey is the edge section's former peer-to-peer switch, which no
 // release implemented.
 const removedEdgeP2PKey = "gateway.edge.p2p"
 
+// namesRemovedEdgeP2P reports whether the edge section names the removed p2p
+// key, whatever its value: viper's IsSet reads a null or empty value as unset,
+// so the section's own keys are checked too.
+func namesRemovedEdgeP2P(v *viper.Viper) bool {
+	if v.IsSet(removedEdgeP2PKey) {
+		return true
+	}
+	_, named := v.GetStringMap("gateway.edge")["p2p"]
+	return named
+}
+
+// LoadServeConfig extracts the gatewayd configuration sections from a viper
+// instance.
 func LoadServeConfig(v *viper.Viper) (*ServeConfig, error) {
 	cfg := &ServeConfig{
 		DataDir:        v.GetString("data-dir"),
@@ -140,7 +151,7 @@ func LoadServeConfig(v *viper.Viper) (*ServeConfig, error) {
 	if v.IsSet("gateway") {
 		// The edge section's p2p setting is removed (p2p-legacy-removal): a
 		// file that still names it fails the load instead of being ignored.
-		if v.IsSet(removedEdgeP2PKey) {
+		if namesRemovedEdgeP2P(v) {
 			return nil, &ErrConfigSection{Section: "gateway", Cause: &config.ErrUnknownConfigKeys{
 				Section: "gateway",
 				Keys:    []config.UnknownKey{{Path: removedEdgeP2PKey}},

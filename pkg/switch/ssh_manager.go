@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/switch/transport"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/switchwire"
 )
 
@@ -34,7 +35,7 @@ var errSSHConnectionClosed = errors.New("switch: ssh connection closed")
 type sshManager struct {
 	config *Config
 	logger *slog.Logger
-	// dial opens the SSH connection; nil falls back to NewSSHExecutor.
+	// dial opens the SSH connection; nil falls back to openExecutor.
 	dial func(context.Context, *Config) (SSHExecutor, error)
 
 	// sem is a context-aware one-slot semaphore that serializes connection
@@ -97,7 +98,7 @@ func newSSHManager(config *Config, logger *slog.Logger) (Manager, error) {
 	return &sshManager{
 		config: config,
 		logger: logger,
-		dial:   NewSSHExecutor,
+		dial:   openExecutor,
 	}, nil
 }
 
@@ -106,7 +107,7 @@ func newSSHManagerWithExecutor(config *Config, logger *slog.Logger, executor SSH
 	return &sshManager{
 		config:   config,
 		logger:   logger,
-		dial:     NewSSHExecutor,
+		dial:     openExecutor,
 		executor: executor,
 	}
 }
@@ -119,6 +120,109 @@ func newSSHManagerWithDialer(config *Config, logger *slog.Logger, dial func(cont
 		logger: logger,
 		dial:   dial,
 	}
+}
+
+// configuredTransport returns the transport config names, or an error that
+// names the switch when there is no such transport.
+func configuredTransport(config *Config) (transport.Transport, error) {
+	carrier, err := transport.Configured(config.Transport)
+	if err != nil {
+		return nil, fmt.Errorf("switch %q: %w", hostKeyOwner(config), err)
+	}
+	return carrier, nil
+}
+
+// openExecutor opens a session to the switch over the transport its config
+// names. It is the one place where the drivers of this package reach a switch.
+//
+// It fails closed when no host-key pins are provisioned. Operators must
+// pre-populate the known_hosts directory with pin envelopes, exactly as for
+// the fabric/nexus driver.
+func openExecutor(ctx context.Context, config *Config) (SSHExecutor, error) {
+	if config == nil {
+		return nil, ErrNilConfig{}
+	}
+	carrier, err := configuredTransport(config)
+	if err != nil {
+		return nil, err
+	}
+	sess, err := carrier.Open(ctx, transport.Target{
+		Host:           config.Host,
+		Port:           config.Port,
+		User:           config.User,
+		KeyPath:        config.SSHKey,
+		KnownHostsPath: config.KnownHostsPath,
+		PinOwner:       hostKeyOwner(config),
+	})
+	if err != nil {
+		return nil, ErrSSHConnectionFailed{Host: config.Host, Cause: openCause(err)}
+	}
+	return &sessionExecutor{sess: sess}, nil
+}
+
+// openCause says a transport's refusal in this package's terms: a missing
+// setting is an ErrInvalidConfig, and a failed connection is its own cause,
+// because ErrSSHConnectionFailed names the host already.
+func openCause(err error) error {
+	var invalid transport.ErrInvalidTarget
+	if errors.As(err, &invalid) {
+		return ErrInvalidConfig{Field: invalid.Field, Reason: invalid.Reason}
+	}
+	var failed transport.ErrConnectionFailed
+	if errors.As(err, &failed) {
+		return failed.Cause
+	}
+	return err
+}
+
+// hostKeyOwner returns the known_hosts pin owner for the switch: the
+// configured Name, falling back to Host. This mirrors Service's
+// name-or-host keying so a switch's host-key pin is addressed the same way
+// the switch itself is registered.
+func hostKeyOwner(config *Config) string {
+	if config.Name != "" {
+		return config.Name
+	}
+	return config.Host
+}
+
+// errNoResult is returned when a transport gives no single result for the one
+// command it was given.
+var errNoResult = errors.New("switch: the transport gave no result for the command")
+
+// sessionExecutor sends one command at a time over a transport's session.
+type sessionExecutor struct {
+	sess transport.Session
+}
+
+// Execute runs a single command on the switch and returns its stdout. When
+// the command fails, the captured stderr is surfaced inside the returned
+// ErrCommandFailed.
+func (e *sessionExecutor) Execute(ctx context.Context, command string) (string, error) {
+	results, err := e.sess.Execute(ctx, []string{command})
+	if err != nil {
+		return "", ErrCommandFailed{Command: command, Cause: err}
+	}
+	if len(results) != 1 {
+		return "", ErrCommandFailed{Command: command, Cause: errNoResult}
+	}
+	result := results[0]
+	if result.Err != nil {
+		return "", ErrCommandFailed{
+			Command: command,
+			Output:  string(result.Stderr),
+			Cause:   result.Err,
+		}
+	}
+	return string(result.Stdout), nil
+}
+
+// Close ends the session, which destroys the credential it holds.
+func (e *sessionExecutor) Close() error {
+	if e.sess != nil {
+		return e.sess.Close()
+	}
+	return nil
 }
 
 func (m *sshManager) SetPortVLAN(ctx context.Context, port string, vlanID uint16) error {
@@ -423,7 +527,7 @@ func (m *sshManager) ensureConnected(ctx context.Context) error {
 
 	dial := m.dial
 	if dial == nil {
-		dial = NewSSHExecutor
+		dial = openExecutor
 	}
 	executor, err := dial(dialCtx, m.config)
 

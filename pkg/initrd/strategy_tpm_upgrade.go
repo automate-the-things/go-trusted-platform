@@ -381,7 +381,6 @@ func (s *TPMUpgradeStrategy) CreateUpgradeSeal(key []byte) error {
 }
 
 // getEFIPath returns the EFI partition path
-// This can be overridden in tests
 func (s *TPMUpgradeStrategy) getEFIPath() string {
 	return efiMountPoint
 }

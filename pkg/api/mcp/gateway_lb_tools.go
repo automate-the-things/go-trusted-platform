@@ -15,6 +15,7 @@ package mcp
 
 import (
 	"context"
+	"math"
 
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
 )
@@ -195,11 +196,24 @@ func (r *ToolRegistry) dispatchGatewayLBTool(ctx context.Context, name string, a
 func lbTargetFromArgs(args map[string]interface{}) (protocol, address string, port uint16, err error) {
 	protocol = getString(args, "protocol")
 	address = getString(args, "address")
-	portValue := getInt(args, "port")
-	if protocol == "" || address == "" || portValue <= 0 || portValue > 65535 {
+	port, err = lbNumberArg(args, "port", "port", ErrLBVIPTargetRequired)
+	if err != nil {
+		return "", "", 0, err
+	}
+	if protocol == "" || address == "" || port == 0 {
 		return "", "", 0, ErrLBVIPTargetRequired
 	}
-	return protocol, address, uint16(portValue), nil
+	return protocol, address, port, nil
+}
+
+// lbNumberArg reads a port or a weight. A missing one is 0; a number the field
+// does not hold is refused by an error that calls it name and wraps cause.
+func lbNumberArg(args map[string]interface{}, key, name string, cause error) (uint16, error) {
+	value, err := uintArgUpTo(map[string]interface{}{name: args[key]}, name, math.MaxUint16)
+	if err != nil {
+		return 0, ErrInvalidArgument{Msg: err.Error(), Cause: cause}
+	}
+	return uint16(value), nil
 }
 
 // lbBackendsFromArgs extracts the backends array.
@@ -214,15 +228,21 @@ func lbBackendsFromArgs(args map[string]interface{}) ([]*LBBackendRequest, error
 		if !ok {
 			return nil, ErrLBBackendsRequired
 		}
-		port := getInt(m, "port")
-		weight := getInt(m, "weight")
-		if port <= 0 || port > 65535 || weight < 0 || weight > 65535 {
+		port, err := lbNumberArg(m, "port", "backend port", ErrLBBackendsRequired)
+		if err != nil {
+			return nil, err
+		}
+		weight, err := lbNumberArg(m, "weight", "backend weight", ErrLBBackendsRequired)
+		if err != nil {
+			return nil, err
+		}
+		if port == 0 {
 			return nil, ErrLBBackendsRequired
 		}
 		backends = append(backends, &LBBackendRequest{
 			Address: getString(m, "address"),
-			Port:    uint16(port),
-			Weight:  uint16(weight),
+			Port:    port,
+			Weight:  weight,
 		})
 	}
 	return backends, nil

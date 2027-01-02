@@ -63,6 +63,9 @@ on gRPC, REST and the CLI. `pool_id` is optional. When it is given, an address
 held in a different pool answers `StatusNotFound` and is not released.
 Releasing an address with no active allocation also answers `StatusNotFound`.
 
+Deleting a pool that still has allocations answers `StatusInvalidRequest` with
+the reason.
+
 `OpGatewayListAllocations` (`0x0B`) lists only allocations that still hold their
 address: active and reserved ones. The same rule applies on gRPC and REST: a
 released or expired allocation is never listed. Every listed allocation carries its `status` on all

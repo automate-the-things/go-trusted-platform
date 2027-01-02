@@ -70,6 +70,22 @@ func (e *APIError) Unwrap() error {
 	return e.Err
 }
 
+// BootDiskConflictError reports that a failed restore cannot give an instance
+// its original boot disk back, because a disk the restore did not attach is in
+// its place. That disk is left attached.
+type BootDiskConflictError struct {
+	// Instance is the instance whose restore failed.
+	Instance string
+
+	// Disk is the full path of the disk in the original's place.
+	Disk string
+}
+
+// Error implements the error interface.
+func (e *BootDiskConflictError) Error() string {
+	return "gcp compute: the boot disk of instance " + e.Instance + " cannot be put back: disk " + e.Disk + " is in its place"
+}
+
 // SentinelCauseError attaches an underlying cause to a package sentinel so
 // errors.Is matches both the sentinel and the cause.
 type SentinelCauseError struct {

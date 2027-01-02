@@ -568,6 +568,12 @@ func (o *QEMUOrchestrator) Start(ctx context.Context, instanceID string) error {
 		return &SentinelCauseError{Sentinel: ErrInvalidState, Cause: &MessageError{Msg: fmt.Sprintf("cannot start instance in state %s", currentState)}}
 	}
 
+	// The last run's TPM state may still have to be copied back. While that
+	// fails the machine stays stopped, so the start can be repeated.
+	if err := qemuInst.stopEmulator(); err != nil {
+		return &WrappedError{Msg: "failed to clean up after the last run of swtpm", Err: err}
+	}
+
 	// Every interface has its port before QEMU opens it. A port that cannot
 	// be opened leaves the machine stopped, so the start can be repeated.
 	// A port the last run could not remove goes first.
@@ -950,9 +956,21 @@ func (o *QEMUOrchestrator) Delete(ctx context.Context, instanceID string) error 
 			return err
 		}
 		// Another delete can have finished while the lock was released.
-		if _, err := o.lifecycle.GetState(instanceID); err != nil {
+		if currentState, err = o.lifecycle.GetState(instanceID); err != nil {
 			return err
 		}
+	}
+
+	// A guest that is still shutting down keeps its TPM.
+	if !currentState.CanTransitionTo(StateDeleting) {
+		return &SentinelCauseError{Sentinel: ErrInvalidState, Cause: &MessageError{Msg: fmt.Sprintf("cannot delete instance in state %s", currentState)}}
+	}
+
+	// Before anything is removed: the vTPM bundle outlives the machine, and the
+	// newest TPM state may not be in it yet. While it cannot be copied there the
+	// machine is kept, so the delete can be repeated.
+	if err := qemuInst.stopEmulator(); err != nil {
+		return &WrappedError{Msg: "failed to stop swtpm", Err: err}
 	}
 
 	// Update state to deleting
@@ -983,11 +1001,6 @@ func (o *QEMUOrchestrator) Delete(ctx context.Context, instanceID string) error 
 
 	// Logged like the other steps: a failure does not keep the machine.
 	_ = o.releasePorts(ctx, qemuInst.ports)
-
-	// Ensure swtpm is stopped
-	if err := qemuInst.stopEmulator(); err != nil {
-		o.logger.Warnf("Failed to stop swtpm for instance %s: %v", instanceID, err)
-	}
 
 	// Remove work directory. The TPM state is in the profile's vTPM bundle, which is kept.
 	if err := os.RemoveAll(qemuInst.instance.Config.WorkDir); err != nil {

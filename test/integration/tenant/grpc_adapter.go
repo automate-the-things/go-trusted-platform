@@ -467,6 +467,7 @@ func (a *GRPCAdapter) pbToTenantData(pb *platformv1.Tenant) *TenantData {
 		Name:        pb.GetName(),
 		DisplayName: pb.GetDisplayName(),
 		State:       a.pbToTenantState(pb.GetState()),
+		VRF:         pbVRFToData(pb.GetVrf()),
 		Labels:      pb.GetLabels(),
 		Annotations: pb.GetAnnotations(),
 	}

@@ -857,6 +857,50 @@ func TestOpenSOLConsole_Errors(t *testing.T) {
 	}
 }
 
+// solClient is a client whose console opens.
+type solClient struct{ *bmc.MockClient }
+
+func (c solClient) Console(context.Context) (*bmc.SOLSession, error) { return &bmc.SOLSession{}, nil }
+
+// The transcript's console is the machine's one console session until it is
+// closed, and a console that did not open holds nothing.
+func TestOpenSOLConsole_HoldsTheConsoleSession(t *testing.T) {
+	cfg := &bmc.Config{Address: "198.51.100.103"}
+	client := bmc.NewMockClient()
+	o := &Orchestrator{logger: orchTestLogger(), bmcFactory: &bmc.MockClientFactory{Client: client}}
+	for _, factory := range []*bmc.MockClientFactory{{Client: client}, {Err: bmc.ErrNilConfig{}}} {
+		o.bmcFactory = factory
+		if _, err := o.openSOLConsole(t.Context(), cfg); err == nil {
+			t.Fatal("the console must not open")
+		}
+		release, err := bmc.ClaimConsole(cfg)
+		if err != nil {
+			t.Fatalf("claim after a failed open: %v", err)
+		}
+		release()
+	}
+
+	o.bmcFactory = &bmc.MockClientFactory{ClientFn: func(*bmc.Config) (bmc.Client, error) { return solClient{client}, nil }}
+	console, err := o.openSOLConsole(t.Context(), cfg)
+	if err != nil {
+		t.Fatalf("openSOLConsole: %v", err)
+	}
+	if _, err := bmc.ClaimConsole(cfg); !errors.As(err, new(bmc.ErrConsoleInUse)) {
+		t.Errorf("claim during the boot = %v, want ErrConsoleInUse", err)
+	}
+	if _, err := o.openSOLConsole(t.Context(), cfg); !errors.As(err, new(bmc.ErrConsoleInUse)) {
+		t.Errorf("second console = %v, want ErrConsoleInUse", err)
+	}
+	if err := console.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	release, err := bmc.ClaimConsole(cfg)
+	if err != nil {
+		t.Fatalf("claim after the close: %v", err)
+	}
+	release()
+}
+
 func TestConsoleRecorder_BoundKeepsTheEnd(t *testing.T) {
 	o := &Orchestrator{logger: orchTestLogger()}
 	line := strings.Repeat("x", 1023) + "\n"

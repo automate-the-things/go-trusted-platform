@@ -808,9 +808,11 @@ sdk/go/services/bmc.CertificateInfo.SerialNumber field string
 sdk/go/services/bmc.CertificateInfo.Subject field string
 sdk/go/services/bmc.CertificateInfo.SubjectAlternativeNames field []string
 sdk/go/services/bmc.Client type struct
+sdk/go/services/bmc.Client.AttachConsole method (*Client) func(context.Context, uint64) (*Console, error)
 sdk/go/services/bmc.Client.CreateUser method (*Client) func(context.Context, uint64, *User, string) (uint32, error)
 sdk/go/services/bmc.Client.DeleteUser method (*Client) func(context.Context, uint64, uint32) error
 sdk/go/services/bmc.Client.DisableUser method (*Client) func(context.Context, uint64, uint32) error
+sdk/go/services/bmc.Client.DiscoverMACs method (*Client) func(context.Context, uint64) ([]string, error)
 sdk/go/services/bmc.Client.EnableUser method (*Client) func(context.Context, uint64, uint32) error
 sdk/go/services/bmc.Client.EnrollBMC method (*Client) func(context.Context, uint64, *EnrollOptions) (*EnrollResult, error)
 sdk/go/services/bmc.Client.GetBootDevice method (*Client) func(context.Context, uint64) (BootDevice, error)
@@ -833,6 +835,12 @@ sdk/go/services/bmc.Client.SetUserPassword method (*Client) func(context.Context
 sdk/go/services/bmc.Client.SetUserPrivilege method (*Client) func(context.Context, uint64, uint32, uint32, Privilege) error
 sdk/go/services/bmc.Client.UnmountISO method (*Client) func(context.Context, uint64) error
 sdk/go/services/bmc.Client.VirtualMediaStatus method (*Client) func(context.Context, uint64) (*VirtualMediaInfo, error)
+sdk/go/services/bmc.Console type struct
+sdk/go/services/bmc.Console.Close method (*Console) func() error
+sdk/go/services/bmc.Console.Read method (*Console) func([]byte) (int, error)
+sdk/go/services/bmc.Console.SendBreak method (*Console) func() error
+sdk/go/services/bmc.Console.Write method (*Console) func([]byte) (int, error)
+sdk/go/services/bmc.DiscoverMACsReplyWindow const = 15 * time.Minute
 sdk/go/services/bmc.EnrollOptions type struct
 sdk/go/services/bmc.EnrollOptions.DANEPublish field *bool
 sdk/go/services/bmc.EnrollOptions.DNSRegister field *bool
@@ -865,6 +873,16 @@ sdk/go/services/bmc.ErrCertificateFailed.Cause field error
 sdk/go/services/bmc.ErrCertificateFailed.Error method (*ErrCertificateFailed) func() string
 sdk/go/services/bmc.ErrCertificateFailed.ProfileID field uint64
 sdk/go/services/bmc.ErrCertificateFailed.Unwrap method (*ErrCertificateFailed) func() error
+sdk/go/services/bmc.ErrConsoleFailed type struct
+sdk/go/services/bmc.ErrConsoleFailed.Cause field error
+sdk/go/services/bmc.ErrConsoleFailed.Error method (*ErrConsoleFailed) func() string
+sdk/go/services/bmc.ErrConsoleFailed.ProfileID field uint64
+sdk/go/services/bmc.ErrConsoleFailed.Unwrap method (*ErrConsoleFailed) func() error
+sdk/go/services/bmc.ErrDiscoverMACsFailed type struct
+sdk/go/services/bmc.ErrDiscoverMACsFailed.Cause field error
+sdk/go/services/bmc.ErrDiscoverMACsFailed.Error method (*ErrDiscoverMACsFailed) func() string
+sdk/go/services/bmc.ErrDiscoverMACsFailed.ProfileID field uint64
+sdk/go/services/bmc.ErrDiscoverMACsFailed.Unwrap method (*ErrDiscoverMACsFailed) func() error
 sdk/go/services/bmc.ErrEnrollFailed type struct
 sdk/go/services/bmc.ErrEnrollFailed.Cause field error
 sdk/go/services/bmc.ErrEnrollFailed.Error method (*ErrEnrollFailed) func() string
@@ -1250,6 +1268,7 @@ sdk/go/services/ca.RenewCertificateResult type struct
 sdk/go/services/ca.RenewCertificateResult.NewCertificate field *Certificate
 sdk/go/services/ca.RenewCertificateResult.Status field *Status
 sdk/go/services/ca.RevocationReason type string
+sdk/go/services/ca.RevocationReasonAACompromise const RevocationReason = "AA_COMPROMISE"
 sdk/go/services/ca.RevocationReasonAffiliationChanged const RevocationReason = "AFFILIATION_CHANGED"
 sdk/go/services/ca.RevocationReasonCACompromise const RevocationReason = "CA_COMPROMISE"
 sdk/go/services/ca.RevocationReasonCertificateHold const RevocationReason = "CERTIFICATE_HOLD"
@@ -1257,6 +1276,7 @@ sdk/go/services/ca.RevocationReasonCessationOfOperation const RevocationReason =
 sdk/go/services/ca.RevocationReasonFromProto func(platformv1.RevocationReason) RevocationReason
 sdk/go/services/ca.RevocationReasonKeyCompromise const RevocationReason = "KEY_COMPROMISE"
 sdk/go/services/ca.RevocationReasonPrivilegeWithdrawn const RevocationReason = "PRIVILEGE_WITHDRAWN"
+sdk/go/services/ca.RevocationReasonRemoveFromCRL const RevocationReason = "REMOVE_FROM_CRL"
 sdk/go/services/ca.RevocationReasonSuperseded const RevocationReason = "SUPERSEDED"
 sdk/go/services/ca.RevocationReasonToProto func(RevocationReason) platformv1.RevocationReason
 sdk/go/services/ca.RevocationReasonUnspecified const RevocationReason = "UNSPECIFIED"
@@ -1572,6 +1592,7 @@ sdk/go/services/common.Pagination.Page field uint32
 sdk/go/services/common.Pagination.PageSize field uint32
 sdk/go/services/common.Pagination.SortBy field string
 sdk/go/services/common.Pagination.WithSort method (*Pagination) func(string, bool) *Pagination
+sdk/go/services/common.TimestampToTime func(*timestamppb.Timestamp) time.Time
 sdk/go/services/compute.AttestContainerParams type struct
 sdk/go/services/compute.AttestContainerParams.ID field string
 sdk/go/services/compute.AttestContainerParams.Nonce field []byte
@@ -1998,7 +2019,9 @@ sdk/go/services/compute.ListVMsResult.TotalItems field uint32
 sdk/go/services/compute.ListVMsResult.TotalPages field uint32
 sdk/go/services/compute.ListVMsResult.VMs field []*VM
 sdk/go/services/compute.LogEntry type struct
+sdk/go/services/compute.LogEntry.Level field string
 sdk/go/services/compute.LogEntry.Message field string
+sdk/go/services/compute.LogEntry.Metadata field map[string]string
 sdk/go/services/compute.LogEntry.Stream field string
 sdk/go/services/compute.LogEntry.Timestamp field time.Time
 sdk/go/services/compute.LogPage type struct
@@ -2678,6 +2701,7 @@ sdk/go/services/dns.ErrUpdateZoneFailed.Error method (*ErrUpdateZoneFailed) func
 sdk/go/services/dns.ErrUpdateZoneFailed.Name field string
 sdk/go/services/dns.ErrUpdateZoneFailed.Unwrap method (*ErrUpdateZoneFailed) func() error
 sdk/go/services/dns.NewClient func(transport.Adapter) (*Client, error)
+sdk/go/services/dns.ParseRecordType func(string) (platformv1.RecordType, bool)
 sdk/go/services/eab.Client type struct
 sdk/go/services/eab.Client.CleanupExpiredCredentials method (*Client) func(context.Context, string) (int32, error)
 sdk/go/services/eab.Client.CreateCredential method (*Client) func(context.Context, *platformv1.CreateEABCredentialRequest) (*platformv1.EABCredential, error)
@@ -4052,6 +4076,7 @@ sdk/go/services/kms.HashAlgorithmSHA3384 const HashAlgorithm = "SHA3-384"
 sdk/go/services/kms.HashAlgorithmSHA3512 const HashAlgorithm = "SHA3-512"
 sdk/go/services/kms.HashAlgorithmSHA384 const HashAlgorithm = "SHA-384"
 sdk/go/services/kms.HashAlgorithmSHA512 const HashAlgorithm = "SHA-512"
+sdk/go/services/kms.HashAlgorithmToProto func(HashAlgorithm) platformv1.HashAlgorithm
 sdk/go/services/kms.HashAlgorithmUnspecified const HashAlgorithm = "UNSPECIFIED"
 sdk/go/services/kms.HashResult type struct
 sdk/go/services/kms.HashResult.Algorithm field HashAlgorithm
@@ -6048,6 +6073,7 @@ sdk/go/services/tenant.Tenant.NetworkQuota field *NetworkQuota
 sdk/go/services/tenant.Tenant.State field TenantState
 sdk/go/services/tenant.Tenant.StorageQuota field *StorageQuota
 sdk/go/services/tenant.Tenant.UpdatedAt field time.Time
+sdk/go/services/tenant.Tenant.VRF field *VRF
 sdk/go/services/tenant.TenantInfo type struct
 sdk/go/services/tenant.TenantInfo.CreatedAt field time.Time
 sdk/go/services/tenant.TenantInfo.DisplayName field string
@@ -6081,6 +6107,9 @@ sdk/go/services/tenant.UserTenantInfo.Tenant field *TenantInfo
 sdk/go/services/tenant.UserTransportGRPC const UserTransportType
 sdk/go/services/tenant.UserTransportREST const UserTransportType
 sdk/go/services/tenant.UserTransportType type int
+sdk/go/services/tenant.VRF type struct
+sdk/go/services/tenant.VRF.L3VNI field uint32
+sdk/go/services/tenant.VRF.Name field string
 sdk/go/services/timeseries.AggregateAvg const = upstream.AggregateAvg
 sdk/go/services/timeseries.AggregateCount const = upstream.AggregateCount
 sdk/go/services/timeseries.AggregateFunction type = upstream.AggregateFunction
@@ -7432,6 +7461,7 @@ sdk/go/wire/quicwire.BGPStatusInfo.Uptime field int64
 sdk/go/wire/quicwire.BMCSubCreateUser const byte = 0x14
 sdk/go/wire/quicwire.BMCSubDeleteUser const byte = 0x15
 sdk/go/wire/quicwire.BMCSubDisableUser const byte = 0x19
+sdk/go/wire/quicwire.BMCSubDiscoverMACs const byte = 0x1A
 sdk/go/wire/quicwire.BMCSubEnableUser const byte = 0x18
 sdk/go/wire/quicwire.BMCSubEnroll const byte = 0x01
 sdk/go/wire/quicwire.BMCSubGetBootDevice const byte = 0x09

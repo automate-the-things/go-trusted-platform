@@ -16,6 +16,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"time"
 
@@ -116,6 +117,11 @@ func (a *zoneGatewayAdapter) ListNetworkZones(ctx context.Context, lifecycleRole
 
 // CreateNetworkZone creates a new trust zone.
 func (a *zoneGatewayAdapter) CreateNetworkZone(ctx context.Context, opts *quic.CreateNetworkZoneOptions) (*quic.NetworkZoneInfo, error) {
+	if opts != nil {
+		if err := checkQUICZoneOffset(opts.Offset); err != nil {
+			return nil, err
+		}
+	}
 	cfg := quicCreateOptsToZoneConfig(opts)
 	rec, restartRequired, err := a.zoneSvc.Create(ctx, cfg)
 	if err != nil {
@@ -126,6 +132,11 @@ func (a *zoneGatewayAdapter) CreateNetworkZone(ctx context.Context, opts *quic.C
 
 // UpdateNetworkZone updates an existing trust zone.
 func (a *zoneGatewayAdapter) UpdateNetworkZone(ctx context.Context, name string, opts *quic.UpdateNetworkZoneOptions) (*quic.NetworkZoneInfo, error) {
+	if opts != nil {
+		if err := checkQUICZoneOffset(opts.Offset); err != nil {
+			return nil, err
+		}
+	}
 	cfg := quicUpdateOptsToZoneConfig(name, opts)
 	rec, restartRequired, err := a.zoneSvc.Update(ctx, zone.Zone(name), cfg)
 	if err != nil {
@@ -196,7 +207,38 @@ func zoneRecordToQUICInfo(r *gateway.ZoneRecord, restartRequired bool) *quic.Net
 	return info
 }
 
+// errZoneOffsetOutsideBlock reports an offset above an environment block, as
+// the caller gave it.
+type errZoneOffsetOutsideBlock struct {
+	offset uint64
+}
+
+// Error names the range and the offset as given.
+func (e errZoneOffsetOutsideBlock) Error() string {
+	return fmt.Sprintf("zone offset must be between 0 and %d, got %d", zone.MaxOffset, e.offset)
+}
+
+// checkZoneOffset refuses an offset above an environment block: an offset is
+// narrower than the fields that carry it on the wire. Which offsets inside the
+// block a zone may take is the zone service's answer.
+func checkZoneOffset(offset uint64) error {
+	if offset > uint64(zone.MaxOffset) {
+		return errZoneOffsetOutsideBlock{offset: offset}
+	}
+	return nil
+}
+
+// checkQUICZoneOffset is checkZoneOffset with the QUIC status of an invalid
+// zone.
+func checkQUICZoneOffset(offset uint64) error {
+	if err := checkZoneOffset(offset); err != nil {
+		return quic.GatewayZoneError{Kind: quic.ErrGatewayZoneInvalid, Cause: err}
+	}
+	return nil
+}
+
 // quicCreateOptsToZoneConfig converts quic create options to zone.ZoneConfig.
+// The caller has checked the offset with checkQUICZoneOffset.
 func quicCreateOptsToZoneConfig(opts *quic.CreateNetworkZoneOptions) zone.ZoneConfig {
 	if opts == nil {
 		return zone.ZoneConfig{}
@@ -217,6 +259,7 @@ func quicCreateOptsToZoneConfig(opts *quic.CreateNetworkZoneOptions) zone.ZoneCo
 }
 
 // quicUpdateOptsToZoneConfig converts quic update options to zone.ZoneConfig.
+// The caller has checked the offset with checkQUICZoneOffset.
 func quicUpdateOptsToZoneConfig(name string, opts *quic.UpdateNetworkZoneOptions) zone.ZoneConfig {
 	cfg := zone.ZoneConfig{Name: zone.Zone(name)}
 	if opts == nil {
@@ -609,8 +652,8 @@ func (a *fullGatewayQUICAdapter) UpdateIPAMPool(ctx context.Context, poolID stri
 }
 
 // DeleteIPAMPool removes a pool. Returns ErrGatewayPoolNotFound if the pool
-// does not exist, and wraps ErrPoolHasAllocations as an internal error with
-// the original message so callers receive a meaningful response.
+// does not exist, and ErrGatewayPreconditionFailed with the allocator's message
+// if the pool still has allocations.
 func (a *fullGatewayQUICAdapter) DeleteIPAMPool(ctx context.Context, poolID string) error {
 	if poolID == "" {
 		return quic.ErrGatewayMissingPoolID
@@ -643,6 +686,11 @@ func (a *fullGatewayQUICAdapter) CreateNetworkZone(ctx context.Context, opts *qu
 	if a.zoneSvc == nil {
 		return nil, errGatewayFeatureNotConfigured
 	}
+	if opts != nil {
+		if err := checkQUICZoneOffset(opts.Offset); err != nil {
+			return nil, err
+		}
+	}
 	cfg := quicCreateOptsToZoneConfig(opts)
 	rec, restartRequired, err := a.zoneSvc.Create(ctx, cfg)
 	if err != nil {
@@ -655,6 +703,11 @@ func (a *fullGatewayQUICAdapter) CreateNetworkZone(ctx context.Context, opts *qu
 func (a *fullGatewayQUICAdapter) UpdateNetworkZone(ctx context.Context, name string, opts *quic.UpdateNetworkZoneOptions) (*quic.NetworkZoneInfo, error) {
 	if a.zoneSvc == nil {
 		return nil, errGatewayFeatureNotConfigured
+	}
+	if opts != nil {
+		if err := checkQUICZoneOffset(opts.Offset); err != nil {
+			return nil, err
+		}
 	}
 	cfg := quicUpdateOptsToZoneConfig(name, opts)
 	rec, restartRequired, err := a.zoneSvc.Update(ctx, zone.Zone(name), cfg)
@@ -701,9 +754,9 @@ func mapIPAMToQUICError(err error) error {
 		errors.Is(err, ipam.ErrPoolCIDROverlaps):
 		return quic.ErrGatewayPoolAlreadyExists
 	case errors.Is(err, ipam.ErrPoolHasAllocations):
-		// The QUIC handler maps this string through gatewayErrorResponse;
-		// wrap it so callers get an informative InternalError.
-		return quic.ErrGatewayPoolExhausted
+		// The pool must be emptied first: the same answer gRPC gives as
+		// FailedPrecondition.
+		return quic.ErrGatewayPreconditionDetail{Reason: err.Error()}
 	case errors.Is(err, ipam.ErrInvalidCIDR),
 		errors.Is(err, ipam.ErrInvalidGateway):
 		return quic.ErrGatewayInvalidPoolCIDR
