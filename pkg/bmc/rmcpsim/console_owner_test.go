@@ -424,3 +424,31 @@ func TestConsole_SendsUnacknowledgedOutputAgain(t *testing.T) {
 		t.Errorf("acknowledged output was sent again: %x", packet)
 	}
 }
+
+// A packet out of sequence is dropped with its acknowledgement, so the output
+// that waits is still sent again and a client that only reads gets all of it.
+func TestConsole_PacketOutOfSequenceKeepsTheOutputComing(t *testing.T) {
+	sim := newConsoleSim(t)
+	if code := command(t, sim, ownerSession, rmcpwire.CmdActivatePayload); code != ccSuccess {
+		t.Fatalf("Activate Payload = %#x", code)
+	}
+	sim.requestClient = &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 4000}
+	first := typed(t, sim, ownerSession, 1, "abc")
+	if got := typed(t, sim, ownerSession, 2, "de"); len(got) < solHeaderSize || got[0] != first[0] {
+		t.Fatalf("the second input was answered with %x, want output packet %d again", got, first[0])
+	}
+
+	if got := acknowledged(t, sim, 7, first[0], 3, "x"); got != nil {
+		t.Errorf("the packet out of sequence was answered with %x", got)
+	}
+	if sim.consoleDeadline().IsZero() {
+		t.Fatal("the output that waits is never sent again")
+	}
+	packet, _ := sim.resendConsole()
+	if got := reply(t, sim, ownerSession, packet); string(got) != "\x01\x02\x02\x00abc" {
+		t.Errorf("the output was sent again as %q", got)
+	}
+	if got := acknowledged(t, sim, 0, first[0], 3, ""); string(got) != "\x02\x02\x02\x00de" {
+		t.Errorf("the acknowledgement was answered with %q, want the rest of the output", got)
+	}
+}
