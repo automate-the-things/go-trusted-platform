@@ -344,8 +344,13 @@ The command reads the log in pages, up to its end, over every transport.
 `--follow` needs the `grpc` or `unix` transport and is refused on the others.
 The caller needs `container:read`.
 
-`--stdout` and `--stderr` both default to **true** — pass `--stdout=false` to
-suppress one; passing `--stdout` alone changes nothing.
+A followed log ends when the container ends, starts again or is removed.
+
+Both outputs are shown. `--stdout` or `--stderr` given alone shows that output
+only, so `--stderr` is the same as `--stdout=false`.
+
+The lines of a container have no times. `--since` therefore leaves out an output
+to which nothing was written from that time on, and shows the other in full.
 
 ```bash
 platformctl container logs "$CONTAINER_ID" --tail 100 --follow

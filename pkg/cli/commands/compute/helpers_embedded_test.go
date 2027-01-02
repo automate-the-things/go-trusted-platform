@@ -41,6 +41,8 @@ type fakeComputeServer struct {
 	stopReq    *platformv1.StopVMRequest
 	migrateReq *platformv1.MigrateVMRequest
 
+	getErr error // when set, GetVM fails with this error
+
 	deleteStatus *platformv1.Status
 
 	refuse string // when set, StartVM and StopVM answer without success and with this message
@@ -58,6 +60,9 @@ func (s *fakeComputeServer) CreateVM(_ context.Context, in *platformv1.CreateVMR
 
 func (s *fakeComputeServer) GetVM(_ context.Context, in *platformv1.GetVMRequest) (*platformv1.GetVMResponse, error) {
 	s.getReq = in
+	if s.getErr != nil {
+		return nil, s.getErr
+	}
 	if s.fail {
 		return nil, errFakeCompute
 	}

@@ -209,10 +209,12 @@ platformctl objectstorage copy docs:report.pdf archive:report.pdf --backend defa
 ```
 
 Keys take the form `namespace:path`. A list prints one row per object (`KEY`,
-`SIZE`, `CONTENT TYPE`, `VERSION`, `STATUS`, `MODIFIED AT`). The table does not
-show `next_cursor`; use `-o json` or `-o yaml` to page. On the embedded data
-plane `list` returns no cursor, so only `list-by-tag` and `list-tenant` can be
-paged, and the replication, archive and retention flags are stored but have no
+`SIZE`, `CONTENT TYPE`, `VERSION`, `STATUS`, `MODIFIED AT`). When more
+objects follow, a line on standard error gives the `--cursor` of the next page;
+`-o json` and `-o yaml` carry `has_more` and `next_cursor` instead. On the
+embedded data plane `list` returns no cursor, so only `list-by-tag` and
+`list-tenant` can be paged and the line for `list` says to raise `--limit`; the
+replication, archive and retention flags are stored but have no
 effect. A put or copy without `--backend` fails `INVALID_ARGUMENT`: the pinned
 go-quicbaas object store has no primary backend to choose
 ([../objectstorage/api.md §10](../objectstorage/api.md#10-limits-of-the-pinned-sdk)).

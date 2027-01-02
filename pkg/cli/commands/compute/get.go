@@ -18,6 +18,8 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 	computesvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/compute"
@@ -75,7 +77,10 @@ func runGet(flags *cli.CommonFlags, vmID string) error {
 	ctx := base.Context()
 	vm, err := sdkClient.GetVMDomain(ctx, vmID)
 	if err != nil {
-		return ErrVMNotFound{ID: vmID}
+		if status.Code(err) == codes.NotFound {
+			return ErrVMNotFound{ID: vmID}
+		}
+		return ErrVMOperationFailed{Operation: "get", ID: vmID, Err: err}
 	}
 
 	printer := base.Printer()

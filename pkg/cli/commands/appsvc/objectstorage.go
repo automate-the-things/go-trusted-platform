@@ -15,7 +15,9 @@ package appsvc
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -78,9 +80,32 @@ Examples:
 	return cmd
 }
 
-// objectListTable renders a listing page.
-func objectListTable(reply *platformv1.ListObjectsResponse) *cli.TableData {
-	return listTable(reply.GetObjects(), objectColumns...)
+// listObjects sends a list request and prints the page. In table form a page
+// that leaves objects out is followed by a line on standard error that says how
+// to get them; JSON and YAML output carries has_more and next_cursor.
+func listObjects[Q proto.Message](flags *cli.CommonFlags, failure string,
+	rpc func(platformv1.ObjectStorageServiceClient, context.Context, Q, ...grpc.CallOption) (*platformv1.ListObjectsResponse, error),
+	request Q) error {
+	var page *platformv1.ListObjectsResponse
+	err := call(flags, newObjectStorageClient, failure, rpc, request,
+		func(reply *platformv1.ListObjectsResponse) *cli.TableData {
+			page = reply
+			return listTable(reply.GetObjects(), objectColumns...)
+		})
+	if err != nil || !page.GetHasMore() {
+		return err
+	}
+	_, err = fmt.Fprintln(os.Stderr, "more objects follow: "+nextPage(page.GetNextCursor()))
+	return err
+}
+
+// nextPage says how to get the objects after cursor. The cursor is quoted for
+// the shell.
+func nextPage(cursor string) string {
+	if cursor == "" {
+		return "raise --limit to see them"
+	}
+	return "repeat the command with --cursor '" + strings.ReplaceAll(cursor, "'", `'\''`) + "'"
 }
 
 // putOptions are the flags of `objectstorage put`.
@@ -226,10 +251,9 @@ func newObjectListCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 	page := &pageOptions{}
 	cmd := newCommand(getFlags, "list", "List the objects under a key prefix", cobra.NoArgs,
 		func(flags *cli.CommonFlags, _ []string) error {
-			return call(flags, newObjectStorageClient, "failed to list the objects",
+			return listObjects(flags, "failed to list the objects",
 				platformv1.ObjectStorageServiceClient.ListObjects,
-				&platformv1.ListObjectsRequest{Prefix: prefix, TenantId: tenant, Limit: page.limit, Cursor: page.cursor, IncludeTags: tags},
-				objectListTable)
+				&platformv1.ListObjectsRequest{Prefix: prefix, TenantId: tenant, Limit: page.limit, Cursor: page.cursor, IncludeTags: tags})
 		})
 	f := cmd.Flags()
 	f.StringVar(&prefix, "prefix", "", "list only keys that start with this prefix")
@@ -264,12 +288,11 @@ func newObjectListByTagCommand(getFlags func() *cli.CommonFlags) *cobra.Command 
 	page := &pageOptions{}
 	cmd := newCommand(getFlags, "list-by-tag TAG VALUE", "List the objects whose tag has a value", cobra.ExactArgs(2),
 		func(flags *cli.CommonFlags, args []string) error {
-			return call(flags, newObjectStorageClient, "failed to list the objects by tag",
+			return listObjects(flags, "failed to list the objects by tag",
 				platformv1.ObjectStorageServiceClient.ListObjectsByTag,
 				&platformv1.ListObjectsByTagRequest{
 					TagName: args[0], TagValue: args[1], TenantId: tenant, Limit: page.limit, Cursor: page.cursor,
-				},
-				objectListTable)
+				})
 		})
 	addTenantFlag(cmd.Flags(), &tenant)
 	addPageFlags(cmd.Flags(), page)
@@ -281,10 +304,9 @@ func newObjectListTenantCommand(getFlags func() *cli.CommonFlags) *cobra.Command
 	page := &pageOptions{}
 	cmd := newCommand(getFlags, "list-tenant TENANT", "List the objects one tenant owns", cobra.ExactArgs(1),
 		func(flags *cli.CommonFlags, args []string) error {
-			return call(flags, newObjectStorageClient, "failed to list the tenant's objects",
+			return listObjects(flags, "failed to list the tenant's objects",
 				platformv1.ObjectStorageServiceClient.ListTenantObjects,
-				&platformv1.ListTenantObjectsRequest{TenantId: args[0], Limit: page.limit, Cursor: page.cursor, IncludeTags: tags},
-				objectListTable)
+				&platformv1.ListTenantObjectsRequest{TenantId: args[0], Limit: page.limit, Cursor: page.cursor, IncludeTags: tags})
 		})
 	cmd.Flags().BoolVar(&tags, "tags", false, "include each object's tags")
 	addPageFlags(cmd.Flags(), page)

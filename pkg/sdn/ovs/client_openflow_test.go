@@ -208,6 +208,10 @@ func TestCloseOpenFlowClient_Empty(t *testing.T) {
 type fakeSwitch struct {
 	dir    string
 	closed chan string
+
+	// beforeReply, when set before serve, runs before a message of this type
+	// is answered: a test holds the answer back by not returning from it.
+	beforeReply func(bridgeName string, msgType uint8)
 }
 
 // newFakeSwitch returns a switch without bridges, its sockets in dir.
@@ -251,9 +255,15 @@ func (f *fakeSwitch) handle(conn net.Conn, bridgeName string) {
 			return
 		}
 
+		if f.beforeReply != nil {
+			f.beforeReply(bridgeName, header.Type)
+		}
+
 		var reply []byte
 		var err error
 		switch header.Type {
+		case openflow.OFPTBarrierRequest:
+			reply, err = openflow.NewHeader(openflow.OFPTBarrierReply, openflow.HeaderSize, header.Xid).MarshalBinary()
 		case openflow.OFPTHello:
 			reply, err = openflow.NewHello(header.Xid).MarshalBinary()
 		case openflow.OFPTFeaturesRequest:
@@ -293,6 +303,88 @@ func startClientWithSwitch(t *testing.T) (*mockOVSDBServer, *Client, *fakeSwitch
 	return server, client, newFakeSwitch(client.ofSocketDir)
 }
 
+// holdFirstReply makes the switch hold back its first answer to a message of
+// this type from the bridge. The first channel closes when that message is
+// there; the switch answers it once the second one is closed.
+func (f *fakeSwitch) holdFirstReply(bridgeName string, msgType uint8) (<-chan struct{}, chan<- struct{}) {
+	held, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	f.beforeReply = func(name string, got uint8) {
+		if name != bridgeName || got != msgType {
+			return
+		}
+		first := false
+		once.Do(func() { first = true })
+		if first {
+			close(held)
+			<-release
+		}
+	}
+	return held, release
+}
+
+// openFlowClientResult is what getOpenFlowClient returned.
+type openFlowClientResult struct {
+	client *openflow.Client
+	err    error
+}
+
+// requestOpenFlowClient calls getOpenFlowClient in the background.
+func requestOpenFlowClient(ctx context.Context, c *Client, bridgeName string) <-chan openFlowClientResult {
+	done := make(chan openFlowClientResult, 1)
+	go func() {
+		ofClient, err := c.getOpenFlowClient(ctx, bridgeName)
+		done <- openFlowClientResult{client: ofClient, err: err}
+	}()
+	return done
+}
+
+// While a bridge connects, a second request for it waits only as long as its
+// own context allows, and a request for another bridge does not wait.
+func TestGetOpenFlowClient_WaitsOnlyForItsOwnBridge(t *testing.T) {
+	ctx := context.Background()
+	_, client, ofSwitch := startClientWithSwitch(t)
+	connecting, release := ofSwitch.holdFirstReply("br-slow", openflow.OFPTHello)
+	ofSwitch.serve(t, "br-slow")
+	ofSwitch.serve(t, "br-fast")
+	slow := requestOpenFlowClient(ctx, client, "br-slow")
+	<-connecting
+
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	_, err := client.getOpenFlowClient(canceled, "br-slow")
+	require.ErrorIs(t, err, context.Canceled)
+	_, err = client.getOpenFlowClient(ctx, "br-fast")
+	require.NoError(t, err)
+	assert.Empty(t, slow, "the request for br-slow is still connecting")
+
+	second := requestOpenFlowClient(ctx, client, "br-slow")
+	close(release)
+	first := <-slow
+	require.NoError(t, first.err)
+	shared := <-second
+	require.NoError(t, shared.err)
+	assert.Same(t, first.client, shared.client)
+}
+
+// A request that is connecting when the client disconnects fails, and its
+// connection is closed.
+func TestDisconnect_EndsAConnectingOpenFlowRequest(t *testing.T) {
+	_, client, ofSwitch := startClientWithSwitch(t)
+	connecting, release := ofSwitch.holdFirstReply("br-slow", openflow.OFPTHello)
+	ofSwitch.serve(t, "br-slow")
+	slow := requestOpenFlowClient(context.Background(), client, "br-slow")
+	<-connecting
+
+	require.NoError(t, client.Disconnect())
+	assert.Empty(t, slow, "Disconnect does not wait for the connecting request")
+	close(release)
+
+	require.ErrorIs(t, (<-slow).err, ErrConnectionClosed)
+	assert.Equal(t, "br-slow", <-ofSwitch.closed)
+	assert.Nil(t, cachedOpenFlowClient(client, "br-slow"))
+}
+
 // Disconnect closes the OpenFlow client of every bridge and its socket.
 func TestDisconnect_ClosesEveryOpenFlowClient(t *testing.T) {
 	_, client, ofSwitch := startClientWithSwitch(t)
@@ -307,6 +399,7 @@ func TestDisconnect_ClosesEveryOpenFlowClient(t *testing.T) {
 
 	require.NoError(t, client.Disconnect())
 
+	assert.Empty(t, client.ofClients)
 	for i, name := range bridges {
 		assert.Nil(t, cachedOpenFlowClient(client, name))
 		require.False(t, ofClients[i].IsConnected())

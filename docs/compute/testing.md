@@ -22,8 +22,9 @@ delete, retrieval and verification of the NitroTPM and Shielded VM endorsement
 key, Azure's Trusted Launch handling, and the capabilities a provider rejects
 with `ErrCapabilityNotSupported`.
 
-The provider tags are off by default (`WITH_*_COMPUTE ?= 0`), and no CI workflow
-sets them, so run these tests when you change a provider. Turn a provider on
+The provider tags are off by default (`WITH_*_COMPUTE ?= 0`). CI runs these
+tests with the tags on through `make test-compute-providers`, which `make
+test-race` calls. To run them while you change a provider, turn the provider on
 rather than typing a `-tags` list, which drops the codec tags:
 
 ```

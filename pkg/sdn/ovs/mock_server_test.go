@@ -50,6 +50,11 @@ type mockOVSDBServer struct {
 	// it: another client's write between a read and the transaction.
 	beforeWait func(db *mockDatabase)
 
+	// afterDelete, when set, runs once a transaction that deletes a row is
+	// applied and before its caller has the answer: what others do between
+	// the commit and the caller's next step.
+	afterDelete func()
+
 	// selectError, when set, names the error a select is answered with; an
 	// empty name lets the select through.
 	selectError func(op *Operation) string
@@ -325,6 +330,9 @@ func (s *mockOVSDBServer) handleTransact(params []interface{}) json.RawMessage {
 		if result.Error != "" {
 			break
 		}
+	}
+	if s.afterDelete != nil && deletesARow(params) {
+		s.afterDelete()
 	}
 
 	data, _ := json.Marshal(results)

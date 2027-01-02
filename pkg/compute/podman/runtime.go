@@ -124,10 +124,14 @@ type Runtime struct {
 
 // containerState tracks runtime state of a container
 type containerState struct {
-	ID         string
-	Name       string
-	Image      string
-	BundleDir  string
+	ID        string
+	Name      string
+	Image     string
+	BundleDir string
+
+	// mu guards PID, State, ExitCode, StartedAt and FinishedAt. The others do
+	// not change.
+	mu         sync.Mutex
 	PID        int
 	State      ContainerState
 	ExitCode   int
@@ -621,12 +625,25 @@ func (r *Runtime) StartContainer(ctx context.Context, id string) error {
 		"--bundle", state.BundleDir,
 		state.ID,
 	)
-	createCmd.Stdout = os.Stdout
-	createCmd.Stderr = os.Stderr
+	// The container inherits the outputs of create, so they are its log.
+	log, err := newStartLog(state.BundleDir)
+	if err != nil {
+		return NewContainerError(id, "logs", err)
+	}
+	defer func() {
+		if cerr := log.close(); cerr != nil {
+			r.logger.Warn("failed to close the container log", "id", id, "error", cerr)
+		}
+	}()
+	createCmd.Stdout = log.stdout
+	createCmd.Stderr = log.stderr
 
 	if err := createCmd.Run(); err != nil {
-		r.logger.Error("failed to create container with OCI runtime", "id", id, "error", err)
+		r.logger.Error("failed to create container with OCI runtime", "id", id, "error", err, "output", log.createError())
 		return NewContainerError(id, "create", err)
+	}
+	if err := log.keep(); err != nil {
+		return NewContainerError(id, "logs", err)
 	}
 
 	// Execute OCI runtime start
@@ -644,10 +661,12 @@ func (r *Runtime) StartContainer(ctx context.Context, id string) error {
 
 	// Get container PID
 	pid, _ := r.getContainerPID(ctx, state.ID)
+	now := time.Now()
+	state.mu.Lock()
 	state.PID = pid
 	state.State = ContainerStateRunning
-	now := time.Now()
 	state.StartedAt = &now
+	state.mu.Unlock()
 
 	r.logger.Info("started container", "id", id, "pid", pid)
 	return nil
@@ -710,9 +729,11 @@ func (r *Runtime) StopContainer(ctx context.Context, id string, timeout uint) er
 		}
 	}
 
-	state.State = ContainerStateStopped
 	now := time.Now()
+	state.mu.Lock()
+	state.State = ContainerStateStopped
 	state.FinishedAt = &now
+	state.mu.Unlock()
 
 	r.logger.Info("stopped container", "id", id)
 	return nil
@@ -824,7 +845,10 @@ func (r *Runtime) ListContainers(ctx context.Context, all bool) ([]*containerSta
 		}
 		seen[state.ID] = true
 
-		if all || state.State == ContainerStateRunning {
+		state.mu.Lock()
+		running := state.State == ContainerStateRunning
+		state.mu.Unlock()
+		if all || running {
 			result = append(result, state)
 		}
 		return true
@@ -845,8 +869,10 @@ func (r *Runtime) WaitContainer(ctx context.Context, id string) (int32, error) {
 	}
 
 	exitCode := r.getContainerExitCode(ctx, state.ID)
+	state.mu.Lock()
 	state.ExitCode = exitCode
 	state.State = ContainerStateExited
+	state.mu.Unlock()
 	return int32(exitCode), nil
 }
 

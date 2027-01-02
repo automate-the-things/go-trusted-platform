@@ -402,8 +402,9 @@ REST (through the gRPC service), QUIC and MCP, so validation and the
 auth-hierarchy behaviour are identical on every transport: the index's own
 public attributes select AUTHREAD / OWNERREAD / PPREAD. Index 0 and empty
 write data are `InvalidArgument`, a TPM with no transport is `Unavailable`,
-a read `size` of 0 reads the whole index, and a `size` past the end of the
-index stops at the end. Offsets are 16-bit: gRPC and REST refuse an `offset`
+a read `size` of 0 reads from `offset` to the end of the index, and a `size`
+past the end of the index stops at the end. A read `offset` at or past the end
+of the index is `InvalidArgument` (`tpmnv.ErrOffsetPastEnd`). Offsets are 16-bit: gRPC and REST refuse an `offset`
 above 65535 with `InvalidArgument` (`ErrNVOffsetOutOfRange`).
 The MCP tools take `index`, `size`, `offset` and `password` (read), `index`,
 `data`, `offset` and `password` (write), and `index` and `parent_password`

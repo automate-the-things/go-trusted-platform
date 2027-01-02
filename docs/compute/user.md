@@ -257,9 +257,9 @@ and is refused. Install one and restart the daemon.
 `container create` accepts those flags but does not apply them. See
 [Running a container](#running-a-container).
 
-**`--stdout` on `container logs` seems to do nothing.**
-It already defaults to true, as does `--stderr`. To suppress one, pass
-`--stdout=false`.
+**`container logs --stdout` does not show the errors.**
+`--stdout` or `--stderr` given alone shows that output only. Leave both out to
+see both.
 
 **A VM you created does not appear in `list`.**
 `list` shows only running VMs by default. Pass `--all`.

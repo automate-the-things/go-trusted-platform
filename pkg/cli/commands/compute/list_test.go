@@ -16,6 +16,7 @@ package compute
 import (
 	"bytes"
 	"errors"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -420,4 +421,25 @@ func TestRunList_Embedded_Errors(t *testing.T) {
 
 	flags, _ = embeddedFlags(&fakeComputeServer{}, cli.OutputFormat("xml"))
 	assertInvalidOutputFormat(t, runList(flags, &listOptions{}))
+}
+
+// A negative limit does not fit the request, so it is refused before the
+// command connects.
+func TestRunList_RefusesNegativeLimit(t *testing.T) {
+	for _, limit := range []int32{-1, math.MinInt32} {
+		srv := &fakeComputeServer{}
+		flags, _ := embeddedFlags(srv, cli.OutputFormatJSON)
+
+		err := runList(flags, &listOptions{pageSize: limit})
+		if srv.listReq != nil {
+			t.Errorf("limit %d reached the server as %d", limit, srv.listReq.GetPagination().GetPageSize())
+		}
+		var limitErr invalidLimitError
+		if !errors.As(err, &limitErr) || limitErr.Limit != limit {
+			t.Fatalf("limit %d: expected invalidLimitError, got %T: %v", limit, err, err)
+		}
+		if !strings.Contains(err.Error(), "--limit") {
+			t.Errorf("error %q does not name the flag", err)
+		}
+	}
 }
