@@ -14,6 +14,8 @@
 package arch
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,6 +25,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 )
 
 // platformdReady is what the entrypoints take for a successful first start.
@@ -61,14 +64,16 @@ exec mkfifo "$@"
 // at its descriptors, so the record does not depend on which of them is faster.
 // The server's background shell is held only after its redirections: a pipe that
 // it opens itself shows as one that the entrypoint did not open for it, or as
-// one that it does not share: dd sets O_APPEND (02000), which has no effect on a
-// read, on the standard input of the background shell, and the flag shows on the
-// entrypoint's descriptor only when both are the same open of the pipe.
+// one that it does not share: markInput sets O_APPEND (02000), which has no
+// effect on a read, on the standard input of the background shell, and the flag
+// shows on the entrypoint's descriptor only when both are the same open of the
+// pipe. The test binary sets it, because not every dd applies iflag=append to its
+// standard input. A mark that could not be set has its own line in the record.
 const lateReader = `set -T
 trap 'if [ "$BASH_SUBSHELL" -gt 0 ]; then
   if [ -z "$reader_held" ]; then
     reader_held=true
-    dd iflag=append count=0 status=none
+    MARK_INPUT=true "$MARK_INPUT_BIN" || echo "the input of this shell has no mark" >> "$READER_LOG"
     for fd in /proc/$$/fd/*; do
       if [ "$fd" -ef "$INIT_PIPE" ] && [ "${fd##*/}" != 3 ]; then
         reader_held=given
@@ -100,6 +105,39 @@ this shell reads the pipe
 // readerSharesPipe is the line for a reader whose standard input is a duplicate
 // of the descriptor that the entrypoint opened, not an open of its own.
 const readerSharesPipe = "this shell shares the descriptor of the entrypoint\n"
+
+// markInputEnv makes the test binary run markInput in place of the tests.
+const markInputEnv = "MARK_INPUT"
+
+func init() {
+	if os.Getenv(markInputEnv) == "" {
+		return
+	}
+	if err := markInput(); err != nil {
+		fmt.Fprintln(os.Stderr, "mark the standard input:", err)
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
+// markInput sets O_APPEND on the open file description of the standard input,
+// so every descriptor that shares it shows the flag, and checks that it is set.
+func markInput() error {
+	flags, err := unix.FcntlInt(0, unix.F_GETFL, 0)
+	if err != nil {
+		return err
+	}
+	if _, err = unix.FcntlInt(0, unix.F_SETFL, flags|unix.O_APPEND); err != nil {
+		return err
+	}
+	if flags, err = unix.FcntlInt(0, unix.F_GETFL, 0); err != nil {
+		return err
+	}
+	if flags&unix.O_APPEND == 0 {
+		return errors.New("O_APPEND is not set")
+	}
+	return nil
+}
 
 // localhostExample is one entrypoint of examples/docker/localhost, run on the
 // host with the container's paths below a temporary root.
@@ -168,11 +206,13 @@ func (e *localhostExample) requireNoPipeHandedOver() {
 // start runs the entrypoint in its own process group, which the test ends.
 func (e *localhostExample) start() {
 	e.t.Helper()
+	self, err := os.Executable()
+	require.NoError(e.t, err)
 	e.cmd = exec.Command("bash", filepath.Join(e.root, "entrypoint.sh"))
 	e.cmd.Env = append(os.Environ(), "TPM_SIMULATOR=false", "INIT_FAILURE="+e.initErr, "INIT_READY="+e.ready,
 		"PATH="+filepath.Join(e.root, "bin")+":"+os.Getenv("PATH"), "STUB_LOG="+filepath.Join(e.root, "calls.log"),
 		"BASH_ENV="+e.bashEnv, "INIT_PIPE="+filepath.Join(e.root, "tmp", "init.pipe"), "READER_LOG="+e.readerLog(),
-		"PIPE_FDS_LOG="+e.pipeFDsLog())
+		"PIPE_FDS_LOG="+e.pipeFDsLog(), "MARK_INPUT_BIN="+self)
 	output, err := os.Create(e.outputFile())
 	require.NoError(e.t, err)
 	defer func() { _ = output.Close() }()
