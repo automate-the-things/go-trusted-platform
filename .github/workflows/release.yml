@@ -16,14 +16,22 @@
 # write, packages: write and actions: read, on this job only) is the only
 # credential.
 #
-# #3146: the integration image is the one main's CI published for the tagged
-# commit. Its tag (`make -s it-image`) hashes the package keys APK_INDEX_SUM
-# and APT_REFRESH with the tree, and APT_REFRESH follows Debian's live
-# indexes, so the release never re-reads them: it downloads ci-it-keys, the
-# keys ci.yml's integration-image job recorded on main's run of this commit,
-# checks them (release-assets.sh it-keys) and names the image with them,
-# before the build can touch the checkout. No recorded keys, keys that name
-# another tag, or no such image on ghcr.io fails the release.
+# #3146: the integration image is the one main's CI named on its run of the
+# tagged commit. Its tag (`make -s it-image`) hashes the package keys
+# APK_INDEX_SUM and APT_REFRESH with the image's inputs, and APT_REFRESH
+# follows Debian's live indexes, so the release never re-reads them: it
+# downloads ci-it-keys, the keys ci.yml's integration-image job recorded on
+# main's run of this commit, checks them (release-assets.sh it-keys) and
+# names the image with them, before the build can touch the checkout. No
+# recorded keys, keys that name another tag, or no such image on ghcr.io
+# fails the release.
+# LOCAL (go-trusted-platform, #3154): the tag hashes the image's inputs
+# (the files `make -s it-base-tag` reads and the build arguments), not the
+# tree, so main publishes it once per input set: the image can come from an
+# earlier main commit with the same inputs, whose tree is its /workspace.
+# The release is never rebuilt; it names that commit, from the artifact
+# ci-it-source-<hash> publish-integration-image uploaded, in its log and
+# notes, or says the commit is unknown when the artifact has expired.
 name: Release
 
 on:
@@ -100,15 +108,35 @@ jobs:
           [ -n "$keys" ] || { echo "::error::no ci.yml run on main for $GITHUB_SHA recorded its integration image (artifact ci-it-keys); main's push CI names and publishes it"; exit 1; }
           scripts/release-assets.sh it-keys "$keys" >> "$GITHUB_ENV"
 
-      # Before the build: the tag hashes the checkout, so it is named on the
-      # tree main's CI hashed.
+      # Before the build: the tag hashes the image's input files in the
+      # checkout, so it is named on the tree main's CI named it on.
       - name: Load main's toolchain and integration images
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CI_CACHE_CLASS: main
         run: |
           scripts/ci-image-cache.sh pull toolchain || make docker-build-toolchain
-          scripts/ci-image-cache.sh pull it || { echo "::error::ghcr.io holds no integration image $(make -s it-image) for this commit; main's CI publishes it"; exit 1; }
+          scripts/ci-image-cache.sh pull it || { echo "::error::ghcr.io holds no integration image $(make -s it-image) for this commit's image inputs; main's CI publishes it once per input set"; exit 1; }
+
+      # LOCAL (go-trusted-platform, #3154): the main commit whose CI built
+      # and published the integration image this release names, from the
+      # artifact ci-it-source-<hash> of that run (no download: the
+      # artifacts API names the run's head commit). Only said, never
+      # rebuilt; an expired artifact leaves it unknown, with a warning.
+      - name: Name the main commit that built the integration image
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          hash=$(scripts/ci-image-cache.sh hash it)
+          built=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=ci-it-source-$hash&per_page=1" --jq '.artifacts[0].workflow_run.head_sha // empty' 2>/dev/null) || built=
+          if [ -n "$built" ]; then
+            echo "::notice title=integration-image::$(make -s it-image) was built by main commit $built"
+            echo "IT_SOURCE_COMMIT=$built" >> "$GITHUB_ENV"
+          else
+            echo "::warning title=integration-image::no ci-it-source-$hash artifact names the main commit that built $(make -s it-image) (it expires after 90 days)"
+            echo "IT_SOURCE_COMMIT=unknown" >> "$GITHUB_ENV"
+          fi
 
       - name: Build the release assets
         env:
@@ -120,10 +148,12 @@ jobs:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ steps.tag.outputs.version }}
         run: |
-          # make -s it-image hashes the diff and every untracked file
-          # .gitignore keeps: a build that left one names another tag.
+          # LOCAL (#3154): make -s it-image hashes the image's input files
+          # (go.mod, go.sum, the Dockerfile, ...), so a build that changed
+          # one names another tag, and the assets come from the tagged tree:
+          # any change to the checkout fails.
           dirty=$(git status --porcelain)
-          [ -z "$dirty" ] || { echo "::error::the build changed the checkout, so the integration image tag moved:"; printf '%s\n' "$dirty"; exit 1; }
+          [ -z "$dirty" ] || { echo "::error::the build changed the checkout, which the release assets and the integration image tag are named from:"; printf '%s\n' "$dirty"; exit 1; }
           scripts/release-assets.sh push-images "$VERSION" > "$RUNNER_TEMP/images"
 
       - name: Publish the GitHub release
@@ -140,6 +170,7 @@ jobs:
             echo
             echo "- SDK \`$sdk\`, npm integrity \`$integrity\`"
             while IFS= read -r image; do echo "- image \`$image\`"; done < "$RUNNER_TEMP/images"
+            echo "- the integration image was built by main commit \`$IT_SOURCE_COMMIT\` (#3154: one image per input set)"
             echo
             if [ -n "$prev" ]; then
               echo "### Changes since $prev"
