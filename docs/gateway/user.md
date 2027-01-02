@@ -931,6 +931,12 @@ load-balancer:
 Hairpin clients' connections reach the backend from the VIP address, not from
 the client's own; everyone else's keep the real client address.
 
+**ICMP errors about a VIP's connections are translated**, for IPv4 and in both
+directions. Path MTU discovery therefore works through a VIP: a link with a
+smaller MTU between the gateway and a client, or between the gateway and a
+backend, needs no setting. An ICMP error sent to a VIP about no known connection
+is dropped.
+
 **A backend `address:port` serves one VIP per protocol.** The gateway steers a
 backend's replies back to its VIP by that endpoint alone, so adding a VIP whose
 backend already serves another VIP of the same protocol is refused.

@@ -2225,6 +2225,7 @@ lifecycle. No packet traverses userspace.
 | Weighted backends | Select-group bucket weights (`weight`, default 1) |
 | Fail-closed | Zero healthy backends → bucketless group → new connections drop |
 | Reply translation | A backend's replies are reverse-translated so the client hears from the VIP |
+| ICMP errors | An error about a VIP connection is translated with it, in both directions, so path MTU discovery works through a VIP |
 | Hairpin | Clients on a `hairpin-prefixes` network are source-NATed to the VIP, so a backend on their segment answers through the gateway |
 | Recovery | Deterministic group IDs plus `GetGroupDesc` reconciliation on start |
 
@@ -2258,6 +2259,9 @@ table 20 (ct gate)   priority 260 per backend B:P of every VIP (reply divert):
                      priority 250 per VIP (request divert):
                        ip,nw_proto=P,nw_dst=VIP,tp_dst=PORT
                          -> load:MARK->reg1[16..31], ct(table=26,zone=Zconn,nat)
+                     priority 240 per ICMP error type T (3, 11, 12):
+                       reg1=0/0x1,icmp,icmp_type=T
+                         -> load:1->reg1[0], ct(commit,table=29,zone=Zhairpin,nat)
                      (the table-20 miss belongs to the base pipeline,
                       not to the load balancer)
 
@@ -2279,14 +2283,24 @@ table 28 (hairpin)   priority 200 per VIP per hairpin prefix H:
                          -> ct(zone=Zhairpin,nat,table=30)
                      priority 0 miss:                          -> goto_table:30
 
-table 29 (reply)     priority 200 per backend B:P (back from the hairpin zone):
+table 29 (reply)     priority 210 per ICMP error type T:
+                       ct_zone=Zhairpin,icmp,icmp_type=T
+                         -> ct(commit,table=29,zone=Zconn,nat)
+                     priority 200 per backend B:P (back from the hairpin zone):
                        ct_zone=Zhairpin,ip,nw_proto=P,nw_src=B,tp_src=P
                          -> ct(table=29,zone=Zconn,nat)
+                     priority 110 per ICMP error type T (from the client's side):
+                       ct_zone=Zconn,ct_state=+rel-rpl+trk,icmp,icmp_type=T
+                         -> ct(commit,table=30,zone=Zhairpin,nat)
+                     priority 110 (from the backend's side):
+                       ct_zone=Zconn,ct_state=+rel+rpl+trk,icmp -> goto_table:30
                      priority 100: ct_state=+est+rpl+trk       -> goto_table:30
+                     priority 90 per VIP address:
+                       ct_zone=Zconn,icmp,nw_dst=VIP           -> drop
                      priority 0 miss:                          -> resubmit(,20)
 ```
 
-The load balancer's table-20 diverts (250, 260) outrank every NAT divert
+The load balancer's table-20 diverts (240, 250, 260) outrank every NAT divert
 (SNAT 90, SNAT select 95, DNAT 200, static 210, hairpin 220 —
 `services/firewall/nat.go`), so a VIP flow is never captured by NAT first.
 Each subsystem tears down only its own flows, by its own cookie-masked delete,
@@ -2295,8 +2309,9 @@ never leaks into firewall verdicts.
 
 #### Address families
 
-The flows above are those of an IPv4 VIP. An IPv6 VIP has the same flows, with
-the same tables, priorities, zones and group range, and these names
+The flows above are those of an IPv4 VIP. An IPv6 VIP has the same flows except
+those of the [ICMP errors](#icmp-errors), which are for IPv4 only, with the same
+tables, priorities, zones and group range, and these names
 (`services/loadbalancer/family.go`):
 
 | IPv4 | IPv6 |
@@ -2406,6 +2421,35 @@ conntrack zone**, `Zhairpin`, which every VIP shares:
 Entries in `Zhairpin` are keyed by the backend address:port, which belongs to
 one VIP only, so sharing the zone between VIPs cannot collide.
 
+#### ICMP errors
+
+A router that cannot forward a packet answers its sender with an ICMP error,
+and path MTU discovery ([RFC 1191](../reference/icmp/rfc1191.txt)) depends on
+it. The header of an error names no port; the packet it quotes names the
+connection. A NAT must therefore translate both
+([RFC 5508](../reference/nat/rfc5508.txt)). Conntrack does it: it looks the
+quoted packet up in the zone it is given and translates the header and the
+quoted packet together. The flows are in `icmp.go`, for IPv4 and the types 3
+(destination unreachable), 11 (time exceeded) and 12 (parameter problem).
+
+| Error | Hairpin zone | Connection zone | Result |
+|---|---|---|---|
+| From the client's side, to the VIP | miss | `+rel-rpl` | Sent to the backend, which sees its own connection quoted. It goes through the hairpin zone once more, for a hairpin connection's source NAT |
+| From the backend's side, to the client | miss | `+rel+rpl` | Sent to the client from the VIP, with the client's own connection quoted |
+| From a hairpin connection's backend, to the VIP | hit | `+rel+rpl` | As above |
+| About no known connection, to a VIP | miss | miss | Dropped |
+| About no known connection, to another address | miss | miss | Back to the gate, marked, as the host's own traffic |
+
+**The lookups carry the `commit` flag.** Linux translates a packet that is
+related in the request direction, which is every error from the client's side,
+only when the action commits. The flag stores nothing here, because conntrack
+makes no entry for an ICMP error: an error creates, moves and ends no
+connection. An echo request would get an entry, so every flow with the flag
+matches one error type.
+
+The drop names an address and no port, so VIPs on one address share it. It goes
+with the last of them.
+
 #### Bucket action: commit, DNAT and recirculate in one step
 
 Group buckets carry **actions**, not instructions, so a bucket cannot
@@ -2468,8 +2512,11 @@ pins the bare `nat` argument of the table-20 divert.
   install takes back the group and any flows of the refused batch.
 - **SetBackends** installs the new set's flows (its reply diverts among them)
   before the group can select a new backend, and deletes the removed
-  backends' flows after it no longer can. A removed backend's established
-  connections stop being translated, as a removed VIP's do.
+  backends' flows after it no longer can. Then it removes the conntrack entries
+  of the removed backends' connections. A backend that is only unhealthy keeps
+  its connections.
+- **RemoveVIP** deletes the VIP's flows, then its group, then the conntrack
+  entries of its connections.
 - **Stop** cancels probing, strict-deletes the gate first (traffic falls back
   to the base pipeline), removes all LB flows in one cookie-masked delete,
   removes the groups and releases both conntrack zones.
@@ -2483,6 +2530,49 @@ lookups (`+est+trk -> goto_table:28 -> goto_table:30`, plus one lookup in the
 hairpin zone for a hairpin client) and are megaflow-cache and offload
 friendly. A backend's reply costs two conntrack lookups, the hairpin zone then
 the connection zone, each a recirculation.
+
+#### Connections of a removed VIP or backend
+
+The connections of a removed VIP or backend end with it. An entry left in
+conntrack would outlive them: the ICMP flows belong to no VIP, and would still
+translate an error about the old connection and send it on. `conntrack.go`
+selects the entries to remove. Every VIP shares the two zones, so neither zone
+is ever flushed.
+
+| Removed | In `Zconn` | In `Zhairpin` |
+|---|---|---|
+| A VIP | The original destination is the VIP's protocol, address and port | The original destination is one of its backends, and the replies go to the VIP |
+| A backend | The same, and the replies come from the backend | The same, for that backend |
+
+The entries go last, when no flow and no bucket can make a new one. An error
+from the client's side that arrives later is about no known connection. It is
+dropped while another VIP has the address, and is otherwise sent on
+untranslated. An error that the old backend sends to the client is that host's
+own traffic. It is not translated either, so it names the backend's address and
+matches no connection of the client.
+
+When a step fails, the call returns an `OpError` (operation `conntrack` for the
+entries), and `VIPStatus.RemovalPending` is set:
+
+- After a failed removal of a VIP, the VIP stays listed, without backends.
+  `RemoveVIP`, `Reconcile` and the next desired-config document complete the
+  removal. `AddVIP` and `SetBackends` complete it and install the VIP again.
+- After a failed removal of a backend, the new set already serves the VIP.
+  `SetBackends`, `Reconcile`, `RemoveVIP` and the next desired-config document
+  complete the removal.
+- No other VIP of the protocol can use the old backend until then
+  (`ErrBackendInUse`).
+
+Limits:
+
+- The switch drops its cached flows shortly after the OpenFlow flows are gone. A
+  connection that opens in that moment can still leave an entry.
+- The entries are removed from the kernel's table, which the kernel datapath
+  uses. The userspace datapath (`netdev`) has a table of its own.
+- `Stop` removes no entries, and `Start` none of a VIP that left the
+  configuration while gatewayd was down. They expire.
+- A desired-config document that changes a VIP's algorithm replaces the VIP, so
+  its connections end.
 
 #### Health probing
 
@@ -2520,17 +2610,22 @@ overrides the runtime bridge. The operator-facing example is in
 [user.md](user.md#load-balancing).
 
 The service needs the daemon-injected `GatewayRuntime` (flow controller, OVS
-client, group client, conntrack zone allocator), assembled by `gatewayd serve`
-from its `sdn:` section. Enabling `load-balancer:` without `sdn:` fails
+client, group client, conntrack zone allocator, conntrack table), assembled by
+`gatewayd serve` from its `sdn:` section. The conntrack table is the kernel's
+(`loadbalancer.NewKernelConntrack`), and removing an entry needs
+`CAP_NET_ADMIN`. Enabling `load-balancer:` without `sdn:` fails
 assembly with `ErrSDNRequiredForService`; a runtime-less `Start` fails with
 `ErrRuntimeMissing`. `gateway.Gateway` exposes `AddVIP`, `RemoveVIP`, `GetVIP`,
 `ListVIPs`, `SetVIPBackends` and `LBStatus`, plus the `LBHealth()` and
 `LBService()` accessors; with the service not running every one returns
 `ErrServiceNotActive`.
 
-`make integration-test-lb` runs two tests in the devcontainer against real
-Open vSwitch, kernel conntrack and network namespaces, with no platformd. Each
-covers IPv4 and IPv6, and a container without IPv6 fails them.
+`make integration-test-lb` runs three tests in the devcontainer against real
+Open vSwitch, kernel conntrack and network namespaces, with no platformd.
+`TestGatewayLoadBalancer_AnswersOnBothFamilies` and `TestGroupLoadBalancer` each
+cover IPv4 and IPv6, and a container without IPv6 fails them.
+`TestLoadBalancerICMP` (`test/integration/sdn/gateway_lb_icmp_test.go`) covers
+IPv4.
 
 `TestGatewayLoadBalancer_AnswersOnBothFamilies`
 (`test/integration/sdn/gateway_lb_families_test.go`) starts a `gateway.Gateway`
@@ -2545,7 +2640,8 @@ service alone, once per family, as the subtests `ipv4` and `ipv6`. The
 harness supplies only the table-0 hand-off and a table 30 that forwards a
 DNATed packet to its backend's port (and a hairpinned packet back out its
 ingress port). It deliberately supplies **no reply flow**, so a load balancer
-that failed to reverse-translate replies would fail the test. It asserts a TCP
+that failed to reverse-translate replies would fail the test.
+`TestGroupLoadBalancer` asserts a TCP
 exchange through a VIP, that a backend stays reachable directly on its service
 port, a hairpin handshake in which the backend sees the VIP as its peer, two
 services on one address reached from one source port, hairpin connections to
@@ -2560,6 +2656,17 @@ sending one. After the prober rebuilds the group, the test runs `ovs-appctl reva
 before it dials: the kernel keeps the megaflows that selected the old backend
 until a revalidator pass drops them, and an OpenFlow barrier does not wait for
 that.
+
+`TestLoadBalancerICMP` puts routers with a small MTU on the client's side, on
+the backend's side and in the gateway's host, and moves large transfers through
+them. It also sends errors of its own and compares what each end receives: addresses,
+ports and checksums. It asserts that an unknown
+error reaches no backend, that errors leave the conntrack entries as they were,
+that the host's own errors and echoes pass, and how many lookups one error takes.
+At the end it removes a backend, a VIP and a hairpin VIP, each with an open
+connection. It asserts that no entry of the connection is left in either zone,
+that a late error about it is translated for neither end, and that the
+connection to another service on the same address goes on.
 
 ## 5a. The overlay mode handler in `modes/`
 

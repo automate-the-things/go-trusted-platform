@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/loadbalancer"
 	gwstate "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/state"
 )
 
@@ -150,6 +151,74 @@ func TestApply_SameVersionIsANoOp(t *testing.T) {
 	require.NoError(t, gw.Apply(context.Background(), changed))
 	assert.Equal(t, applied, gw.DesiredConfigState().AppliedAt)
 	assert.Len(t, vipAddrs(gw), 2, "the same version must not be re-applied")
+}
+
+// TestApply_KeepsAVIPWithTheDefaultAlgorithm: a VIP of the document that names
+// no algorithm runs with the default, so the next revision of the document
+// does not replace it, which would end its connections.
+func TestApply_KeepsAVIPWithTheDefaultAlgorithm(t *testing.T) {
+	cfg := reconcileGatewayConfig()
+	gw := startGateway(t, cfg)
+	defer gw.Stop(context.Background())
+	require.NoError(t, gw.Apply(context.Background(), desiredDoc("rev-1")))
+	bridge := cfg.Runtime.OVS.(*fakeOVSClient)
+	table := cfg.Runtime.Conntrack.(*fakeConntrack)
+	// The first document removes the VIP of the gateway's own section.
+	deletes := len(bridge.strictDeletes)
+	table.matches = nil
+
+	require.NoError(t, gw.Apply(context.Background(), desiredDoc("rev-2")))
+
+	assert.Equal(t, "rev-2", gw.DesiredConfigState().Version, "the second document is applied, not skipped")
+	assert.Len(t, bridge.strictDeletes, deletes, "no flow is deleted")
+	assert.Empty(t, table.matches, "no conntrack entry is removed")
+}
+
+// TestApply_CompletesAFailedEntryRemoval: an apply that could not remove the
+// conntrack entries of a retired backend, or of a VIP, reports it, and the
+// same document applied again completes the removal.
+func TestApply_CompletesAFailedEntryRemoval(t *testing.T) {
+	refused := errors.New("conntrack table refused")
+	tests := []struct {
+		name   string
+		change func(*gwstate.DesiredLoadBalancer)
+		want   map[string]int
+		retire netip.AddrPort
+	}{
+		{"backend", func(lb *gwstate.DesiredLoadBalancer) { lb.VIPs[0].Backends = lb.VIPs[0].Backends[:1] },
+			map[string]int{"198.51.100.10:443": 1, "198.51.100.20:80": 1}, netip.MustParseAddrPort("198.51.100.106:8443")},
+		{"VIP", func(lb *gwstate.DesiredLoadBalancer) { lb.VIPs = lb.VIPs[:1] },
+			map[string]int{"198.51.100.10:443": 2}, netip.MustParseAddrPort("198.51.100.107:8080")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := reconcileGatewayConfig()
+			gw := startGateway(t, cfg)
+			defer gw.Stop(context.Background())
+			require.NoError(t, gw.Apply(context.Background(), desiredDoc("rev-1")))
+			table := cfg.Runtime.Conntrack.(*fakeConntrack)
+			next := desiredDoc("rev-2")
+			tt.change(next.LoadBalancer)
+
+			table.setErr(refused)
+			require.ErrorIs(t, gw.Apply(context.Background(), next), refused)
+			table.setErr(nil)
+			table.matches = nil
+			require.NoError(t, gw.Apply(context.Background(), next))
+
+			assert.Equal(t, tt.want, vipAddrs(gw))
+			assert.Contains(t, retiredDestinations(table.matches), tt.retire)
+		})
+	}
+}
+
+// retiredDestinations returns the original destination of every match.
+func retiredDestinations(matches []loadbalancer.EntryMatch) []netip.AddrPort {
+	out := make([]netip.AddrPort, 0, len(matches))
+	for _, match := range matches {
+		out = append(out, match.OrigDst)
+	}
+	return out
 }
 
 func TestApply_ContentVersionDrivesReapplyWhenUnset(t *testing.T) {

@@ -20,11 +20,11 @@
 // client is on a hairpin prefix. A backend's replies are steered by their
 // source address:port back through ct(nat) in the hairpin zone and then in
 // the connection zone (table 29), which reverses both translations, so the
-// client hears from the VIP it addressed. The two zones serve every VIP.
-// Selection is hash-based (OVS
-// dp_hash) and per-connection sticky through conntrack. See
-// docs/gateway/engineering.md ("The load balancer datapath") for the
-// table design.
+// client hears from the VIP it addressed. An ICMP error about a connection
+// takes the same zones and is translated with it (icmp.go). The two zones
+// serve every VIP. Selection is hash-based (OVS dp_hash) and per-connection
+// sticky through conntrack. See docs/gateway/engineering.md ("The load
+// balancer datapath") for the table design.
 package loadbalancer
 
 import (
@@ -189,6 +189,9 @@ type Deps struct {
 	// Groups programs OpenFlow select groups.
 	Groups ovs.GroupClient
 
+	// Conntrack removes the connections of a VIP or a backend that is gone.
+	Conntrack Conntrack
+
 	// Config is the load balancer configuration.
 	Config Config
 
@@ -210,6 +213,9 @@ func (d *Deps) validate() error {
 	if d.Groups == nil {
 		return ErrNilGroupClient
 	}
+	if d.Conntrack == nil {
+		return ErrNilConntrack
+	}
 	if d.Allocator == nil {
 		return ErrNilAllocator
 	}
@@ -222,6 +228,39 @@ type vipState struct {
 	groupID uint32
 	healthy map[netip.AddrPort]bool
 	flows   []zoneflows.FlowRule
+
+	// retired are the backends that no longer serve the VIP and whose
+	// conntrack entries are not removed yet, and staleFlows the flows that
+	// go before them. Both are empty unless a removal is running or failed.
+	retired    []netip.AddrPort
+	staleFlows []zoneflows.FlowRule
+
+	// removing says that the removal of the whole VIP has begun. Such a VIP
+	// has no backend but retired ones, and only its removal is left to do.
+	removing bool
+}
+
+// removalPending reports whether a removal has steps left.
+func (s *vipState) removalPending() bool {
+	return s.removing || len(s.retired) > 0 || len(s.staleFlows) > 0
+}
+
+// retire takes every backend that is not in keep out of the VIP's healthy
+// set and notes it for the removal of its entries; a retired backend that is
+// in keep serves the VIP again.
+func (s *vipState) retire(keep map[netip.AddrPort]bool) {
+	retired := slices.DeleteFunc(s.retired, func(backend netip.AddrPort) bool {
+		_, kept := keep[backend]
+		return kept
+	})
+	for backend := range s.healthy {
+		if _, kept := keep[backend]; !kept {
+			retired = append(retired, backend)
+		}
+	}
+	slices.SortFunc(retired, netip.AddrPort.Compare)
+	s.retired = retired
+	s.healthy = keep
 }
 
 // healthyBackends returns the backends currently marked healthy.
@@ -300,13 +339,13 @@ func (s *Service) gateRule() zoneflows.FlowRule {
 	}
 }
 
-// baseRules returns the table 26 conntrack verdicts, the table 28 miss and
-// the table 29 reply verdicts. Non-VIP traffic that the gate admitted to
-// table 20 continues to table 30 through the pipeline's own table-20 miss,
-// which no service installs (#614).
+// baseRules returns the table 26 conntrack verdicts, the table 28 miss, the
+// table 29 reply verdicts and the ICMP error flows. Non-VIP traffic that the
+// gate admitted to table 20 continues to table 30 through the pipeline's own
+// table-20 miss, which no service installs (#614).
 func (s *Service) baseRules() []zoneflows.FlowRule {
 	resubmitToGate := fmt.Sprintf("resubmit(,%d)", modes.TableCTGate)
-	return s.stamp([]zoneflows.FlowRule{
+	rules := []zoneflows.FlowRule{
 		{
 			Table:    int(modes.TableLoadBalancer),
 			Priority: prioLBInvalid,
@@ -354,7 +393,8 @@ func (s *Service) baseRules() []zoneflows.FlowRule {
 			Priority: prioLBReplyMiss,
 			Actions:  resubmitToGate,
 		},
-	})
+	}
+	return s.stamp(append(rules, s.icmpErrorRules()...))
 }
 
 // vipFlowRules builds every flow one VIP owns:
@@ -369,7 +409,9 @@ func (s *Service) baseRules() []zoneflows.FlowRule {
 //     reverses a hairpin connection's source NAT;
 //   - table 29: per backend, for a packet back from the hairpin zone,
 //     ct(nat) in the connection zone, which reverses the DNAT so the
-//     reply's source is the VIP.
+//     reply's source is the VIP;
+//   - table 29: for IPv4, the drop of an ICMP error sent to the VIP's address
+//     about no known connection, which VIPs on one address share.
 //
 // The hairpin flows match the mark: after the DNAT the packet's destination
 // is the backend, so the mark is what still says which VIP it is for. Both
@@ -437,6 +479,10 @@ func (s *Service) vipFlowRules(vip VIP, groupID uint32) []zoneflows.FlowRule {
 			},
 		)
 	}
+	// The ICMP error flows are for IPv4.
+	if family == familyIPv4 {
+		rules = append(rules, s.icmpErrorDropRule(vip.Address))
+	}
 	return s.stamp(rules)
 }
 
@@ -461,14 +507,15 @@ func (s *Service) groupMod(state *vipState) *openflow.GroupMod {
 
 // checkBackendsFreeLocked refuses backends any other VIP of the same
 // protocol already serves: a backend's replies are matched to their VIP by
-// source address:port alone. The caller holds s.mu.
+// source address:port alone. A retired backend is free once its entries are
+// gone. The caller holds s.mu.
 func (s *Service) checkBackendsFreeLocked(self vipKey, protocol string, backends []Backend) error {
 	for key, state := range s.vips {
 		if key == self || key.proto != protocol {
 			continue
 		}
 		for _, b := range backends {
-			if _, serves := state.healthy[b.addrPort()]; serves {
+			if _, serves := state.healthy[b.addrPort()]; serves || slices.Contains(state.retired, b.addrPort()) {
 				return ErrBackendInUse
 			}
 		}
@@ -505,11 +552,17 @@ func (s *Service) effectiveAlgorithm(vip VIP) string {
 // installVIPLocked allocates the VIP's group ID, programs the select group,
 // and installs the VIP flows. existingGroups
 // lists group IDs already present on the bridge (from Start recovery) so
-// the group is modified instead of re-added. The caller holds s.mu.
+// the group is modified instead of re-added. A VIP whose removal has begun is
+// removed first. The caller holds s.mu.
 func (s *Service) installVIPLocked(ctx context.Context, vip VIP, existingGroups map[uint32]struct{}) (err error) {
 	key := vip.key()
-	if _, exists := s.vips[key]; exists {
-		return ErrVIPExists
+	if state, exists := s.vips[key]; exists {
+		if !state.removing {
+			return ErrVIPExists
+		}
+		if err := s.removeVIPLocked(ctx, key); err != nil {
+			return err
+		}
 	}
 	if err := s.checkBackendsFreeLocked(key, vip.Protocol, vip.Backends); err != nil {
 		return err
@@ -564,7 +617,7 @@ func (s *Service) installVIPLocked(ctx context.Context, vip VIP, existingGroups 
 	flows := s.vipFlowRules(vip, groupID)
 	if err := s.deps.Controller.InstallFlows(s.cfg.Bridge, flows); err != nil {
 		// A batch that failed may still have installed some of its flows.
-		undo = append(undo, func() error { return s.deleteFlowsLocked(ctx, flows) })
+		undo = append(undo, func() error { return s.deleteFlowsLocked(ctx, s.withoutSharedDropLocked(key, flows)) })
 		return &OpError{Op: "install", Err: err}
 	}
 	state.flows = flows
@@ -578,14 +631,20 @@ func (s *Service) installVIPLocked(ctx context.Context, vip VIP, existingGroups 
 	return nil
 }
 
-// removeVIPLocked tears down a VIP's flows and group. The caller holds s.mu.
+// removeVIPLocked tears down a VIP's flows and group, and then the conntrack
+// entries of its connections, which the flows could renew. Each step can be
+// repeated: when one fails the VIP stays, without a backend, until another
+// call gets to the end. The caller holds s.mu.
 func (s *Service) removeVIPLocked(ctx context.Context, key vipKey) error {
 	state, exists := s.vips[key]
 	if !exists {
 		return ErrVIPNotFound
 	}
+	state.removing = true
+	state.vip.Backends = nil
+	state.retire(nil)
 
-	if err := s.deleteFlowsLocked(ctx, state.flows); err != nil {
+	if err := s.deleteFlowsLocked(ctx, s.withoutSharedDropLocked(key, slices.Concat(state.flows, state.staleFlows))); err != nil {
 		return err
 	}
 
@@ -593,7 +652,30 @@ func (s *Service) removeVIPLocked(ctx context.Context, key vipKey) error {
 		return &OpError{Op: "group-delete", Err: err}
 	}
 
+	if err := s.deps.Conntrack.DeleteEntries(ctx, s.vipEntries(key, state.retired)); err != nil {
+		return &OpError{Op: "conntrack", Err: err}
+	}
+
 	delete(s.vips, key)
+	return nil
+}
+
+// finishRetirementLocked removes what is left of the backends that no longer
+// serve an installed VIP: their flows, and then the conntrack entries of
+// their connections, which the flows could renew. The group must not select
+// them any more. The caller holds s.mu.
+func (s *Service) finishRetirementLocked(ctx context.Context, key vipKey, state *vipState) error {
+	if err := s.deleteFlowsLocked(ctx, state.staleFlows); err != nil {
+		return err
+	}
+	state.staleFlows = nil
+	if len(state.retired) == 0 {
+		return nil
+	}
+	if err := s.deps.Conntrack.DeleteEntries(ctx, s.backendEntries(key, state.retired)); err != nil {
+		return &OpError{Op: "conntrack", Err: err}
+	}
+	state.retired = nil
 	return nil
 }
 
@@ -869,7 +951,10 @@ func (s *Service) AddVIP(ctx context.Context, vip VIP) error {
 }
 
 // RemoveVIP tears down the VIP identified by protocol and address:port.
-// Established connections lose their divert flow and stop being translated.
+// Established connections lose their divert flow and stop being translated,
+// and their conntrack entries are removed, so that no late ICMP error about
+// one is forwarded. After an error the VIP is still listed, without a
+// backend and with RemovalPending, and another call completes the removal.
 func (s *Service) RemoveVIP(ctx context.Context, protocol string, addr netip.AddrPort) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -913,8 +998,11 @@ func (s *Service) ListVIPs() []VIPStatus {
 // map re-seeded (new backends start healthy; the prober demotes
 // unreachable ones). The new flows go in before the group can select a new
 // backend, and the flows of removed backends come out after it no longer
-// can; a removed backend's established connections stop being translated,
-// as a removed VIP's do.
+// can; a removed backend's established connections stop being translated and
+// their conntrack entries are removed, as a removed VIP's are. When only that
+// removal fails, the new set serves the VIP and RemovalPending is set; another
+// call, or Reconcile, completes it. A VIP whose own removal did not finish is
+// removed to the end and installed again with the backends.
 func (s *Service) SetBackends(ctx context.Context, protocol string, addr netip.AddrPort, backends []Backend) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -936,6 +1024,13 @@ func (s *Service) SetBackends(ctx context.Context, protocol string, addr netip.A
 	if err := s.checkBackendsFreeLocked(key, protocol, backends); err != nil {
 		return err
 	}
+	if state.removing {
+		if err := s.installVIPLocked(ctx, candidate, nil); err != nil {
+			return err
+		}
+		s.lastReconcile = time.Now()
+		return nil
+	}
 	flows := s.vipFlowRules(candidate, state.groupID)
 	if err := s.deps.Controller.InstallFlows(s.cfg.Bridge, flows); err != nil {
 		return &OpError{Op: "install", Err: err}
@@ -951,12 +1046,13 @@ func (s *Service) SetBackends(ctx context.Context, protocol string, addr netip.A
 		}
 	}
 
-	prevVIP, prevHealthy := state.vip, state.healthy
+	prevVIP, prevHealthy, prevRetired := state.vip, state.healthy, slices.Clone(state.retired)
 	state.vip = candidate
-	state.healthy = healthy
+	state.retire(healthy)
 	if err := s.deps.Groups.ModifyGroup(ctx, s.cfg.Bridge, s.groupMod(state)); err != nil {
 		state.vip = prevVIP
 		state.healthy = prevHealthy
+		state.retired = prevRetired
 		// The old backends' flows are all still installed; only the new
 		// ones' reply diverts have to come back out.
 		if delErr := s.deleteFlowsLocked(ctx, staleFlows(flows, state.flows)); delErr != nil {
@@ -964,10 +1060,11 @@ func (s *Service) SetBackends(ctx context.Context, protocol string, addr netip.A
 		}
 		return &OpError{Op: "group-modify", Err: err}
 	}
-	if err := s.deleteFlowsLocked(ctx, staleFlows(state.flows, flows)); err != nil {
+	state.staleFlows = staleFlows(slices.Concat(state.staleFlows, state.flows), flows)
+	state.flows = flows
+	if err := s.finishRetirementLocked(ctx, key, state); err != nil {
 		return err
 	}
-	state.flows = flows
 	s.lastReconcile = time.Now()
 	return nil
 }
@@ -1050,7 +1147,8 @@ func (s *Service) SetBackendHealth(ctx context.Context, protocol string, addr ne
 // Reconcile re-converges the datapath against the in-memory VIP set:
 // scaffolding and VIP flows are re-installed (OFPFC_ADD replaces identical
 // match+priority entries) and every select group is rebuilt from its
-// current healthy set.
+// current healthy set. A removal of a VIP or a backend that failed before is
+// completed after that.
 func (s *Service) Reconcile(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1061,7 +1159,9 @@ func (s *Service) Reconcile(ctx context.Context) error {
 
 	rules := s.baseRules()
 	for _, state := range s.vips {
-		rules = append(rules, state.flows...)
+		if !state.removing {
+			rules = append(rules, state.flows...)
+		}
 	}
 	rules = append(rules, s.gateRule())
 	if err := s.deps.Controller.InstallFlows(s.cfg.Bridge, rules); err != nil {
@@ -1069,9 +1169,28 @@ func (s *Service) Reconcile(ctx context.Context) error {
 	}
 
 	for _, state := range s.vips {
+		if state.removing {
+			continue
+		}
 		if err := s.deps.Groups.ModifyGroup(ctx, s.cfg.Bridge, s.groupMod(state)); err != nil {
 			return &OpError{Op: "reconcile", Err: err}
 		}
+	}
+
+	var pending []error
+	for key, state := range s.vips {
+		var err error
+		if state.removing {
+			err = s.removeVIPLocked(ctx, key)
+		} else {
+			err = s.finishRetirementLocked(ctx, key, state)
+		}
+		if err != nil {
+			pending = append(pending, err)
+		}
+	}
+	if len(pending) > 0 {
+		return &OpError{Op: "reconcile", Err: errors.Join(pending...)}
 	}
 
 	s.lastReconcile = time.Now()
@@ -1111,10 +1230,11 @@ func (s *Service) statusLocked(state *vipState) VIPStatus {
 	vip := state.vip
 	vip.Algorithm = s.effectiveAlgorithm(vip)
 	status := VIPStatus{
-		VIP:      vip,
-		CTZone:   s.connectionZone,
-		GroupID:  state.groupID,
-		Backends: make([]BackendStatus, 0, len(state.vip.Backends)),
+		VIP:            vip,
+		CTZone:         s.connectionZone,
+		GroupID:        state.groupID,
+		RemovalPending: state.removalPending(),
+		Backends:       make([]BackendStatus, 0, len(state.vip.Backends)),
 	}
 	for _, b := range state.vip.Backends {
 		status.Backends = append(status.Backends, BackendStatus{

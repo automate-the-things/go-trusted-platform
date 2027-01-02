@@ -451,6 +451,7 @@ func testGroupLoadBalancer(t *testing.T, fam lbFamily) {
 		Controller: controller,
 		OVS:        client,
 		Groups:     client,
+		Conntrack:  loadbalancer.NewKernelConntrack(),
 		Config: loadbalancer.Config{
 			Bridge:              bridge.name,
 			HealthCheckInterval: 300 * time.Millisecond,

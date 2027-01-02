@@ -22,6 +22,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ct"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/loadbalancer"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/openflow"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy"
@@ -147,6 +148,7 @@ func buildGatewayRuntime(ctx context.Context, sdnCfg *sdn.Config, matrixService 
 		Controller: controller,
 		OVS:        client,
 		Groups:     client,
+		Conntrack:  loadbalancer.NewKernelConntrack(),
 		Bridge:     sdnCfg.OVS.Bridge,
 		Zones:      zonesFn,
 		Networks:   networksFn,

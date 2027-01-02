@@ -25,6 +25,12 @@ The standards are copied verbatim and never edited; a new revision replaces its 
 |---|---|---|---|
 | [csi/spec.md](csi/spec.md) | Container Storage Interface (CSI) | v1.14.0, 17 November 2026 | planned, row `kubernetes-csi`; see [csi/README.md](csi/README.md) |
 
+## ICMP
+
+| File | Title | Revision | Implemented in |
+|---|---|---|---|
+| [icmp/rfc1191.txt](icmp/rfc1191.txt) | Path MTU Discovery | RFC 1191, November 1990 | the hosts' kernels; `pkg/sdn/gateway/services/loadbalancer/icmp.go` passes its errors through a VIP |
+
 ## Kubernetes
 
 | File | Title | Revision | Implemented in |
@@ -39,7 +45,7 @@ The standards are copied verbatim and never edited; a new revision replaces its 
 |---|---|---|---|
 | [nat/rfc4787.txt](nat/rfc4787.txt) | Network Address Translation (NAT) Behavioral Requirements for Unicast UDP | RFC 4787, January 2007 | planned, row `tenant` ([plan 301](../plans/301.md)) |
 | [nat/rfc5382.txt](nat/rfc5382.txt) | NAT Behavioral Requirements for TCP | RFC 5382, October 2008 | planned, row `tenant` ([plan 301](../plans/301.md)) |
-| [nat/rfc5508.txt](nat/rfc5508.txt) | NAT Behavioral Requirements for ICMP | RFC 5508, April 2009 | planned, row `tenant` ([plan 301](../plans/301.md)) |
+| [nat/rfc5508.txt](nat/rfc5508.txt) | NAT Behavioral Requirements for ICMP | RFC 5508, April 2009 | `pkg/sdn/gateway/services/loadbalancer/icmp.go` (ICMP errors about a VIP's connections, IPv4); planned, row `tenant` ([plan 301](../plans/301.md)) |
 | [nat/rfc6888.txt](nat/rfc6888.txt) | Common Requirements for Carrier-Grade NATs (CGNs) | RFC 6888, April 2013 | planned, row `tenant` ([plan 301](../plans/301.md)) |
 | [nat/rfc7857.txt](nat/rfc7857.txt) | Updates to Network Address Translation (NAT) Behavioral Requirements | RFC 7857, April 2016 | planned, row `tenant` ([plan 301](../plans/301.md)) |
 
