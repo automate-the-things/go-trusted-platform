@@ -1,0 +1,50 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package device
+
+import (
+	"context"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
+)
+
+// newAliasNodes returns the services of tenant-a and tenant-b over one store.
+func newAliasNodes(t *testing.T) (*quicbaas.MockStorage, nodeServices, nodeServices) {
+	t.Helper()
+	storage := quicbaas.NewMockStorage()
+	require.NoError(t, storage.Start(context.Background()))
+	return storage, newNodeServices(t, storage, "tenant-a", func() {}), newNodeServices(t, storage, "tenant-b", func() {})
+}
+
+// TestTenantTemplates_APickInUseLeavesNoGapInTheIDs verifies that the IDs the
+// platform hands out before and after a save follow each other, whether or not
+// the picked template ID is another tenant's.
+func TestTenantTemplates_APickInUseLeavesNoGapInTheIDs(t *testing.T) {
+	ctx := context.Background()
+	_, a, b := newAliasNodes(t)
+	require.NoError(t, a.templates.Save(ctx, &entities.DeviceTemplate{ID: 7, Name: "of a"}))
+
+	const counter = uint64(1)<<32 - 1
+	for name, id := range map[string]uint64{"a free ID": 8, "another tenant's ID": 7} {
+		before := device.NewID() & counter
+		require.NoError(t, b.templates.Save(ctx, &entities.DeviceTemplate{ID: id, Name: name}))
+		assert.Equal(t, before+1, device.NewID()&counter, name)
+	}
+}
