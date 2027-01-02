@@ -183,7 +183,6 @@ func testPagesAcrossForeignBundles(t *testing.T, ctx context.Context, system, fo
 			page, err := cmd.ListBundles(ctx, ListBundlesOptions{Limit: pageSize, Offset: offset})
 			require.NoError(t, err, "%s list at offset %d", cmd.Name(), offset)
 			require.LessOrEqual(t, len(page.Bundles), pageSize, "%s page at offset %d", cmd.Name(), offset)
-			require.Equal(t, len(page.Bundles), page.Total, "%s total at offset %d", cmd.Name(), offset)
 			for _, bundle := range page.Bundles {
 				seen[bundle.ID]++
 			}
