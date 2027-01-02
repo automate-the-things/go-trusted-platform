@@ -153,7 +153,7 @@ func (d *GenericDAO[E]) Save(ctx context.Context, entity E) error {
 	ctx, cancel := context.WithTimeout(ctx, d.requestTimeout)
 	defer cancel()
 
-	if err := d.storage.Put(ctx, d.entityType, entity.EntityID(), data, d.shardID); err != nil {
+	if err := d.write(ctx, entity.EntityID(), data); err != nil {
 		return err
 	}
 
@@ -204,7 +204,7 @@ func (d *GenericDAO[E]) Delete(ctx context.Context, entity E) error {
 	ctx, cancel := context.WithTimeout(ctx, d.requestTimeout)
 	defer cancel()
 
-	if err := d.storage.Delete(ctx, d.entityType, id, d.shardID); err != nil {
+	if err := d.remove(ctx, id); err != nil {
 		return err
 	}
 

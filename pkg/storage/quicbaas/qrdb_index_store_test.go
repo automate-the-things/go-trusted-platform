@@ -164,6 +164,29 @@ func (s *indexServingStore[I]) Delete(_ context.Context, key string) error {
 	return nil
 }
 
+func (s *indexServingStore[I]) CompareAndSwap(_ context.Context, key string, expected, next []byte) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if current, ok := s.data[key]; !ok || !bytes.Equal(current, expected) {
+		return false, nil
+	}
+	if err := s.checkUnique(key, next); err != nil {
+		return false, err
+	}
+	s.data[key] = bytes.Clone(next)
+	return true, nil
+}
+
+func (s *indexServingStore[I]) CompareAndDelete(_ context.Context, key string, expected []byte) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if current, ok := s.data[key]; !ok || !bytes.Equal(current, expected) {
+		return false, nil
+	}
+	delete(s.data, key)
+	return true, nil
+}
+
 func (s *indexServingStore[I]) sortedKeys(prefix string) []string {
 	keys := make([]string, 0, len(s.data))
 	for k := range s.data {
