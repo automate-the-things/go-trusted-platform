@@ -1323,6 +1323,36 @@ func (r *TransitRoute) Validate() error {
 	return nil
 }
 
+// ResetDirection says which side of a session a soft reset evaluates again.
+// A hard reset ends the session, so it has no direction.
+type ResetDirection uint8
+
+const (
+	// ResetBoth evaluates the received and the advertised routes again.
+	ResetBoth ResetDirection = iota
+	// ResetInbound evaluates the received routes against the import policy
+	// again.
+	ResetInbound
+	// ResetOutbound evaluates the advertised routes against the export policy
+	// again: it sends what the policy now accepts and withdraws what it now
+	// rejects.
+	ResetOutbound
+)
+
+// String returns the direction's name.
+func (d ResetDirection) String() string {
+	switch d {
+	case ResetBoth:
+		return "both"
+	case ResetInbound:
+		return "inbound"
+	case ResetOutbound:
+		return "outbound"
+	default:
+		return "unknown"
+	}
+}
+
 // Event represents a BGP event.
 type Event struct {
 	Type          EventType

@@ -60,6 +60,9 @@ type mockBGPServer struct {
 
 	// Callback for watch events
 	watchCallback func(*api.WatchEventResponse)
+
+	// resets are the ResetPeer requests in order.
+	resets []*api.ResetPeerRequest
 }
 
 func newMockBGPServer() *mockBGPServer {
@@ -205,9 +208,10 @@ func (m *mockBGPServer) ResetPeer(ctx context.Context, req *api.ResetPeerRequest
 		return m.resetPeerErr
 	}
 
-	if _, exists := m.peers[req.Address]; !exists {
+	if _, exists := m.peers[req.Address]; !exists && req.Address != "all" {
 		return errors.New("peer not found")
 	}
+	m.resets = append(m.resets, req)
 	return nil
 }
 
@@ -921,7 +925,7 @@ func TestResetPeer(t *testing.T) {
 	peerAddr := netip.MustParseAddr("198.51.100.2")
 
 	// Test reset when not started
-	err = speaker.ResetPeer(ctx, peerAddr, false)
+	err = speaker.ResetPeer(ctx, peerAddr, false, ResetBoth)
 	if !errors.Is(err, ErrSpeakerNotStarted) {
 		t.Errorf("expected ErrSpeakerNotStarted, got: %v", err)
 	}
@@ -939,7 +943,7 @@ func TestResetPeer(t *testing.T) {
 	}()
 
 	// Test reset with invalid address
-	err = speaker.ResetPeer(ctx, netip.Addr{}, false)
+	err = speaker.ResetPeer(ctx, netip.Addr{}, false, ResetBoth)
 	if !errors.Is(err, ErrInvalidPeerAddress) {
 		t.Errorf("expected ErrInvalidPeerAddress, got: %v", err)
 	}
@@ -948,16 +952,54 @@ func TestResetPeer(t *testing.T) {
 	mock.addMockPeer("198.51.100.2", 65002, api.PeerState_SESSION_STATE_ESTABLISHED)
 
 	// Test hard reset
-	err = speaker.ResetPeer(ctx, peerAddr, false)
+	err = speaker.ResetPeer(ctx, peerAddr, false, ResetBoth)
 	if err != nil {
 		t.Fatalf("failed to hard reset peer: %v", err)
 	}
 
 	// Test soft reset
-	err = speaker.ResetPeer(ctx, peerAddr, true)
+	err = speaker.ResetPeer(ctx, peerAddr, true, ResetBoth)
 	if err != nil {
 		t.Fatalf("failed to soft reset peer: %v", err)
 	}
+}
+
+// A soft reset names the direction it was asked for, a hard reset names none,
+// and a direction the speaker does not know resets nothing.
+func TestResetPeer_Direction(t *testing.T) {
+	ctx := context.Background()
+	mock := newMockBGPServer()
+	speaker, err := NewSpeaker(speakerTestConfig(), speakerTestLogger(), WithBGPServer(mock))
+	require.NoError(t, err)
+	require.NoError(t, speaker.Start(ctx))
+	t.Cleanup(func() { assert.NoError(t, speaker.Stop(ctx)) })
+	mock.addMockPeer("198.51.100.2", 65002, api.PeerState_SESSION_STATE_ESTABLISHED)
+	peer := netip.MustParseAddr("198.51.100.2")
+
+	for direction, want := range map[ResetDirection]api.ResetPeerRequest_Direction{
+		ResetBoth:     api.ResetPeerRequest_DIRECTION_BOTH,
+		ResetInbound:  api.ResetPeerRequest_DIRECTION_IN,
+		ResetOutbound: api.ResetPeerRequest_DIRECTION_OUT,
+	} {
+		t.Run(direction.String(), func(t *testing.T) {
+			mock.resets = nil
+			require.NoError(t, speaker.ResetPeer(ctx, peer, true, direction))
+			require.Len(t, mock.resets, 1)
+			assert.True(t, mock.resets[0].GetSoft())
+			assert.Equal(t, want, mock.resets[0].GetDirection())
+
+			mock.resets = nil
+			require.NoError(t, speaker.ResetPeer(ctx, peer, false, direction))
+			require.Len(t, mock.resets, 1)
+			assert.False(t, mock.resets[0].GetSoft())
+			assert.Equal(t, api.ResetPeerRequest_DIRECTION_UNSPECIFIED, mock.resets[0].GetDirection())
+		})
+	}
+
+	mock.resets = nil
+	var unknown ErrResetDirectionUnknown
+	require.ErrorAs(t, speaker.ResetPeer(ctx, peer, true, ResetDirection(9)), &unknown)
+	assert.Empty(t, mock.resets)
 }
 
 // TestEnableDisablePeer tests enabling and disabling a peer.
