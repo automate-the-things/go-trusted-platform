@@ -18,6 +18,7 @@ import (
 	"errors"
 	"io"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -82,11 +83,14 @@ func newFollowed(t *testing.T, steps ...followStep) (*Orchestrator, *stepBackend
 func follow(t *testing.T, orch *Orchestrator, id string, opts LogOptions) string {
 	t.Helper()
 	opts.Follow = true
-	stream, err := orch.Logs(t.Context(), id, opts)
-	require.NoError(t, err)
-	got, err := io.ReadAll(stream)
-	require.NoError(t, err)
-	require.NoError(t, stream.Close())
+	var got []byte
+	synctest.Test(t, func(t *testing.T) { // the looks wait on its time
+		stream, err := orch.Logs(t.Context(), id, opts)
+		require.NoError(t, err)
+		got, err = io.ReadAll(stream)
+		require.NoError(t, err)
+		require.NoError(t, stream.Close())
+	})
 	return string(got)
 }
 
