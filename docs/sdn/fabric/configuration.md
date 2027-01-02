@@ -98,11 +98,15 @@ the two switches. It does not configure the vPC domain or its keepalive.
 | `port-channel-id` | int | yes | — | NX-OS port-channel number |
 | `mclag` | bool | no | `false` | Multi-chassis LAG: the Nexus driver adds `vpc <port-channel-id>` |
 | `lacp-mode` | string | no | empty | Channel-group mode, passed to the switch as written (`active`, `passive`); empty sends no mode |
-| `lacp-rate` | string | no | empty | How often the other end is asked to send its link check: `fast` (every second) or `normal` (every 30 seconds). The Nexus driver sets it on each member port (`lacp rate`) before the port joins the group; empty leaves the switch's own rate. It has an effect only with `lacp-mode` `active` or `passive`: a group without LACP has no link check |
+| `lacp-rate` | string | no | empty | How often the other end is asked to send its link check: `fast` (every second) or `normal` (every 30 seconds). The Nexus driver sets it on each member port (`lacp rate`) before the port joins the group; empty leaves the switch's own rate. It needs `lacp-mode` `active` or `passive`: a group without LACP (`lacp-mode` empty or `on`) has no link check, so a rate for it is refused |
 | `esi` | string | no | empty | Ethernet Segment Identifier; parsed, but the Nexus driver does not read it |
 
 The Nexus driver creates a port-channel that is missing and leaves one that exists as it is, so a changed
 member list, mode or rate is not applied to an existing port-channel.
+
+The driver sends each configuration operation as one command line. A port name, `lacp-mode` or `lacp-rate`
+that holds `;`, a line break or another control character would end its own command: the driver refuses it with
+`ErrInvalidConfig`, which names the field, before it sends anything.
 
 ## `ports[]`
 
@@ -122,7 +126,7 @@ member list, mode or rate is not applied to an existing port-channel.
 |-----------|-------|
 | No switches; duplicate switch ID; switch without `id`, `vendor` or `mgmt-ip` | `ErrInvalidFabricConfig` |
 | Peer naming an undeclared switch | `ErrUnknownSwitch` |
-| Peer without `switch-a`, `switch-b` or peer-link ports; LAG without ID, members or port-channel ID, or with an unknown `lacp-rate` | `ErrInvalidFabricConfig` |
+| Peer without `switch-a`, `switch-b` or peer-link ports; LAG without ID, members or port-channel ID, with an unknown `lacp-rate`, or with a `lacp-rate` and a `lacp-mode` that is empty or `on` | `ErrInvalidFabricConfig` |
 | Port without `switch-id` or `port` | `ErrInvalidPortRef` |
 | Port on an undeclared switch | `ErrUnknownSwitch` |
 | Unknown class | `ErrUnknownPortClass` |
