@@ -22,6 +22,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"sync/atomic"
 	"time"
@@ -314,43 +315,31 @@ func flowTableToProto(table int32) (platformv1.FlowTable, error) {
 // flowTableFromProto converts a FlowTable to its OpenFlow table number, or to
 // unknownFlowTable.
 func flowTableFromProto(table platformv1.FlowTable) int32 {
-	return parseFlowTableFromJSON(table.String())
+	switch table {
+	case platformv1.FlowTable_FLOW_TABLE_0:
+		return 0
+	case platformv1.FlowTable_FLOW_TABLE_1:
+		return 1
+	case platformv1.FlowTable_FLOW_TABLE_2:
+		return 2
+	case platformv1.FlowTable_FLOW_TABLE_3:
+		return 3
+	case platformv1.FlowTable_FLOW_TABLE_DROP:
+		return 255
+	default:
+		return unknownFlowTable
+	}
 }
 
-// parseFlowTableFromJSON converts a protobuf FlowTable enum value
-// (integer or string) from CLI JSON output to a table number. Any other value,
-// and a missing one, is unknownFlowTable.
+// parseFlowTableFromJSON reads the table of a flow in CLI JSON output, which
+// is the OpenFlow table number and not the number of the protobuf enum. Any
+// other value, and a missing one, is unknownFlowTable.
 func parseFlowTableFromJSON(v interface{}) int32 {
-	switch t := v.(type) {
-	case string:
-		switch t {
-		case "FLOW_TABLE_0":
-			return 0
-		case "FLOW_TABLE_1":
-			return 1
-		case "FLOW_TABLE_2":
-			return 2
-		case "FLOW_TABLE_3":
-			return 3
-		case "FLOW_TABLE_DROP":
-			return 255
-		}
-	case float64:
-		// Protobuf enum values: 1=TABLE_0, 2=TABLE_1, etc.
-		switch t {
-		case 1:
-			return 0
-		case 2:
-			return 1
-		case 3:
-			return 2
-		case 4:
-			return 3
-		case 255:
-			return 255
-		}
+	number, ok := v.(float64)
+	if !ok || number != math.Trunc(number) {
+		return unknownFlowTable
 	}
-	return unknownFlowTable
+	return int32(sdnsvc.ParseFlowTable(int(number)))
 }
 
 // parsePolicyStatusFromJSON converts a protobuf PolicyStatus enum value
