@@ -45,7 +45,7 @@ func serialNewer(given, held uint32) bool {
 // secondary transfers. A zone that is not stored yet keeps its serial. An
 // error means the stored zone could not be read, and zone must not be saved.
 func carryStoredSerial(ctx context.Context, zones dao.ZoneDAO, zone *entities.Zone) error {
-	stored, err := zones.Get(ctx, zone.ID)
+	stored, err := readStoredZone(ctx, zones, zone.ID)
 	if isConfirmedMiss(err) {
 		return nil
 	}
