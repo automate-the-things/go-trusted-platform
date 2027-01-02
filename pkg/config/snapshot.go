@@ -230,7 +230,7 @@ func jsonValue(v interface{}, prefix string) (interface{}, error) {
 	switch t := v.(type) {
 	case map[string]interface{}:
 		if t == nil {
-			return t, nil
+			return v, nil // v keeps its type
 		}
 		out := make(map[string]interface{}, len(t))
 		for k, child := range t {
@@ -258,7 +258,7 @@ func jsonValue(v interface{}, prefix string) (interface{}, error) {
 		return out, nil
 	case []interface{}:
 		if t == nil {
-			return t, nil
+			return v, nil // v keeps its type
 		}
 		out := make([]interface{}, len(t))
 		for i, child := range t {
