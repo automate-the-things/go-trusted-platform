@@ -52,10 +52,15 @@ func readStoredZone(ctx context.Context, zones dao.ZoneDAO, id uint64) (*entitie
 	return zone, nil
 }
 
+// errZoneIDTaken is the answer for a zone that is not stored and whose ID
+// holds a zone of another name: a save under that ID would replace it.
+var errZoneIDTaken = errors.New("dns: the zone's ID already holds a zone of another name")
+
 // findStoredZone reads the named zone as readStoredZone does, under id, the ID
 // it would be stored under now, or under the ID the store finds the name by: a
 // configured zone keeps the explicit ID its configuration gives it. The zone
-// is nil when none of the name is stored. The caller holds zoneChangeMu.
+// is nil when none of the name is stored and id is free. When id holds a zone
+// of another name, the error is errZoneIDTaken. The caller holds zoneChangeMu.
 func findStoredZone(ctx context.Context, zones dao.ZoneDAO, name string, id uint64) (*entities.Zone, error) {
 	ids := []uint64{id}
 	indexed, err := zones.GetByName(ctx, name)
@@ -66,8 +71,9 @@ func findStoredZone(ctx context.Context, zones dao.ZoneDAO, name string, id uint
 	if err == nil && indexed != nil && indexed.ID != id {
 		ids = append(ids, indexed.ID)
 	}
-	for _, id := range ids {
-		zone, err := readStoredZone(ctx, zones, id)
+	taken := false
+	for _, candidate := range ids {
+		zone, err := readStoredZone(ctx, zones, candidate)
 		if isConfirmedMiss(err) {
 			continue
 		}
@@ -77,6 +83,10 @@ func findStoredZone(ctx context.Context, zones dao.ZoneDAO, name string, id uint
 		if equalNames(zone.Name, name) {
 			return zone, nil
 		}
+		taken = taken || candidate == id
+	}
+	if taken {
+		return nil, errZoneIDTaken
 	}
 	return nil, nil
 }
