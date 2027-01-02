@@ -258,9 +258,6 @@ platform_ceremony_claim_share_complete ceremony:write
 platform_ceremony_init ceremony:write
 platform_ceremony_sign_csr ceremony:write
 platform_ceremony_status ceremony:read
-platform_cluster_bootstrap cluster:write
-platform_cluster_join cluster:write
-platform_cluster_leave cluster:write
 platform_cluster_list_nodes cluster:read
 platform_cluster_status cluster:read
 platform_daemon_get_config platform:read

@@ -393,7 +393,7 @@ sdk/go/conformance/provider.UnhealthyError type struct
 sdk/go/conformance/provider.UnhealthyError.Components field []string
 sdk/go/conformance/provider.UnhealthyError.Error method (*UnhealthyError) func() string
 sdk/go/conformance/provider.UnhealthyError.Status field string
-sdk/go/conformance/provider.WireVersion const uint32 = 1
+sdk/go/conformance/provider.WireVersion const uint32 = 2
 sdk/go/plugin/unit.AddressError type struct
 sdk/go/plugin/unit.AddressError.Addr field string
 sdk/go/plugin/unit.AddressError.Error method (*AddressError) func() string
