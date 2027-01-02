@@ -2867,7 +2867,7 @@ jobs:
           # build step below does not run; a miss builds, as before.
           if scripts/ci-image-cache.sh pull; then
             echo "hit=true" >> "$GITHUB_OUTPUT"
-            echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+            echo "TOOLCHAIN_IMAGE=$(scripts/ci-image-once.sh tag "$(make -s toolchain-image)")" >> "$GITHUB_ENV"
           else
             echo "::notice title=toolchain-image::no cached toolchain image for this hash; this job builds it"
           fi
@@ -2904,9 +2904,14 @@ jobs:
           if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
             bp="GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org"
           fi
-          make docker-build-toolchain ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
+          # v1.91.0: once per run on a pool host; the run's other jobs there wait
+          # and use it. LOCAL: the tools image goes by this job's name too.
+          tc=$(scripts/ci-image-once.sh tag "$(make -s toolchain-image)")
+          tools=$(scripts/ci-image-once.sh tag "$(make -s tools-image)")
+          scripts/ci-image-once.sh build --own "$tc" -- \
+            make docker-build-toolchain ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" TOOLCHAIN_IMAGE="$tc" TOOLS_IMAGE="$tools"
           rm -f "$RUNNER_TEMP/gomodauth.env"
-          echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+          echo "TOOLCHAIN_IMAGE=$(scripts/ci-image-once.sh tag "$(make -s toolchain-image)")" >> "$GITHUB_ENV"
 
       # #3134: the module cache volume for this go.sum set, filled before any
       # build step needs it, from the module cache image main published
