@@ -13,14 +13,18 @@
 package iso
 
 import (
-	"archive/tar"
 	"bytes"
-	"compress/gzip"
 	"context"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -104,24 +108,43 @@ func ukiTestStub() []byte {
 // stub is nil.
 func writeStubAPK(t *testing.T, isoDir string, stub []byte) string {
 	t.Helper()
+	data := stubDataSegment(t, stub)
+	return writeStubMedia(t, isoDir, stubControlSegment(t, data), data, nil)
+}
+
+// stubDataSegment is an apk data segment holding stub (or, for nil, a file
+// that is not the stub).
+func stubDataSegment(t *testing.T, stub []byte) []byte {
+	t.Helper()
+	if stub == nil {
+		return apkSegment(t, "usr/share/doc/systemd-efistub/README", "no stub")
+	}
+	return apkSegment(t, "usr/lib/systemd/boot/efi/linuxx64.efi.stub", string(stub))
+}
+
+// stubControlSegment is the control segment abuild writes for data: its
+// .PKGINFO records the data segment's SHA-256.
+func stubControlSegment(t *testing.T, data []byte) []byte {
+	t.Helper()
+	sum := sha256.Sum256(data)
+	return apkSegment(t, ".PKGINFO", "pkgname = systemd-efistub\npkgver = 257.6-r0\ndatahash = "+hex.EncodeToString(sum[:])+"\n")
+}
+
+// writeStubMedia writes the apk control+data to the media's prefetch
+// directory with the APKINDEX entry edit makes of the true one (nil keeps
+// it), and a sibling package whose name extends the stub's.
+func writeStubMedia(t *testing.T, isoDir string, control, data []byte, edit func(string) string) string {
+	t.Helper()
 	dir := filepath.Join(isoDir, "apks-prefetch", "x86_64")
 	require.NoError(t, os.MkdirAll(dir, 0o755))
-	var buf bytes.Buffer
-	gz := gzip.NewWriter(&buf)
-	tw := tar.NewWriter(gz)
-	add := func(name string, data []byte) {
-		require.NoError(t, tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(data)), Typeflag: tar.TypeReg}))
-		_, err := tw.Write(data)
-		require.NoError(t, err)
-	}
-	add(".PKGINFO", []byte("pkgname = systemd-efistub\n"))
-	if stub != nil {
-		add("usr/lib/systemd/boot/efi/linuxx64.efi.stub", stub)
-	}
-	require.NoError(t, tw.Close())
-	require.NoError(t, gz.Close())
 	apk := filepath.Join(dir, "systemd-efistub-257.6-r0.apk")
-	require.NoError(t, os.WriteFile(apk, buf.Bytes(), 0o644))
+	require.NoError(t, os.WriteFile(apk, append(append([]byte{}, control...), data...), 0o644))
+	sum := sha1.Sum(control)
+	entry := fmt.Sprintf("P:systemd-efistub\nV:257.6-r0\nA:x86_64\nS:%d\nC:Q1%s\n", len(control)+len(data), base64.StdEncoding.EncodeToString(sum[:]))
+	if edit != nil {
+		entry = edit(entry)
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "APKINDEX.tar.gz"), gzipTar(t, map[string]string{"APKINDEX": entry + "\n"}), 0o644))
 	// A sibling package whose name extends the stub's must never be taken.
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "systemd-efistub-doc-257.6-r0.apk"), []byte("not a tar"), 0o644))
 	return apk
@@ -172,6 +195,94 @@ func TestISOUKIStub(t *testing.T) {
 	})
 }
 
+
+func TestISOUKIStubRefusesAnUnverifiedPackage(t *testing.T) {
+	stub := ukiTestStub()
+	data := stubDataSegment(t, stub)
+	control := stubControlSegment(t, data)
+
+	cases := []struct {
+		name    string
+		control []byte
+		data    []byte
+		edit    func(string) string
+		reason  string
+	}{
+		{
+			name: "a data segment its control segment does not vouch for", control: control,
+			data:   stubDataSegment(t, append([]byte("MZ tampered"), stub[11:]...)),
+			reason: "has data hash",
+		},
+		{
+			name: "a control checksum the APKINDEX does not list", control: control, data: data,
+			edit:   func(e string) string { return strings.Replace(e, "C:Q1", "C:Q1AAAA", 1) },
+			reason: "has control checksum",
+		},
+		{
+			name: "a size the APKINDEX does not list", control: control, data: data,
+			edit:   func(e string) string { return strings.Replace(e, "S:", "S:1", 1) },
+			reason: "bytes, its APKINDEX entry",
+		},
+		{
+			name: "a version the APKINDEX does not list", control: control, data: data,
+			edit:   func(e string) string { return strings.Replace(e, "V:257.6-r0", "V:257.7-r0", 1) },
+			reason: "is not the version the media's APKINDEX lists",
+		},
+		{
+			name: "a package the APKINDEX does not list", control: control, data: data,
+			edit:   func(e string) string { return strings.Replace(e, "P:systemd-efistub", "P:other", 1) },
+			reason: "is not in the media's APKINDEX",
+		},
+		{
+			name: "no recorded data hash", data: data,
+			control: apkSegment(t, ".PKGINFO", "pkgname = systemd-efistub\n"),
+			reason:  "records no data hash",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			isoDir := t.TempDir()
+			writeStubMedia(t, isoDir, tc.control, tc.data, tc.edit)
+			c := newSigningCustomizer(t, isoDir, true)
+
+			_, err := c.isoUKIStub(t.TempDir())
+			var refused *stubPackageError
+			require.ErrorAs(t, err, &refused)
+			assert.Contains(t, err.Error(), tc.reason)
+		})
+	}
+
+	t.Run("no APKINDEX beside the package", func(t *testing.T) {
+		isoDir := t.TempDir()
+		apk := writeStubAPK(t, isoDir, stub)
+		require.NoError(t, os.Remove(filepath.Join(filepath.Dir(apk), "APKINDEX.tar.gz")))
+		c := newSigningCustomizer(t, isoDir, true)
+
+		_, err := c.isoUKIStub(t.TempDir())
+		var refused *stubPackageError
+		require.ErrorAs(t, err, &refused)
+	})
+}
+
+func TestFindPackageFile(t *testing.T) {
+	dir := t.TempDir()
+	got, err := findPackageFile(dir, "systemd-efistub")
+	require.NoError(t, err)
+	assert.Empty(t, got, "no package")
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "systemd-efistub-doc-1.0-r0.apk"), nil, 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "systemd-efistub-257.6-r0.apk"), nil, 0o644))
+	got, err = findPackageFile(dir, "systemd-efistub")
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(dir, "systemd-efistub-257.6-r0.apk"), got, "the one versioned package, not the sibling")
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "systemd-efistub-257.7-r0.apk"), nil, 0o644))
+	_, err = findPackageFile(dir, "systemd-efistub")
+	var refused *stubPackageError
+	require.ErrorAs(t, err, &refused, "two versions: the build cannot tell which the media carries")
+	assert.Contains(t, err.Error(), "systemd-efistub-257.6-r0.apk, systemd-efistub-257.7-r0.apk")
+}
+
 // fakeEFIImageTools puts stand-ins for the efi.img tools first on PATH: the
 // mcopy stand-in records the file it was asked to place, and a
 // grub-mkstandalone that fails proves the signed path never builds GRUB.
@@ -180,7 +291,7 @@ func fakeEFIImageTools(t *testing.T) {
 	dir := t.TempDir()
 	scripts := map[string]string{
 		"truncate":          `: > "$3"`,
-		"mkfs.vfat":         `printf '%s' "$2" > "$3.fat"`,
+		"mkfs.vfat":         `for a; do last=$a; done; echo "$@" > "$last.fat"`,
 		"mmd":               `exit 0`,
 		"mcopy":             `cp "$3" "$2.content"`,
 		"grub-mkstandalone": `echo "grub-mkstandalone must not run" >&2; exit 1`,
@@ -304,9 +415,49 @@ func TestUKIMediaJoinsSeveralInitrds(t *testing.T) {
 	assert.Equal(t, "UCODE070701 installer initramfs", string(ukiSection(t, image, ".initrd")))
 }
 
-func TestEFIImageFATType(t *testing.T) {
-	assert.Equal(t, "12", efiImageFATType(4), "the GRUB image keeps FAT12")
-	assert.Equal(t, "12", efiImageFATType(31))
-	assert.Equal(t, "16", efiImageFATType(32), "an image with a kernel and initramfs needs FAT16")
-	assert.Equal(t, "16", efiImageFATType(200))
+func TestEFIImageLayoutFor(t *testing.T) {
+	for _, size := range []int64{0, 1, 3 << 20, 31 << 20, 32 << 20, 60 << 20, 200 << 20} {
+		layout, err := efiImageLayoutFor(size)
+		require.NoError(t, err, size)
+		assert.Zero(t, layout.Sectors%4, "efi.img is whole 2048-byte ISO blocks, the size xorriso's El Torito entry records")
+
+		clusterBytes := layout.SectorsPerCluster * efiSectorSize
+		fatSectors := ((layout.Sectors/layout.SectorsPerCluster+2)*layout.FATBits/8 + efiSectorSize) / efiSectorSize
+		dataSectors := layout.Sectors - efiReservedSectors - 2*fatSectors - efiRootEntries*32/efiSectorSize
+		clusters := dataSectors / layout.SectorsPerCluster
+		assert.GreaterOrEqual(t, clusters*clusterBytes, size+2*clusterBytes, "the file and its two directories fit, %d bytes", size)
+		switch layout.FATBits {
+		case 12:
+			assert.Less(t, clusters, int64(4085), "FAT12 addresses fewer than 4085 clusters")
+		case 16:
+			assert.GreaterOrEqual(t, clusters, int64(4085), "FAT16 needs at least 4085 clusters")
+			assert.Less(t, clusters, int64(65525))
+		default:
+			t.Fatalf("FAT%d", layout.FATBits)
+		}
+		// No more than the file, its directories, the FAT structures and
+		// FAT16's minimum: the image is sized from what it holds.
+		assert.LessOrEqual(t, layout.Sectors*efiSectorSize, max(size*2, int64(3<<20)), "%d bytes", size)
+	}
+
+	small, err := efiImageLayoutFor(3 << 20)
+	require.NoError(t, err)
+	assert.Equal(t, int64(12), small.FATBits, "the GRUB image keeps FAT12")
+	big, err := efiImageLayoutFor(200 << 20)
+	require.NoError(t, err)
+	assert.Equal(t, int64(16), big.FATBits, "past FAT12's 4084 clusters of 32 KiB the image is FAT16")
+
+	_, err = efiImageLayoutFor(5 << 30)
+	require.Error(t, err, "past FAT16's reach")
+}
+
+func TestParseISOBootEntryRefusesAnotherDefault(t *testing.T) {
+	_, err := parseISOBootEntry("set default=1\n" + ukiTestGrubCfg)
+	var refused *ISOBootEntryError
+	require.ErrorAs(t, err, &refused)
+	assert.Contains(t, err.Error(), "default entry is 1")
+
+	entry, err := parseISOBootEntry("set default=\"0\"\n" + ukiTestGrubCfg)
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join("boot", "vmlinuz-lts"), entry.Kernel)
 }

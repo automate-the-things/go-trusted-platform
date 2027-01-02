@@ -25,6 +25,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v2"
@@ -2280,22 +2281,29 @@ func (c *Customizer) regenerateEFIImage(bootx64Src, efiImgDst string) error {
 		return &WrappedError{Msg: "failed to stat bootx64.efi", Err: err}
 	}
 
-	// Calculate image size: bootx64.efi size + overhead for FAT filesystem structures.
-	// Round up to nearest MB, minimum 4MB to ensure FAT12/16 compatibility.
-	imgSizeBytes := info.Size() + 512*1024 // 512KB overhead for FAT metadata
-	imgSizeMB := (imgSizeBytes / (1024 * 1024)) + 1
-	if imgSizeMB < 4 {
-		imgSizeMB = 4
+	// Size the image from what it holds (efiImageLayoutFor) and format it
+	// with exactly that geometry: no alignment padding, one reserved
+	// sector, two FATs and a 512-entry root directory.
+	layout, err := efiImageLayoutFor(info.Size())
+	if err != nil {
+		return err
 	}
 
 	// Create a new empty image file
-	truncateCmd := exec.Command("truncate", "-s", fmt.Sprintf("%dM", imgSizeMB), efiImgDst)
+	truncateCmd := exec.Command("truncate", "-s", strconv.FormatInt(layout.Sectors*efiSectorSize, 10), efiImgDst)
 	if output, err := truncateCmd.CombinedOutput(); err != nil {
 		return &CommandOutputError{Msg: "failed to create efi.img", Err: err, Detail: fmt.Sprintf(", output: %s", string(output))}
 	}
 
 	// Format as FAT filesystem
-	mkfsCmd := exec.Command("mkfs.vfat", "-F", efiImageFATType(imgSizeMB), efiImgDst)
+	mkfsCmd := exec.Command("mkfs.vfat", "-a",
+		"-F", strconv.FormatInt(layout.FATBits, 10),
+		"-s", strconv.FormatInt(layout.SectorsPerCluster, 10),
+		"-S", strconv.Itoa(efiSectorSize),
+		"-R", strconv.Itoa(efiReservedSectors),
+		"-f", "2",
+		"-r", strconv.Itoa(efiRootEntries),
+		efiImgDst)
 	if output, err := mkfsCmd.CombinedOutput(); err != nil {
 		return &CommandOutputError{Msg: "failed to format efi.img", Err: err, Detail: fmt.Sprintf(", output: %s", string(output))}
 	}
