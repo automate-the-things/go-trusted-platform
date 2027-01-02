@@ -467,15 +467,15 @@ func (g *GeneratorService) Delete(ctx context.Context, id string) error {
 		return err
 	}
 
-	// The profile is free once its bundle is gone.
-	if bundle.Manifest != nil && bundle.Manifest.DeviceProfileID != 0 {
-		profile := tenantProfile{bundle.TenantID, bundle.Manifest.DeviceProfileID}
-		g.profileIndexMu.Lock()
-		if g.profileIndex[profile] == id {
+	// The profile is free once its bundle is gone. The index says which one it
+	// was: the manifest need not name it.
+	g.profileIndexMu.Lock()
+	for profile, bundleID := range g.profileIndex {
+		if profile.tenantID == bundle.TenantID && bundleID == id {
 			delete(g.profileIndex, profile)
 		}
-		g.profileIndexMu.Unlock()
 	}
+	g.profileIndexMu.Unlock()
 
 	g.logger.Info("vTPM instance deleted", "id", id)
 	return nil
