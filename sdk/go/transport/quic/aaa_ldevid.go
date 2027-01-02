@@ -18,7 +18,8 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 )
 
-// init registers the LDevID (IEEE 802.1AR) create RPC on the QUIC transport.
+// init registers the LDevID (IEEE 802.1AR) create RPC and, framed the same
+// way, the IDevID chain RPC on the QUIC transport.
 //
 // The single-byte QUIC opcode namespace is fully allocated, so LDevID reuses
 // the physical-TPM category opcode (OpTPM2Category, 0x99) with the LDevID
@@ -33,4 +34,6 @@ import (
 func init() {
 	grpcMethodToOpcodeMap[platformv1.IDevIDService_CreateLDevID_FullMethodName] = quicwire.OpTPM2Category
 	categorySubOpcodeMap[platformv1.IDevIDService_CreateLDevID_FullMethodName] = quicwire.SubOpTPM2LDevIDCSR
+	grpcMethodToOpcodeMap[platformv1.IDevIDService_GetIDevIDChain_FullMethodName] = quicwire.OpTPM2Category
+	categorySubOpcodeMap[platformv1.IDevIDService_GetIDevIDChain_FullMethodName] = quicwire.SubOpTPM2IDevIDChain
 }

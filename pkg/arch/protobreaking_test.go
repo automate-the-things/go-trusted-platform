@@ -37,6 +37,7 @@ const (
 	protoBreakingVersion = "pkg/api/wireversion/wireversion.go"
 	protoBreakingConfig  = protoBreakingDir + "/buf.yaml"
 	protoBreakingFile    = protoBreakingDir + "/thing.proto"
+	protoBreakingList    = "docs/public-surface/surfaces.yaml"
 
 	protoBase = `syntax = "proto3";
 package t.v1;
@@ -110,6 +111,7 @@ func newProtoRepo(t *testing.T, base, change map[string]string) protoRepo {
 		require.NoError(t, err)
 		r.write(t, rel, string(data))
 	}
+	r.write(t, protoBreakingList, "frozen: false\n")
 	releaseGit(t, r.dir, "init", "-q", "-b", "main")
 	r.commit(t, "base", base)
 	r.commit(t, "change", change)
@@ -160,8 +162,10 @@ func protoTree(proto, version string) map[string]string {
 //
 // Public surface guard: proto-breaking.
 func TestProtoBreaking_BreakWithoutVersionFails(t *testing.T) {
+	t.Parallel()
 	for name, version := range map[string]string{"unchanged": "4", "raised by two": "6"} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			out, ok := newProtoRepo(t, protoTree(protoBase, "4"), protoTree(protoBreaking, version)).check(t)
 			require.False(t, ok, out)
 			require.Contains(t, out, `Field "1" with name "name" on message "Thing" changed type`)
@@ -169,6 +173,7 @@ func TestProtoBreaking_BreakWithoutVersionFails(t *testing.T) {
 		})
 	}
 	t.Run("a removed file", func(t *testing.T) {
+		t.Parallel()
 		base := protoTree(protoBase, "4")
 		base[protoBreakingDir+"/other.proto"] = "syntax = \"proto3\";\npackage t.v1;\nmessage Other {}\n"
 		out, ok := newProtoRepo(t, base, map[string]string{protoBreakingDir + "/other.proto": ""}).check(t)
@@ -181,6 +186,7 @@ func TestProtoBreaking_BreakWithoutVersionFails(t *testing.T) {
 // TestProtoBreaking_BreakWithVersionPasses: the same break passes when
 // WireVersion rises by one in the same change; a base without the file is 0.
 func TestProtoBreaking_BreakWithVersionPasses(t *testing.T) {
+	t.Parallel()
 	out, ok := newProtoRepo(t, protoTree(protoBase, "4"), protoTree(protoBreaking, "5")).check(t)
 	require.True(t, ok, out)
 	require.Contains(t, out, "WireVersion rose from 4 to 5")
@@ -190,9 +196,29 @@ func TestProtoBreaking_BreakWithVersionPasses(t *testing.T) {
 	require.Contains(t, out, "WireVersion rose from 0 to 1")
 }
 
+// TestProtoBreaking_RaisedVersionFailsWhenFrozen: once the surfaces are frozen
+// a raised WireVersion accepts no breaking change; an addition still passes.
+func TestProtoBreaking_RaisedVersionFailsWhenFrozen(t *testing.T) {
+	t.Parallel()
+	frozen := func(proto, version string) map[string]string {
+		tree := protoTree(proto, version)
+		tree[protoBreakingList] = "# the switch\nfrozen: true # set by the owner\n"
+		return tree
+	}
+	for _, version := range []string{"4", "5"} {
+		out, ok := newProtoRepo(t, frozen(protoBase, "4"), frozen(protoBreaking, version)).check(t)
+		require.False(t, ok, out)
+		require.Contains(t, out, `Field "1" with name "name" on message "Thing" changed type`)
+		require.Contains(t, out, "no WireVersion accepts it (it is 4 -> "+version+")")
+	}
+	out, ok := newProtoRepo(t, frozen(protoBase, "4"), frozen(protoAdditive, "5")).check(t)
+	require.True(t, ok, out)
+}
+
 // TestProtoBreaking_AdditivePasses: a new field needs no new number, and
 // PROTO_BREAKING_BASE compares with another commit than HEAD^1.
 func TestProtoBreaking_AdditivePasses(t *testing.T) {
+	t.Parallel()
 	r := newProtoRepo(t, protoTree(protoBase, "4"), protoTree(protoAdditive, "4"))
 	out, ok := r.check(t)
 	require.True(t, ok, out)
@@ -209,6 +235,7 @@ func TestProtoBreaking_AdditivePasses(t *testing.T) {
 // TestProtoBreaking_MissingBufFails: no buf is a failure that says how to get
 // it, on a change that would pass and with the number raised.
 func TestProtoBreaking_MissingBufFails(t *testing.T) {
+	t.Parallel()
 	r := newProtoRepo(t, protoTree(protoBase, "4"), protoTree(protoAdditive, "5"))
 	for _, buf := range []string{"", filepath.Join(r.dir, "nosuch", "buf"), r.dir} {
 		out, ok := r.check(t, "BUF="+buf)
@@ -221,6 +248,7 @@ func TestProtoBreaking_MissingBufFails(t *testing.T) {
 // TestProtoBreaking_LoweredVersionFails: a number below the base's fails with
 // and without a breaking change.
 func TestProtoBreaking_LoweredVersionFails(t *testing.T) {
+	t.Parallel()
 	for name, proto := range map[string]string{"no change": protoBase, "additive": protoAdditive, "breaking": protoBreaking} {
 		t.Run(name, func(t *testing.T) {
 			out, ok := newProtoRepo(t, protoTree(protoBase, "4"), protoTree(proto, "3")).check(t)
@@ -233,6 +261,7 @@ func TestProtoBreaking_LoweredVersionFails(t *testing.T) {
 // TestProtoBreaking_UnknownAnswerFails: whatever keeps the script from an
 // answer fails it, also when WireVersion rose by one.
 func TestProtoBreaking_UnknownAnswerFails(t *testing.T) {
+	t.Parallel()
 	raised := func(proto string) map[string]string { return protoTree(proto, "5") }
 	for _, tc := range []struct {
 		name         string
@@ -254,8 +283,13 @@ func TestProtoBreaking_UnknownAnswerFails(t *testing.T) {
 			want: "cannot read WireVersion from " + protoBreakingVersion + " in base HEAD^1"},
 		{name: "this tree has no number", base: protoTree(protoBase, "4"), change: map[string]string{protoBreakingVersion: ""},
 			want: protoBreakingVersion + " is missing in this tree"},
+		{name: "this tree has no list of surfaces", base: protoTree(protoBase, "4"), change: map[string]string{protoBreakingList: ""},
+			want: protoBreakingList + " is missing in this tree"},
+		{name: "the list has no freeze switch", base: protoTree(protoBase, "4"), change: map[string]string{protoBreakingList: "surfaces: []\n"},
+			want: "cannot read the freeze switch from " + protoBreakingList},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			out, ok := newProtoRepo(t, tc.base, tc.change).check(t, tc.env...)
 			require.False(t, ok, out)
 			require.Contains(t, out, tc.want)
@@ -266,12 +300,13 @@ func TestProtoBreaking_UnknownAnswerFails(t *testing.T) {
 	// exit status than 100, or 100 without a finding.
 	for name, end := range map[string]string{"exit 1": "exit 1", "exit 100 without a finding": "exit 100"} {
 		t.Run("buf breaking: "+name, func(t *testing.T) {
+			t.Parallel()
 			r := newProtoRepo(t, protoTree(protoBase, "4"), raised(protoBreaking))
 			buf, err := pinnedBuf()
 			require.NoError(t, err)
 			fake := filepath.Join(t.TempDir(), "buf")
 			script := "#!/bin/sh\n[ \"$1\" != breaking ] || " + end + "\nexec '" + buf + "' \"$@\"\n"
-			require.NoError(t, os.WriteFile(fake, []byte(script), 0o700))
+			require.NoError(t, writeExecutable(fake, []byte(script), 0o700))
 			out, ok := r.check(t, "BUF="+fake)
 			require.False(t, ok, out)
 			require.Contains(t, out, "buf could not compare the trees")

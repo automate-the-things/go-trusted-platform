@@ -21,8 +21,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 )
 
@@ -348,9 +352,9 @@ func TestRunRestoreCore_UnknownDeviceChangesNothing(t *testing.T) {
 // passes its first step (the device load) in an App harness.
 func seedRestoreDevice(t *testing.T, a *App, id uint64) {
 	t.Helper()
-	// The restore finds its device by the BMC host it is enrolled at
-	// (harnessBMCConfig's address), not by the profile ID.
-	dev := &entities.Device{ID: id, BMCEnrollment: &entities.BMCEnrollment{Host: "127.0.0.1"}}
+	// The restore finds its device by the BMC host and port it is enrolled
+	// at (those of harnessBMCConfig), not by the profile ID.
+	dev := &entities.Device{ID: id, BMCEnrollment: &entities.BMCEnrollment{Host: "127.0.0.1", Port: 1}}
 	if err := a.saveDeviceForEnroll(context.Background(), dev); err != nil {
 		t.Fatalf("seed device %d: %v", id, err)
 	}
@@ -426,7 +430,7 @@ func TestBMCDeviceRefusalMarkers(t *testing.T) {
 	// may return for a missing ID is too.
 	_, nilDevErr := resolveEnrollDevice(context.Background(),
 		func(context.Context, uint64) (*entities.Device, error) { return nil, nil },
-		nil, 9, "h")
+		bmcControllers{}, 9, "h", 443)
 	var nilDevLoad ErrBMCEnrollDeviceLoad
 	if !errors.As(nilDevErr, &nilDevLoad) {
 		t.Fatalf("nil device: err = %T(%v), want ErrBMCEnrollDeviceLoad", nilDevErr, nilDevErr)
@@ -491,4 +495,30 @@ func TestRunRestoreCore_InlineRestorer_Close(t *testing.T) {
 	if !restorer.closed {
 		t.Error("restorer.Close() was not called")
 	}
+}
+
+func TestCoverage964b_RestoreBMC(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("nil config", func(t *testing.T) {
+		_, err := (&App{}).RestoreBMC(ctx, 1, nil)
+		require.ErrorAs(t, err, new(bmc.ErrNilConfig))
+	})
+	t.Run("no trust resolver", func(t *testing.T) {
+		_, err := (&App{Logger: logging.DefaultLogger()}).RestoreBMC(ctx, 1, &bmc.Config{Address: "127.0.0.1"})
+		require.ErrorAs(t, err, new(ErrBMCEnrollNoTrustResolver))
+	})
+	t.Run("unreachable BMC fails the restore-cert step", func(t *testing.T) {
+		a := newDANEHarness(t)
+		a.trustResolver = &fakeResolver{tlsErr: errHarnessTLS}
+		seedRestoreDevice(t, a, 9)
+		cfg := harnessBMCConfig()
+		result, err := a.RestoreBMC(ctx, 9, cfg)
+		var certErr ErrBMCRestoreCert
+		require.ErrorAs(t, err, &certErr)
+		require.Equal(t, uint64(9), certErr.DeviceID)
+		require.Len(t, result.Steps, 1)
+		require.Equal(t, "restore-cert", result.Steps[0].Name)
+		require.False(t, result.Steps[0].OK)
+	})
 }

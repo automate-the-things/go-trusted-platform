@@ -15,7 +15,6 @@ package main
 
 import (
 	"log/slog"
-	"strings"
 
 	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -543,17 +542,6 @@ func parsePCRBank(input string) (platformv1.PCRBank, error) {
 		return platformv1.PCRBank_PCR_BANK_UNSPECIFIED, nil
 	}
 
-	upper := strings.ToUpper(input)
-
-	if val, ok := platformv1.PCRBank_value[upper]; ok {
-		return platformv1.PCRBank(val), nil
-	}
-
-	prefixed := "PCR_BANK_" + upper
-	if val, ok := platformv1.PCRBank_value[prefixed]; ok {
-		return platformv1.PCRBank(val), nil
-	}
-
-	return platformv1.PCRBank_PCR_BANK_UNSPECIFIED,
-		&InvalidPCRBankError{Input: input}
+	return parseEnum[platformv1.PCRBank](input, platformv1.PCRBank_value, "PCR_BANK_",
+		&InvalidPCRBankError{Input: input})
 }

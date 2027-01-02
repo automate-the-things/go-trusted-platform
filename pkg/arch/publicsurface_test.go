@@ -24,6 +24,8 @@
 //   - every guard test in the repository (a test whose doc comment carries
 //     the line "Public surface guard: <id>") is listed, and every guard the
 //     list says is built is such a test;
+//   - every built guard compares with the last release once the list says
+//     frozen: true, so rewriting a golden file accepts no break;
 //   - every format version constant in pkg/ and sdk/go/ is either the version
 //     of a listed surface or listed as internal with a reason, so a new
 //     public format cannot be added unseen.
@@ -1319,12 +1321,14 @@ func reportProblems(t *testing.T, problems []string) {
 }
 
 func TestPublicSurface_EveryEntryHasVersionAndGuard(t *testing.T) {
+	t.Parallel()
 	root := moduleRoot(t)
 	list := readSurfaceList(t, root)
 	reportProblems(t, validateSurfaceList(root, list))
 }
 
 func TestPublicSurface_EveryGuardIsListed(t *testing.T) {
+	t.Parallel()
 	root := moduleRoot(t)
 	list := readSurfaceList(t, root)
 	ci, err := loadCITestFilter(root)
@@ -1341,7 +1345,179 @@ func TestPublicSurface_EveryGuardIsListed(t *testing.T) {
 	reportProblems(t, append(problems, checkGuardsListed(list, markers)...))
 }
 
+// freezeByOtherMeans are the guards that cannot call
+// testutil.CheckReleasedGolden, each with the function of its package its test
+// must reach, or the test beside it that CI must run.
+var freezeByOtherMeans = map[string]struct{ reaches, test string }{
+	// sdk/go is a module of its own and cannot import pkg/testutil.
+	"sdk-api-diff": {reaches: "releaseProblems"},
+	// scripts/check-proto-breaking.sh compares two trees and has no golden file.
+	"proto-breaking": {test: "TestProtoBreaking_RaisedVersionFailsWhenFrozen"},
+}
+
+// TestPublicSurface_FreezeCoversEveryGuard: every built guard of the list
+// reads the freeze switch and compares with the last release.
+func TestPublicSurface_FreezeCoversEveryGuard(t *testing.T) {
+	t.Parallel()
+	root := moduleRoot(t)
+	ci, err := loadCITestFilter(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reportProblems(t, checkFreezeCoverage(root, readSurfaceList(t, root), ci))
+}
+
+// checkFreezeCoverage names each built guard whose test does not reach, by
+// direct calls within its package, testutil.CheckReleasedGolden with the
+// guard's id written out, or what freezeByOtherMeans names in its place.
+func checkFreezeCoverage(root string, list surfaceList, ci ciTestFilter) []string {
+	bctx, err := ciBuildContext()
+	if err != nil {
+		return []string{fmt.Sprintf("freeze: %v", err)}
+	}
+	var problems []string
+	for _, g := range list.Guards {
+		if g.Status != "built" {
+			continue
+		}
+		dir, test, ok := splitSymbol(g.Test)
+		if !ok {
+			problems = append(problems, fmt.Sprintf("guard %s: %q does not name a test", g.ID, g.Test))
+			continue
+		}
+		other := freezeByOtherMeans[g.ID]
+		if other.test != "" {
+			declared, notRun, err := declaredTestFuncs(bctx, ci, root, dir)
+			switch {
+			case err != nil:
+				problems = append(problems, fmt.Sprintf("guard %s: %v", g.ID, err))
+			case !declared[other.test]:
+				problems = append(problems, fmt.Sprintf("guard %s: %s declares no %s that CI runs %s", g.ID, dir, other.test, notRun[other.test]))
+			}
+			continue
+		}
+		calls, compared, err := reachedFrom(bctx, root, dir, test)
+		switch {
+		case err != nil:
+			problems = append(problems, fmt.Sprintf("guard %s: %v", g.ID, err))
+		case other.reaches != "" && !calls[other.reaches]:
+			problems = append(problems, fmt.Sprintf("guard %s: %s does not call %s, so it accepts a break after the freeze", g.ID, g.Test, other.reaches))
+		case other.reaches == "" && !compared[g.ID]:
+			problems = append(problems, fmt.Sprintf("guard %s: %s does not call testutil.CheckReleasedGolden(t, %q, ...), so it accepts a break after the freeze", g.ID, g.Test, g.ID))
+		}
+	}
+	return problems
+}
+
+// reachedFrom follows the direct calls of the function name within the
+// package in dir. calls are the package's functions it reaches; compared are
+// the guard ids those pass as a literal to testutil.CheckReleasedGolden.
+func reachedFrom(bctx build.Context, root, dir, name string) (calls, compared map[string]bool, err error) {
+	abs := filepath.Join(root, filepath.FromSlash(dir))
+	entries, err := os.ReadDir(abs)
+	if err != nil {
+		return nil, nil, err
+	}
+	funcs := map[string]*ast.FuncDecl{}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") {
+			continue
+		}
+		built, err := bctx.MatchFile(abs, e.Name())
+		if err != nil {
+			return nil, nil, err
+		}
+		if !built {
+			continue
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(abs, e.Name()), nil, parser.SkipObjectResolution)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, d := range file.Decls {
+			if fn, ok := d.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Body != nil {
+				funcs[fn.Name.Name] = fn
+			}
+		}
+	}
+	if funcs[name] == nil {
+		return nil, nil, fmt.Errorf("%s declares no %s that CI builds", dir, name)
+	}
+	calls, compared = map[string]bool{name: true}, map[string]bool{}
+	for next := []string{name}; len(next) > 0; next = next[1:] {
+		ast.Inspect(funcs[next[0]].Body, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			switch fun := call.Fun.(type) {
+			case *ast.Ident:
+				if funcs[fun.Name] != nil && !calls[fun.Name] {
+					calls[fun.Name] = true
+					next = append(next, fun.Name)
+				}
+			case *ast.SelectorExpr:
+				pkg, ok := fun.X.(*ast.Ident)
+				if !ok || pkg.Name != "testutil" || fun.Sel.Name != "CheckReleasedGolden" || len(call.Args) < 2 {
+					break
+				}
+				if id, ok := call.Args[1].(*ast.BasicLit); ok && id.Kind == token.STRING {
+					if value, err := strconv.Unquote(id.Value); err == nil {
+						compared[value] = true
+					}
+				}
+			}
+			return true
+		})
+	}
+	return calls, compared, nil
+}
+
+// TestPublicSurface_FreezeCoverageRefusals shows which guards
+// checkFreezeCoverage refuses.
+func TestPublicSurface_FreezeCoverageRefusals(t *testing.T) {
+	const head = "package fake\n\nimport \"testing\"\n\n"
+	root := writeFixture(t, map[string]string{
+		"go.mod":   "module example.com/fake\n\ngo 1.22\n",
+		"Makefile": "TEST_SKIP := TestOther\nTEST_EXCLUDE := pkg/dropped$$\nRACE_EXCLUDE := pkg/raced$$\nTEST_UNIT_PKGS := ./pkg/a/\n",
+		"pkg/a/a_test.go": head +
+			"func TestDirect(t *testing.T) { testutil.CheckReleasedGolden(t, \"direct\", nil, \"a.golden\") }\n\n" +
+			"func TestHelper(t *testing.T) { compare(t) }\n\n" +
+			"func compare(t *testing.T) { testutil.CheckReleasedGolden(t, \"helper\", nil, \"a.golden\") }\n\n" +
+			"func TestNone(t *testing.T) {}\n\n" +
+			"func TestOtherID(t *testing.T) { testutil.CheckReleasedGolden(t, \"direct\", nil, \"a.golden\") }\n",
+	})
+	ci, err := loadCITestFilter(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard := func(id, test string) guardEntry { return guardEntry{ID: id, Status: "built", Test: "pkg/a." + test} }
+	problems := checkFreezeCoverage(root, surfaceList{Guards: []guardEntry{
+		guard("direct", "TestDirect"),
+		guard("helper", "TestHelper"),
+		guard("none", "TestNone"),
+		guard("other-id", "TestOtherID"),
+		guard("no-test", "TestAbsent"),
+		guard("sdk-api-diff", "TestNone"),
+		guard("proto-breaking", "TestNone"),
+		{ID: "later", Status: "planned", Plan: "slice 9"},
+	}}, ci)
+	for _, want := range []string{
+		`guard none: pkg/a.TestNone does not call testutil.CheckReleasedGolden(t, "none", ...)`,
+		`guard other-id: pkg/a.TestOtherID does not call testutil.CheckReleasedGolden(t, "other-id", ...)`,
+		"guard no-test: pkg/a declares no TestAbsent that CI builds",
+		"guard sdk-api-diff: pkg/a.TestNone does not call releaseProblems",
+		"guard proto-breaking: pkg/a declares no TestProtoBreaking_RaisedVersionFailsWhenFrozen that CI runs",
+	} {
+		requireProblem(t, problems, want)
+	}
+	if len(problems) != 5 {
+		t.Fatalf("want exactly the five problems, got %q", problems)
+	}
+}
+
 func TestPublicSurface_VersionedFormatsAreListed(t *testing.T) {
+	t.Parallel()
 	root := moduleRoot(t)
 	list := readSurfaceList(t, root)
 	found, problems, err := findFormatVersionConsts(root, formatScanRoots)

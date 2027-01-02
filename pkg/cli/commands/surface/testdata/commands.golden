@@ -324,7 +324,12 @@ command platformctl bmc mac
   flag --bmc-port int default="0"
   flag --bmc-protocol string default="auto"
   flag --bmc-user string default=""
+  flag --ca-cert string default=""
+  flag --client-cert string default=""
+  flag --client-key string default=""
   flag --help -h bool default="false"
+  flag --profile-id string default=""
+  flag --server-url string default=""
 
 command platformctl bmc media-status
   flag --bmc-ca-file string default=""
@@ -910,6 +915,15 @@ command platformctl compute list aliases=ls
   flag --help -h bool default="false"
   flag --limit -l int32 default="100"
 
+command platformctl compute logs
+  flag --cursor string default=""
+  flag --follow -f bool default="false"
+  flag --help -h bool default="false"
+  flag --lines uint32 default="0"
+  flag --since string default=""
+  flag --tail -n uint32 default="0"
+  flag --until string default=""
+
 command platformctl compute migrate
   flag --bandwidth uint64 default="0"
   flag --destination -d string default=""
@@ -952,6 +966,12 @@ command platformctl config set
   flag --help -h bool default="false"
   flag --persist -p bool default="false"
 
+command platformctl conformance
+  flag --help -h bool default="false"
+
+command platformctl conformance provider
+  flag --help -h bool default="false"
+
 command platformctl container
   flag --help -h bool default="false"
 
@@ -993,12 +1013,16 @@ command platformctl container list aliases=ls,ps
   flag --limit -l int32 default="100"
 
 command platformctl container logs
+  flag --cursor string default=""
   flag --follow -f bool default="false"
   flag --help -h bool default="false"
+  flag --lines uint32 default="0"
+  flag --since string default=""
   flag --stderr bool default="true"
   flag --stdout bool default="true"
   flag --tail -n uint32 default="0"
   flag --timestamps -t bool default="false"
+  flag --until string default=""
 
 command platformctl container metrics
   flag --help -h bool default="false"
@@ -1319,6 +1343,7 @@ command platformctl diskimage create
   flag --register bool default="false"
   flag --role string default=""
   flag --secure-boot bool default="true"
+  flag --seed-trust-key string default=""
   flag --size int default="4096"
   flag --skip-preflight bool default="false"
   flag --target string default="rpi"
@@ -3419,6 +3444,10 @@ command platformctl sdn port stats
   flag --bridge string default="" required
   flag --help -h bool default="false"
 
+command platformctl sdn topology
+  flag --help -h bool default="false"
+  flag --host string default=""
+
 command platformctl sdn vlan
   flag --help -h bool default="false"
 
@@ -3560,6 +3589,7 @@ command platformctl tenant barrier
 
 command platformctl tenant barrier init
   flag --help -h bool default="false"
+  flag --passphrase-file string default=""
   flag --shares int32 default="0"
   flag --threshold int32 default="0"
 
@@ -3571,8 +3601,8 @@ command platformctl tenant barrier status
 
 command platformctl tenant barrier unseal
   flag --help -h bool default="false"
-  flag --key-base64 string default=""
-  flag --key-hex string default=""
+  flag --key-file string default=""
+  flag --passphrase-file string default=""
 
 command platformctl tenant create
   flag --display-name string default=""
@@ -3739,6 +3769,9 @@ command platformctl tpm idevid
   flag --help -h bool default="false"
 
 command platformctl tpm idevid certificate aliases=cert
+  flag --help -h bool default="false"
+
+command platformctl tpm idevid chain
   flag --help -h bool default="false"
 
 command platformctl tpm idevid csr

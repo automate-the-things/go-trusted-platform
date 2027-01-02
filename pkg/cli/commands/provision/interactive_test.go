@@ -21,6 +21,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -540,4 +541,15 @@ func TestErrInvalidTimeout(t *testing.T) {
 	err := ErrInvalidTimeout{Value: -5}
 	assert.Contains(t, err.Error(), "-5")
 	assert.Contains(t, err.Error(), "must be > 0")
+}
+
+func TestRunInteractive_RejectsNonPositiveTimeout(t *testing.T) {
+	for _, timeout := range []int{0, -5} {
+		flags := validFlags964(t, "http://127.0.0.1:0")
+		flags.timeout = timeout
+		var typed ErrInvalidTimeout
+		if err := runInteractive(flags); !errors.As(err, &typed) || typed.Value != timeout {
+			t.Errorf("timeout %d: expected ErrInvalidTimeout, got %T: %v", timeout, err, err)
+		}
+	}
 }

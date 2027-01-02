@@ -15,6 +15,9 @@ package workload
 
 import (
 	"context"
+	"fmt"
+	"log/slog"
+	"sync"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/config"
@@ -529,6 +532,100 @@ func TestLifecycleManager_Close(t *testing.T) {
 			t.Fatalf("second Close failed: %v", err)
 		}
 	})
+}
+
+// closeLogHandler records the attributes of the close message and whether the
+// lock of the manager was free while the message was logged.
+type closeLogHandler struct {
+	slog.Handler
+	lm       *LifecycleManager
+	attrs    map[string]int64
+	lockFree bool
+}
+
+func (h *closeLogHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *closeLogHandler) Handle(_ context.Context, record slog.Record) error {
+	if record.Message != "lifecycle manager closed" {
+		return nil
+	}
+	if h.lm.mu.TryLock() {
+		h.lockFree = true
+		h.lm.mu.Unlock()
+	}
+	h.attrs = make(map[string]int64)
+	record.Attrs(func(attr slog.Attr) bool {
+		h.attrs[attr.Key] = attr.Value.Int64()
+		return true
+	})
+	return nil
+}
+
+func TestLifecycleManager_Close_LogsCountsWithoutTheLock(t *testing.T) {
+	lm, _ := setupLifecycleManager(t, true)
+	handler := &closeLogHandler{Handler: slog.DiscardHandler, lm: lm}
+	lm.logger = slog.New(handler)
+	ctx := context.Background()
+
+	for _, id := range []string{"c1", "c2"} {
+		if err := lm.OnWorkloadStart(ctx, WorkloadTypeContainer, id, "d1"); err != nil {
+			t.Fatalf("OnWorkloadStart(%s) failed: %v", id, err)
+		}
+	}
+	if err := lm.OnWorkloadStop(ctx, WorkloadTypeContainer, "c1"); err != nil {
+		t.Fatalf("OnWorkloadStop failed: %v", err)
+	}
+
+	if err := lm.Close(); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+
+	if !handler.lockFree {
+		t.Error("Close held the lock while it logged")
+	}
+	if got := handler.attrs["total_events"]; got != 3 {
+		t.Errorf("total_events = %d, want 3", got)
+	}
+	if got := handler.attrs["active_workloads"]; got != 1 {
+		t.Errorf("active_workloads = %d, want 1", got)
+	}
+}
+
+// TestLifecycleManager_Close_DuringStarts closes the manager while workloads
+// start; the race detector reports a read of the counts outside the lock.
+func TestLifecycleManager_Close_DuringStarts(t *testing.T) {
+	lm, _ := setupLifecycleManager(t, false)
+	ctx := context.Background()
+
+	const starters = 4
+	started := make(chan struct{}, starters)
+	var wg sync.WaitGroup
+	for i := range starters {
+		wg.Go(func() {
+			id := fmt.Sprintf("c%d", i)
+			for first := true; ; first = false {
+				err := lm.OnWorkloadStart(ctx, WorkloadTypeContainer, id, "d1")
+				if first {
+					started <- struct{}{}
+				}
+				if err != nil {
+					return
+				}
+			}
+		})
+	}
+	for range starters {
+		<-started
+	}
+
+	if err := lm.Close(); err != nil {
+		t.Errorf("Close failed: %v", err)
+	}
+	wg.Wait()
+
+	if got := lm.GetActiveWorkloadCount(); got != starters {
+		t.Errorf("active workloads = %d, want %d", got, starters)
+	}
 }
 
 // LifecycleManager must satisfy LifecycleHook (compile-time check).

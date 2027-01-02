@@ -14,8 +14,12 @@
 package nexus
 
 import (
+	"context"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/fabric"
 )
 
 func TestShowVLANCommand(t *testing.T) {
@@ -61,7 +65,7 @@ func TestCreateVLANCommands_NoName(t *testing.T) {
 }
 
 func TestCreateLAGCommands_WithVPC(t *testing.T) {
-	cmds := createLAGCommands(10, []string{"Eth1/1", "Eth1/2"}, "active", true)
+	cmds := createLAGCommands(10, []string{"Eth1/1", "Eth1/2"}, "active", "", true)
 
 	foundPC := false
 	foundVPC := false
@@ -89,12 +93,87 @@ func TestCreateLAGCommands_WithVPC(t *testing.T) {
 }
 
 func TestCreateLAGCommands_WithoutVPC(t *testing.T) {
-	cmds := createLAGCommands(10, []string{"Eth1/1"}, "", false)
+	cmds := createLAGCommands(10, []string{"Eth1/1"}, "", "", false)
 
 	for _, cmd := range cmds {
 		if strings.Contains(cmd, "vpc") {
 			t.Fatal("should not include vpc command when not MC-LAG")
 		}
+	}
+}
+
+// ensureLAGCommands returns every command EnsureLAG runs on a switch that
+// does not have the port-channel yet.
+func ensureLAGCommands(t *testing.T, lag fabric.LAGConfig) []string {
+	t.Helper()
+	exec := &mockExecutor{}
+	drv := NewDriverWithExecutor(testSwitchConfig(), testLogger(), exec)
+	if err := drv.Connect(context.Background()); err != nil {
+		t.Fatalf("Connect: %s", err)
+	}
+	exec.executed = nil
+	if err := drv.EnsureLAG(context.Background(), lag); err != nil {
+		t.Fatalf("EnsureLAG: %s", err)
+	}
+	return exec.executed
+}
+
+// TestCreateLAG_FastRate proves that a configured LACP rate is set on each
+// member port of the switch, before the port joins the group.
+func TestCreateLAG_FastRate(t *testing.T) {
+	for _, rate := range []string{"fast", "normal"} {
+		got := ensureLAGCommands(t, fabric.LAGConfig{
+			ID:            "lag-01",
+			PortChannelID: 10,
+			LACPMode:      "active",
+			LACPRate:      rate,
+			Members: []fabric.PortRef{
+				{SwitchID: "nexus-01", Port: "Eth1/1"},
+				{SwitchID: "nexus-01", Port: "Eth1/2"},
+				{SwitchID: "nexus-02", Port: "Eth1/3"},
+			},
+		})
+		want := []string{
+			showPortChannelSummaryCommand(),
+			"configure terminal",
+			"interface port-channel10",
+			"  switchport",
+			"interface Eth1/1",
+			"  lacp rate " + rate,
+			"  channel-group 10 mode active",
+			"interface Eth1/2",
+			"  lacp rate " + rate,
+			"  channel-group 10 mode active",
+			"end",
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("rate %q: commands = %q, want %q", rate, got, want)
+		}
+	}
+}
+
+// TestCreateLAG_NoRateLeavesTheSwitchsOwn proves that without a configured
+// rate the commands name none, so the switch keeps its own.
+func TestCreateLAG_NoRateLeavesTheSwitchsOwn(t *testing.T) {
+	got := ensureLAGCommands(t, fabric.LAGConfig{
+		ID:            "lag-01",
+		PortChannelID: 10,
+		LACPMode:      "active",
+		MCLAG:         true,
+		Members:       []fabric.PortRef{{SwitchID: "nexus-01", Port: "Eth1/1"}},
+	})
+	want := []string{
+		showPortChannelSummaryCommand(),
+		"configure terminal",
+		"interface port-channel10",
+		"  switchport",
+		"  vpc 10",
+		"interface Eth1/1",
+		"  channel-group 10 mode active",
+		"end",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("commands = %q, want %q", got, want)
 	}
 }
 

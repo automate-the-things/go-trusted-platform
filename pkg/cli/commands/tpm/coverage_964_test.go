@@ -43,6 +43,7 @@ type cov964GRPC struct {
 	csrPEM        []byte
 	installStatus *platformv1.Status
 	cert          *platformv1.DeviceIdentityCertificate
+	verdict       *platformv1.IDevIDChainVerdict
 	flushStatus   *platformv1.Status
 	flushed       uint32
 	attrs         *platformv1.TCGDeviceAttributes
@@ -171,6 +172,16 @@ func (g *cov964GRPC) GetIDevIDCertificate(_ context.Context, _ *platformv1.GetID
 		return nil, g.err
 	}
 	return &platformv1.GetIDevIDCertificateResponse{Certificate: g.cert}, nil
+}
+
+func (g *cov964GRPC) GetIDevIDChain(_ context.Context, _ *platformv1.GetIDevIDChainRequest, _ ...grpc.CallOption) (*platformv1.GetIDevIDChainResponse, error) {
+	if g.err != nil {
+		return nil, g.err
+	}
+	return &platformv1.GetIDevIDChainResponse{
+		Certificates: []*platformv1.DeviceIdentityCertificate{g.cert},
+		Verdict:      g.verdict,
+	}, nil
 }
 
 func (g *cov964GRPC) GetIAKCertificate(_ context.Context, _ *platformv1.GetIAKCertificateRequest, _ ...grpc.CallOption) (*platformv1.GetIAKCertificateResponse, error) {
@@ -622,6 +633,68 @@ func TestCov964GetCertificate(t *testing.T) {
 			cov964RequireClosed(t, b)
 		})
 	}
+}
+
+func TestRunIDevIDChain(t *testing.T) {
+	incomplete := &platformv1.IDevIDChainVerdict{
+		Status:      platformv1.IDevIDChainStatus_IDEVID_CHAIN_STATUS_INCOMPLETE,
+		Position:    2,
+		Certificate: "CN=platform-ca",
+		Reason:      "the certificate is missing",
+	}
+	t.Run("JSON carries the certificates and the verdict", func(t *testing.T) {
+		g := newCov964GRPC()
+		g.verdict = incomplete
+		b := newCov964Base(g, cli.OutputFormatJSON)
+		if err := runIDevIDChainWithClient(b); err != nil {
+			t.Fatalf("an incomplete chain is an answer: %v", err)
+		}
+		got := b.decodeJSON(t)
+		verdict, _ := got["verdict"].(map[string]interface{})
+		if verdict["status"] != "incomplete" || verdict["position"] != float64(2) ||
+			verdict["certificate"] != "CN=platform-ca" || verdict["reason"] != "the certificate is missing" {
+			t.Fatalf("verdict = %v", verdict)
+		}
+		if certs, _ := got["certificates"].([]interface{}); len(certs) != 1 {
+			t.Fatalf("certificates = %v", got["certificates"])
+		}
+		cov964RequireClosed(t, b)
+	})
+	t.Run("table names the missing certificate", func(t *testing.T) {
+		g := newCov964GRPC()
+		g.verdict = incomplete
+		b := newCov964Base(g, cli.OutputFormatTable)
+		if err := runIDevIDChainWithClient(b); err != nil {
+			t.Fatal(err)
+		}
+		cov964RequireContains(t, b.out.String(),
+			"Verdict", "incomplete", "Position", "CN=platform-ca", "the certificate is missing", "Certificate 1", "device-01")
+	})
+	t.Run("table of a valid chain has no reason", func(t *testing.T) {
+		g := newCov964GRPC()
+		g.verdict = &platformv1.IDevIDChainVerdict{Status: platformv1.IDevIDChainStatus_IDEVID_CHAIN_STATUS_VALID}
+		b := newCov964Base(g, cli.OutputFormatTable)
+		if err := runIDevIDChainWithClient(b); err != nil {
+			t.Fatal(err)
+		}
+		cov964RequireContains(t, b.out.String(), "Verdict", "valid")
+		if strings.Contains(b.out.String(), "Reason") {
+			t.Fatalf("output = %s", b.out.String())
+		}
+	})
+	t.Run("unknown format", func(t *testing.T) {
+		err := runIDevIDChainWithClient(newCov964Base(newCov964GRPC(), "xml"))
+		if !cov964IsErr[cli.ErrInvalidOutputFormat](err) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("a refusal is typed", func(t *testing.T) {
+		g := newCov964GRPC()
+		g.err = errors.New("no certificate")
+		if err := runIDevIDChainWithClient(newCov964Base(g, cli.OutputFormatJSON)); !cov964IsErr[ErrGetIDevIDChainFailed](err) {
+			t.Fatalf("err = %v", err)
+		}
+	})
 }
 
 func TestCov964BuildCertificateOutputOmitsZeroValidity(t *testing.T) {

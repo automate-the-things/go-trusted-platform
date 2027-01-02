@@ -195,6 +195,16 @@ func (c *Client) GetSystemInfo(ctx context.Context, profileID uint64) (*SystemIn
 	return systemInfoFromProto(resp), nil
 }
 
+// DiscoverMACs returns the MAC addresses the BMC reports for the system identified by
+// the given profile ID, the primary first.
+func (c *Client) DiscoverMACs(ctx context.Context, profileID uint64) ([]string, error) {
+	resp, err := c.grpc.DiscoverMACs(ctx, &platformv1.BMCDiscoverMACsRequest{ProfileId: profileID})
+	if err != nil {
+		return nil, &ErrDiscoverMACsFailed{ProfileID: profileID, Cause: err}
+	}
+	return resp.GetMacs(), nil
+}
+
 // Orchestrated Provisioning
 
 // Provision initiates an orchestrated bare metal provisioning workflow for the system

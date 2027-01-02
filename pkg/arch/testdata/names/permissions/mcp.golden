@@ -164,6 +164,7 @@ idevid_delete_cert idevid:delete
 idevid_exists idevid:read
 idevid_generate idevid:write
 idevid_get_cert idevid:read
+idevid_get_chain idevid:read
 idevid_info idevid:read
 idevid_install_cert idevid:write
 kms_backend_status kms:read
@@ -228,6 +229,7 @@ platform_bmc_cert_restore bmc:admin
 platform_bmc_create_user bmc:admin
 platform_bmc_delete_user bmc:admin
 platform_bmc_disable_user bmc:admin
+platform_bmc_discover_macs bmc:read
 platform_bmc_enable_user bmc:admin
 platform_bmc_enroll bmc:admin
 platform_bmc_get_boot_device bmc:read
@@ -426,6 +428,7 @@ sdn_get_flow_stats sdn:read
 sdn_get_policy sdn:read
 sdn_get_port_state sdn:read
 sdn_get_port_stats sdn:read
+sdn_get_topology sdn:read
 sdn_list_bridges sdn:read
 sdn_list_flows sdn:read
 sdn_list_policies sdn:read

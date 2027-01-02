@@ -6,14 +6,20 @@
 print map literal in runMigrate
 print map[string]any
 print sdk/go/services/compute.ListVMsResult
+print sdk/go/services/compute.LogEntry
 print sdk/go/services/compute.VM
 print sdk/go/services/compute.VMStatus
+print struct{Entries []*sdk/go/services/compute.LogEntry "json:\"entries\" yaml:\"entries\""; Count int "json:\"count\" yaml:\"count\""}
+print struct{Entries []sdk/go/services/compute.LogEntry "json:\"entries\" yaml:\"entries\""; Count int "json:\"count\" yaml:\"count\""; NextCursor string "json:\"next_cursor\" yaml:\"next_cursor\""; End bool "json:\"end\" yaml:\"end\""}
 
 result map literal in runMigrate: {vm_id string, destination_host string, mode string, success bool}
 result map[string]any: object of any
 result sdk/go/services/compute.ListVMsResult: sdk/go/services/compute.ListVMsResult
+result sdk/go/services/compute.LogEntry: sdk/go/services/compute.LogEntry
 result sdk/go/services/compute.VM: sdk/go/services/compute.VM
 result sdk/go/services/compute.VMStatus: sdk/go/services/compute.VMStatus
+result struct{Entries []*sdk/go/services/compute.LogEntry "json:\"entries\" yaml:\"entries\""; Count int "json:\"count\" yaml:\"count\""}: {entries array of sdk/go/services/compute.LogEntry, count number}
+result struct{Entries []sdk/go/services/compute.LogEntry "json:\"entries\" yaml:\"entries\""; Count int "json:\"count\" yaml:\"count\""; NextCursor string "json:\"next_cursor\" yaml:\"next_cursor\""; End bool "json:\"end\" yaml:\"end\""}: {entries array of sdk/go/services/compute.LogEntry, count number, next_cursor string, end bool}
 
 type sdk/go/services/compute.CPUConfig
   cores number
@@ -35,6 +41,13 @@ type sdk/go/services/compute.ListVMsResult
   vms array of sdk/go/services/compute.VM
   total_items number
   total_pages number
+
+type sdk/go/services/compute.LogEntry
+  timestamp string(time)
+  stream string omitempty
+  level string omitempty
+  message string
+  metadata object of string omitempty
 
 type sdk/go/services/compute.MemoryConfig
   size_mb number

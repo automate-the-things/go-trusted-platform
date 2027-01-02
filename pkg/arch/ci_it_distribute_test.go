@@ -195,6 +195,7 @@ func distWorstCase(t *testing.T, wf ciWorkflow) int {
 // pull of the image holds the per-digest lock first, and exit 124 has its
 // own message.
 func TestCIIntegrationImageIsDistributedBeforeTheLegs(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(filepath.Join(repoRoot(t), ciWorkflowFile))
 	require.NoError(t, err)
 	workflow := string(data)
@@ -308,9 +309,10 @@ func TestCIIntegrationImageIsDistributedBeforeTheLegs(t *testing.T) {
 // and the elapsed time, does not retry, leases nothing, and the leg's lease
 // step on that daemon names the distribution that did not finish.
 func TestCIDistributionPullTimeoutNamesTheLayer(t *testing.T) {
+	t.Parallel()
 	setup := func(home string) {
 		fake := "#!/usr/bin/env bash\nprintf '%s\\n' 'aaaa: Pulling fs layer' 'bbbb: Pulling fs layer' 'aaaa: Pull complete'\nexit 124\n"
-		require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(home), "bin", "timeout"), []byte(fake), 0o755))
+		require.NoError(t, writeExecutable(filepath.Join(filepath.Dir(home), "bin", "timeout"), []byte(fake), 0o755))
 	}
 	r := runRegistrySteps(t, setup, []string{"GITHUB_RUN_ID=7", "GITHUB_RUN_ATTEMPT=1"},
 		ciStepRun(t, ciDistJob, "pull"), ciStepRun(t, ciLegJob, "pull"))
@@ -339,6 +341,7 @@ func useRecordingLock(t *testing.T) func(home string) {
 // leases it; a leg whose daemon holds the distributed reference neither
 // pulls nor waits on the pull lock.
 func TestCILegPullsWhereDistributionNeverReached(t *testing.T) {
+	t.Parallel()
 	leg := ciStepRun(t, ciLegJob, "pull")
 	push := ciStepRun(t, ciImageJob, "push")
 

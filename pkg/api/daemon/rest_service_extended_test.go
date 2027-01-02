@@ -121,7 +121,7 @@ func TestRESTHandlerGetService_ServiceStates(t *testing.T) {
 }
 
 // TestRESTHandlerRestartService_Success: a REST restart of a stopped service
-// starts it, with no Stop call (the behaviour before #1947, ruling 939).
+// starts it, with no Stop call (the behaviour before #1947).
 
 // =============================================================================
 // Service List with Multiple Services Tests

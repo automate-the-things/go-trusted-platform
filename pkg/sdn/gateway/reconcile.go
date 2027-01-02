@@ -31,7 +31,38 @@ import (
 type desiredState struct {
 	mu    sync.Mutex
 	state gwstate.DesiredConfigState
-	now   func() time.Time
+	// applied holds the sections of the last document this gateway applied
+	// in whole; nil before the first.
+	applied *gwstate.DesiredConfig
+	now     func() time.Time
+}
+
+// DesiredConfigFile is the file a gateway process keeps the sections it last
+// applied in, under its state directory.
+const DesiredConfigFile = "desired.json"
+
+// AppliedDesired returns the load-balancer and NAT sections of the last
+// document this gateway applied in whole, or nil before the first. A section
+// of a service the gateway does not host was not applied and is left out, and
+// so is the vpn section: the control plane alone says which peers are
+// admitted. It carries no Version, because the document's version stands for
+// all of its sections and not for these.
+func (g *Gateway) AppliedDesired() *gwstate.DesiredConfig {
+	g.desired.mu.Lock()
+	defer g.desired.mu.Unlock()
+	return g.desired.applied
+}
+
+// hostedSections is what AppliedDesired reports once desired is applied.
+func (g *Gateway) hostedSections(desired *gwstate.DesiredConfig) *gwstate.DesiredConfig {
+	sections := &gwstate.DesiredConfig{GatewayID: desired.GatewayID}
+	if g.config.Hosts(ServiceLoadBalancer) {
+		sections.LoadBalancer = desired.LoadBalancer
+	}
+	if g.config.Hosts(ServiceNAT) {
+		sections.NAT = desired.NAT
+	}
+	return sections
 }
 
 func (d *desiredState) clock() time.Time {
@@ -121,6 +152,7 @@ func (g *Gateway) Apply(ctx context.Context, desired *gwstate.DesiredConfig) err
 		d.state.LastError = err.Error()
 		return err
 	}
+	d.applied = g.hostedSections(desired)
 	d.state.Version = version
 	d.state.AppliedAt = d.state.AttemptedAt
 	d.state.LastError = ""
@@ -163,7 +195,7 @@ func (g *Gateway) applyLoadBalancer(ctx context.Context, desired *gwstate.Desire
 			if err := svc.AddVIP(ctx, vip); err != nil {
 				return err
 			}
-		case !strings.EqualFold(current.VIP.Algorithm, svc.EffectiveAlgorithm(vip)):
+		case !strings.EqualFold(current.VIP.Algorithm, vip.Algorithm):
 			// The algorithm is part of the group definition; replace the VIP.
 			if err := svc.RemoveVIP(ctx, vip.Protocol, netip.AddrPortFrom(vip.Address, vip.Port)); err != nil {
 				return err

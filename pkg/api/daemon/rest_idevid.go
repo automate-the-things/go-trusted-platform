@@ -19,14 +19,18 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"time"
 
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+	restapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmlock"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+
+	"google.golang.org/protobuf/encoding/protojson"
 )
 
 // =============================================================================
@@ -285,6 +289,13 @@ func (b *bufferedResponseWriter) flushTo(w http.ResponseWriter) {
 	}
 }
 
+// SetIDevIDChainHandler mounts GET /api/v1/idevid/chain, the path the SDK's
+// REST transport and the web service use, behind guard with the scope the gRPC
+// catalog gives GetIDevIDChain. The IDevID service takes the TPM lock itself.
+func (s *RESTServer) SetIDevIDChainHandler(guard *restapi.ScopeGuard) {
+	s.catalogGuardedAPI(guard).HandleFunc("/idevid/chain", s.handleIDevIDGetChain).Methods(http.MethodGet)
+}
+
 func (s *RESTServer) registerIDevIDRoutes() {
 	api := s.router.PathPrefix(restBasePath).Subrouter()
 	locked := s.withTPMLock
@@ -519,7 +530,7 @@ func (s *RESTServer) handleIDevIDInstallCert(w http.ResponseWriter, r *http.Requ
 	}
 
 	// Parse PEM certificate
-	block, _ := pem.Decode([]byte(req.CertificatePEM))
+	block, rest := pem.Decode([]byte(req.CertificatePEM))
 	if block == nil {
 		s.writeError(w, http.StatusBadRequest, ErrInvalidCertificatePEM{})
 		return
@@ -531,9 +542,15 @@ func (s *RESTServer) handleIDevIDInstallCert(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	if err := s.tpm2Service.ProvisionIDevIDCert(cert); err != nil {
+	// The route holds the TPM command lock.
+	if err := idevidInstaller(s.idevidService).installIDevIDChain(s.tpm2Service, cert, rest); err != nil {
 		s.logger.Error("Failed to install IDevID certificate", "error", err)
-		s.writeError(w, http.StatusInternalServerError, ErrTPM2OperationFailed{Operation: "ProvisionIDevIDCert", Cause: err})
+		var refused *idevidProvisionError
+		if errors.As(err, &refused) {
+			s.writeError(w, installCertHTTPStatus(refused.cause), ErrTPM2OperationFailed{Operation: "ProvisionIDevIDCert", Cause: refused.cause})
+			return
+		}
+		s.writeError(w, idevidGRPCToHTTPStatus(err), err)
 		return
 	}
 
@@ -544,6 +561,31 @@ func (s *RESTServer) handleIDevIDInstallCert(w http.ResponseWriter, r *http.Requ
 
 	s.logger.Info("IDevID certificate installed")
 	s.writeJSON(w, http.StatusOK, resp)
+}
+
+// idevidChainJSON writes the IDevID chain with the conventions of the web
+// service, so both REST listeners answer the same fields and enum names.
+var idevidChainJSON = protojson.MarshalOptions{EmitUnpopulated: true}
+
+// handleIDevIDGetChain handles GET /api/v1/idevid/chain. The body is the
+// protobuf JSON encoding of platformv1.GetIDevIDChainResponse, as the web
+// service's route writes it.
+func (s *RESTServer) handleIDevIDGetChain(w http.ResponseWriter, r *http.Request) {
+	if s.idevidService == nil {
+		s.writeError(w, http.StatusServiceUnavailable, ErrIDevIDServiceNotConfigured{})
+		return
+	}
+	resp, err := s.idevidService.GetIDevIDChain(r.Context(), &platformv1.GetIDevIDChainRequest{})
+	if err != nil {
+		s.writeError(w, idevidGRPCToHTTPStatus(err), err)
+		return
+	}
+	payload, err := idevidChainJSON.Marshal(resp)
+	if err != nil {
+		s.writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, json.RawMessage(payload))
 }
 
 // handleIDevIDGetCert handles GET /api/v1/tpm/idevid/cert
@@ -615,6 +657,13 @@ func (s *RESTServer) handleIAKGenerate(w http.ResponseWriter, r *http.Request) {
 	var req IAKGenerateRESTRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		s.writeError(w, http.StatusBadRequest, ErrInvalidRequestBody{Reason: err.Error()})
+		return
+	}
+
+	// A held IAK is refused before the TPM is asked to create another, as
+	// the gRPC and QUIC paths do.
+	if _, heldErr := s.tpm2Service.IAKAttributes(); heldErr == nil {
+		s.writeError(w, http.StatusConflict, errors.New("IAK already exists"))
 		return
 	}
 
@@ -775,7 +824,7 @@ func (s *RESTServer) handleIAKInstallCert(w http.ResponseWriter, r *http.Request
 
 	if err := s.tpm2Service.ProvisionIAKCert(cert); err != nil {
 		s.logger.Error("Failed to install IAK certificate", "error", err)
-		s.writeError(w, http.StatusInternalServerError, ErrTPM2OperationFailed{Operation: "ProvisionIAKCert", Cause: err})
+		s.writeError(w, installCertHTTPStatus(err), ErrTPM2OperationFailed{Operation: "ProvisionIAKCert", Cause: err})
 		return
 	}
 

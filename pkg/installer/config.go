@@ -75,7 +75,7 @@ func DefaultConfig() *Config {
 				Cipher:  "aes-xts-plain64",
 				KeySize: 512,
 				Hash:    "sha256",
-				// PBKDF intentionally empty - fips.GetKDF() auto-detects from /proc/sys/crypto/fips_enabled
+				// PBKDF intentionally empty - resolveLUKSAlgorithms selects it (fips.KeyslotPolicyActive)
 				MappedName: "cryptroot",
 			},
 		},

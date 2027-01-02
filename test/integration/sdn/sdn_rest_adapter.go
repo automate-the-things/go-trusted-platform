@@ -29,6 +29,7 @@ import (
 	"strings"
 	"time"
 
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
 )
 
@@ -1048,6 +1049,20 @@ func (s *SDNRESTAdapter) ListZones(ctx context.Context, lifecycleRole string) (*
 		zones = append(zones, *z.toEntry())
 	}
 	return &ZoneListResponse{Zones: zones, TotalCount: resp.Count}, nil
+}
+
+// GetNetworkTopology returns the network topology via REST GET
+// /api/v1/sdn/topology.
+func (r *SDNRESTAdapter) GetNetworkTopology(ctx context.Context) (*platformv1.NetworkTopology, error) {
+	respBody, statusCode, err := r.doRequest(ctx, http.MethodGet, "/api/v1/sdn/topology", nil)
+	if err != nil {
+		return nil, err
+	}
+	var raw json.RawMessage
+	if err := r.handleResponse(respBody, statusCode, &raw); err != nil {
+		return nil, err
+	}
+	return topologyFromJSON(raw)
 }
 
 // Ensure SDNRESTAdapter implements SDNTestAdapter interface.

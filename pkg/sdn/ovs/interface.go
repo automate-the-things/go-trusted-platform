@@ -41,9 +41,10 @@ type ClientInterface interface {
 
 	// Port operations
 	AddPort(ctx context.Context, bridgeName, portName string) (*Port, error)
-	AddPortWithType(ctx context.Context, bridgeName, portName, ifType string) (*Port, error)
+	AddPortWithType(ctx context.Context, bridgeName, portName, ifType string, externalIDs map[string]string) (*Port, error)
 	AddBond(ctx context.Context, bridgeName, bondName string, members []string, mode string, lacp string) (*Port, error)
 	DeletePort(ctx context.Context, bridgeName, portName string) error
+	DeletePortByUUID(ctx context.Context, bridgeName, portUUID string) error
 	GetPort(ctx context.Context, name string) (*Port, error)
 	ListPorts(ctx context.Context, bridgeName string) ([]*Port, error)
 	UpdatePort(ctx context.Context, name string, updates map[string]interface{}) error
@@ -52,6 +53,7 @@ type ClientInterface interface {
 	SetPortState(ctx context.Context, portName string, state PortState) error
 	SetIngressPolicing(ctx context.Context, name string, rateBps, burstBits uint64) error
 	SetEgressShaping(ctx context.Context, name string, rateBps, burstBits uint64) error
+	SetPortRates(ctx context.Context, name string, rates PortRates) error
 
 	// Interface operations
 	GetInterface(ctx context.Context, name string) (*Interface, error)

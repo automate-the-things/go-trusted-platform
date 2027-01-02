@@ -500,14 +500,14 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		}
 		if sdnErr != nil {
 			logger.Warn("SDN service creation failed; falling back to zone-only stub", "error", sdnErr)
-			sdnService = &SDNService{}
+			sdnService = newZoneOnlySDNService(config.PlatformTenantID)
 		} else {
 			logger.Info("SDN service initialized (connection deferred to first use)",
 				"ovs_socket", config.OVSSocketPath)
 		}
 	} else {
 		logger.Info("SDN service not available (OVSSocketPath not configured); zone service stub registered")
-		sdnService = &SDNService{}
+		sdnService = newZoneOnlySDNService(config.PlatformTenantID)
 	}
 
 	// Wire the zone service into the SDN gRPC implementation so
@@ -567,10 +567,14 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		}
 	}
 
-	// Create a default in-memory IPAM allocator. This allows IPAM pool CRUD to
-	// work over all transports even when no persistent backend is configured.
-	// Production deployments replace this with a QuicBaaS-backed allocator.
-	defaultIPAM := ipambackends.NewMemoryBackend()
+	// Every transport serves the one IPAM allocator the application filled at
+	// start: a second one would hide the seeded pools and keep a pool made
+	// through the API out of the configured backend. Without one (the SDN
+	// start built no IPAM) pool CRUD still works, from memory.
+	ipamAllocator := config.IPAMAllocator
+	if ipamAllocator == nil {
+		ipamAllocator = ipambackends.NewMemoryBackend()
+	}
 
 	// Build the local gateway perf backend when the daemon has OVS access.
 	// The perf service measures REAL flow programming (timed
@@ -605,7 +609,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		logger.Info("Gateway LB, NAT64 and perf served from gatewayd over IPC",
 			"socket", config.GatewayDatapathSocket)
 	}
-	gatewayService := NewGatewayService(append(gatewayOpts, WithIPAMAllocator(defaultIPAM))...)
+	gatewayService := NewGatewayService(append(gatewayOpts, WithIPAMAllocator(ipamAllocator))...)
 	if grpcServer != nil {
 		platformv1.RegisterGatewayServiceServer(grpcServer, gatewayService)
 	}
@@ -893,6 +897,14 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	} else {
 		logger.Warn("IDevID gRPC service created but app.TPM is nil; IDevID/IAK ops will return FailedPrecondition")
 	}
+	if config.App != nil {
+		idevidService.SetPlatformDir(config.App.PlatformDir)
+		anchor, anchorErr := config.App.PlatformAnchor()
+		if anchorErr != nil {
+			return nil, anchorErr
+		}
+		idevidService.SetPlatformAnchor(anchor)
+	}
 
 	idevidService.SetCASource(caHolder.Get)
 	logger.Info("IDevID gRPC service follows the shared CA holder for LDevID issuance; CreateLDevID answers FailedPrecondition until a CA is initialised")
@@ -996,6 +1008,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	// SetService is called the service returns Unimplemented per the
 	// legacy stub.
 	invitationService := NewInvitationGRPCService(logger, nil)
+	invitationService.SetSystemTenant(config.PlatformTenantID)
 	if grpcServer != nil {
 		platformv1.RegisterInvitationServiceServer(grpcServer, invitationService)
 	}
@@ -1344,9 +1357,10 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 
 		// Wire the full gateway QUIC adapter so that IPAM pool CRUD (sub-opcodes
 		// 0x08, 0x0C-0x0F) and zone operations (0x10-0x14) are both served over QUIC.
-		// defaultIPAM is the in-memory allocator created above. zoneSvcInstance may
-		// be nil — zone methods degrade to StatusUnavailable in that case.
-		quicGatewaySvc := newFullGatewayQUICAdapter(defaultIPAM, zoneSvcInstance, gatewayService, gatewayService, gatewayService, gatewayService)
+		// ipamAllocator is the one the gRPC, REST and MCP transports serve.
+		// zoneSvcInstance may be nil — zone methods degrade to
+		// StatusUnavailable in that case.
+		quicGatewaySvc := newFullGatewayQUICAdapter(ipamAllocator, zoneSvcInstance, gatewayService, gatewayService, gatewayService, gatewayService)
 		gatewayQUICHandler := quic.NewGatewayHandler(quicLogger, quicGatewaySvc)
 		// The perf sub-opcodes (0x36-0x38) read the shared gateway service's
 		// perf backend like every other transport; with none wired they
@@ -1802,7 +1816,12 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	// every profile path the account stored for the profile's BMC address.
 	var bmcCredStore bmc.CredentialStore
 	if config.App != nil {
-		bmcCredStore = config.App.BMCCredentialStore()
+		// One settler for every path, so that a refused password is known to
+		// all of them.
+		bmcCredStore, err = settlingCredentialStore(config.App.BMCCredentialStore(), service.PublishEvent, logger.Slog())
+		if err != nil {
+			return nil, err
+		}
 	}
 	var bmcProfileStore bmc.ProfileStore
 	if config.DeviceProfileService != nil {
@@ -1828,6 +1847,14 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		// authenticated install-completion event calls CompleteInstall.
 		bmcGRPCService := NewBMCGRPCService(bmcSvc, nil, logger.Slog())
 		bmcGRPCService.SetSystemTenant(config.PlatformTenantID)
+		// Without an audit service every console is refused.
+		var consoleAudit ConsoleAuditRecorder
+		if iamService != nil {
+			if audit := iamService.Audit(); audit != nil {
+				consoleAudit = audit
+			}
+		}
+		bmcGRPCService.SetConsole(bmcSvc, consoleAudit)
 
 		// Wire the BMCEnroller into the gRPC service so EnrollBMC RPCs
 		// execute the real ceremony rather than returning Unimplemented.
@@ -2822,6 +2849,11 @@ func (d *Daemon) rollbackPartialStart(ctx context.Context) {
 	// outlives the RPC. StopBackend takes the backend's lifecycle lock, so
 	// it also waits for a Start already in flight and stops what it left.
 	d.stopPXEBackend(ctx, "startup rollback")
+	d.endConsoles(ctx, "startup rollback", forceStopTimeoutSeconds*time.Second, nil)
+	if d.bmcGRPCService != nil {
+		// A Start retry serves consoles again.
+		d.bmcGRPCService.consoles.readmit()
+	}
 	if d.tenantService != nil {
 		if err := d.tenantService.Stop(ctx); err != nil {
 			d.logger.Warn("startup rollback: tenant service stop failed", "error", err)
@@ -3064,6 +3096,9 @@ func (d *Daemon) Stop(ctx context.Context) error {
 	// End the service's open streams first: the drains below wait for them.
 	d.service.closeStreams()
 
+	// End the open consoles while the audit service can still record it.
+	d.endConsoles(ctx, "stop", d.config.ShutdownTimeout, d.forceStop.wait())
+
 	// Close health registry
 	if d.healthRegistry != nil {
 		if err := d.healthRegistry.Close(); err != nil {
@@ -3172,6 +3207,20 @@ func (d *Daemon) Stop(ctx context.Context) error {
 
 	d.running.Store(false)
 	return err
+}
+
+// endConsoles refuses new serial consoles, ends the open ones and waits for
+// their close records, for at most timeout, and for at most
+// forceStopTimeoutSeconds once forced closes. It runs before the IAM service, which stores the records, stops.
+func (d *Daemon) endConsoles(ctx context.Context, phase string, timeout time.Duration, forced <-chan struct{}) {
+	if d.bmcGRPCService == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if err := d.bmcGRPCService.consoles.stop(ctx, forced, forceStopTimeoutSeconds*time.Second); err != nil {
+		d.logger.Warn(phase+": a serial console did not end in time; its close record can be missing", "error", err)
+	}
 }
 
 // drainGRPCServer stops server gracefully and returns once it is drained. A
@@ -3324,6 +3373,9 @@ func (d *Daemon) ForceStop() error {
 	if !d.running.Load() {
 		return ErrDaemonNotRunning{}
 	}
+
+	// End the open consoles while the audit service can still record it.
+	d.endConsoles(context.Background(), "force stop", forceStopTimeoutSeconds*time.Second, nil)
 
 	// Close health registry
 	if d.healthRegistry != nil {

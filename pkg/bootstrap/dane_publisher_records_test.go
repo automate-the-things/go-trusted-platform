@@ -15,6 +15,7 @@ package bootstrap
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"reflect"
 	"testing"
@@ -183,6 +184,112 @@ func TestPublishRecords_RenewalKeepsOneRecord(t *testing.T) {
 	}
 	if renewed := stored(); !reflect.DeepEqual(first, renewed) {
 		t.Fatalf("the renewal changed the TLSA records: had %d, now %d", len(first), len(renewed))
+	}
+}
+
+// A renewal under a new CA adds the record of that CA beside the one the zone
+// holds. Copies of a record stored earlier become one when it is published
+// again, and publishing a record the zone holds keeps the serial.
+func TestPublishForCertificate_NewCAAddsItsRecord(t *testing.T) {
+	ctx := context.Background()
+	svc := newTestDNSService()
+	zone := &entities.Zone{Name: "example.com."}
+	zone.RecordSet.SOARecord.Serial = 7
+	svc.zones[zone.Name] = zone
+	publisher := NewDANEPublisher(svc, testDANEConfig(false), daneTestLogger())
+	leaf := testCert(t, "host.example.com", false)
+	publish := func(ca *x509.Certificate, want int) {
+		t.Helper()
+		if err := publisher.PublishForCertificate(ctx, leaf, ca, "host.example.com", 443, zone.Name); err != nil {
+			t.Fatalf("PublishForCertificate: %v", err)
+		}
+		if got := len(zone.RecordSet.TLSARecords); got != want {
+			t.Fatalf("TLSA records = %d, want %d", got, want)
+		}
+	}
+
+	oldCA, newCA := testCert(t, "Old CA", true), testCert(t, "New CA", true)
+	publish(oldCA, 1)
+	held := zone.RecordSet.TLSARecords[0]
+	first, second := *held, *held
+	zone.SetTLSARecords([]*entities.TLSARecord{held, &first, &second})
+
+	publish(oldCA, 1)
+	if serial := zone.RecordSet.SOARecord.Serial; serial != 7 {
+		t.Errorf("serial = %d after the same record was published again, want 7", serial)
+	}
+	publish(newCA, 2)
+	records := zone.RecordSet.TLSARecords
+	if !records[0].SameAssociation(held) || records[1].SameAssociation(held) {
+		t.Errorf("records = %+v, %+v; want the old CA's, then the new CA's", *records[0], *records[1])
+	}
+}
+
+// RemoveMatching removes the selected records of one host and port, returns
+// the others of that host and port, and signs the zone only after a removal.
+func TestRemoveMatching(t *testing.T) {
+	ctx := context.Background()
+	svc := newTestDNSService()
+	zone := &entities.Zone{Name: "example.com."}
+	svc.zones[zone.Name] = zone
+	zone.SetTLSARecords([]*entities.TLSARecord{
+		{Name: "_443._tcp.host", Usage: 3, Data: "aa"},
+		{Name: "_443._tcp.Host.example.com.", Usage: 3, Data: "bb"},
+		{Name: "_8443._tcp.host.example.com.", Usage: 3, Data: "aa"},
+		{Name: "_443._tcp.other.example.com.", Usage: 3, Data: "aa"},
+	})
+	publisher := NewDANEPublisher(svc, testDANEConfig(false), daneTestLogger())
+	remove := func() ([]*entities.TLSARecord, error) {
+		return publisher.RemoveMatching(ctx, "host.example.com", 443, zone.Name,
+			func(r *entities.TLSARecord) bool { return r.Data == "aa" })
+	}
+	// The second call finds nothing to remove.
+	for range 2 {
+		kept, err := remove()
+		if err != nil {
+			t.Fatalf("RemoveMatching: %v", err)
+		}
+		if len(kept) != 1 || kept[0].Data != "bb" {
+			t.Fatalf("kept = %+v, want the record bb", kept)
+		}
+		if left := zone.RecordSet.TLSARecords; len(left) != 3 || svc.saveSignCalls != 1 {
+			t.Fatalf("records left = %d, signatures = %d; want 3 and 1", len(left), svc.saveSignCalls)
+		}
+	}
+
+	zone.AddTLSARecord(&entities.TLSARecord{Name: "_443._tcp.host.example.com.", Usage: 3, Data: "aa"})
+	svc.saveSignErr = errors.New("signing failed")
+	if kept, err := remove(); !errors.Is(err, svc.saveSignErr) || kept != nil {
+		t.Errorf("RemoveMatching = %v, %v; want the signing error", kept, err)
+	}
+	svc.zoneErr = errors.New("zone unavailable")
+	if kept, err := remove(); !errors.Is(err, svc.zoneErr) || kept != nil {
+		t.Errorf("RemoveMatching = %v, %v; want the zone error", kept, err)
+	}
+}
+
+// Only a DANE-EE record with the SHA-256 of the key can be compared with a
+// certificate's pin.
+func TestTLSAMatchesSPKI(t *testing.T) {
+	for name, tc := range map[string]struct {
+		record entities.TLSARecord
+		spki   string
+		want   bool
+	}{
+		"same key":             {entities.TLSARecord{Usage: 3, Selector: 1, MatchingType: 1, Data: "AABB"}, "aabb", true},
+		"other key":            {entities.TLSARecord{Usage: 3, Selector: 1, MatchingType: 1, Data: "aabb"}, "aacc", false},
+		"no pin":               {entities.TLSARecord{Usage: 3, Selector: 1, MatchingType: 1}, "", false},
+		"trust anchor":         {entities.TLSARecord{Usage: 2, Selector: 1, MatchingType: 1, Data: "aabb"}, "aabb", false},
+		"whole certificate":    {entities.TLSARecord{Usage: 3, Selector: 0, MatchingType: 1, Data: "aabb"}, "aabb", false},
+		"SHA-512 of the key":   {entities.TLSARecord{Usage: 3, Selector: 1, MatchingType: 2, Data: "aabb"}, "aabb", false},
+		"key without a digest": {entities.TLSARecord{Usage: 3, Selector: 1, MatchingType: 0, Data: "aabb"}, "aabb", false},
+	} {
+		if got := TLSAMatchesSPKI(&tc.record, tc.spki); got != tc.want {
+			t.Errorf("%s: match = %t, want %t", name, got, tc.want)
+		}
+		if got := TLSAIsTrustAnchor(&tc.record); got != (tc.record.Usage == 2) {
+			t.Errorf("%s: trust anchor = %t", name, got)
+		}
 	}
 }
 

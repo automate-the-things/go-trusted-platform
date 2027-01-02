@@ -936,6 +936,31 @@ func TestMeasurementEntry_Validate(t *testing.T) {
 	}
 }
 
+// The live log, its prefix up to an entry and an exported log give the PCR
+// value of the same replay: SHA-256 of the old value and the cumulative hash,
+// from a zero PCR.
+func TestComputeExpectedPCR_OneReplay(t *testing.T) {
+	first := sha256.Sum256([]byte("start"))
+	second := sha256.Sum256([]byte("stop"))
+	step := sha256.Sum256(append(make([]byte, SHA256Size), first[:]...))
+	want := sha256.Sum256(append(step[:], second[:]...))
+	entries := []MeasurementEntry{{CumulativeHash: first[:]}, {CumulativeHash: second[:]}}
+
+	live := &ThreadSafeMeasurementLog{entries: entries}
+	if got := live.ComputeExpectedPCR(); !bytes.Equal(got, want[:]) {
+		t.Errorf("ComputeExpectedPCR() = %x, want %x", got, want)
+	}
+	if got := ComputeExpectedPCRFromLog(&MeasurementLog{Entries: entries}); !bytes.Equal(got, want[:]) {
+		t.Errorf("ComputeExpectedPCRFromLog() = %x, want %x", got, want)
+	}
+	for index, value := range [][]byte{step[:], want[:]} {
+		got, err := live.ComputeExpectedPCRUpToEntry(index)
+		if err != nil || !bytes.Equal(got, value) {
+			t.Errorf("ComputeExpectedPCRUpToEntry(%d) = %x, %v, want %x", index, got, err, value)
+		}
+	}
+}
+
 func TestComputeExpectedPCRFromLog(t *testing.T) {
 	t.Run("Nil log returns zeros", func(t *testing.T) {
 		pcr := ComputeExpectedPCRFromLog(nil)

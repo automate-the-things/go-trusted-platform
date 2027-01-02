@@ -44,6 +44,12 @@ var (
 
 	// ErrMissingTLSCACert is returned when a remote transport is used without a TLS CA certificate.
 	ErrMissingTLSCACert = newAdapterError("validate", "tls.ca_cert is required for remote transport")
+
+	// errPoolNeedsGRPC is returned when a pool is configured for a transport without one.
+	errPoolNeedsGRPC = newAdapterError("validate", "pool is supported by the grpc transport only")
+
+	// errPoolIdleTime is returned when a pool sets an idle limit, which the SDK does not have.
+	errPoolIdleTime = newAdapterError("validate", "pool.max_idle_time is not supported by the go-quicbaas SDK")
 )
 
 // AdapterError is the shared transport adapter error type. Construct it

@@ -62,6 +62,7 @@ type ConfigurableMockOVSClient struct {
 	setPortStateFunc         func(ctx context.Context, portName string, state ovs.PortState) error
 	setIngressPolicingFunc   func(ctx context.Context, name string, rateBps, burstBits uint64) error
 	setEgressShapingFunc     func(ctx context.Context, name string, rateBps, burstBits uint64) error
+	setPortRatesFunc         func(ctx context.Context, name string, rates ovs.PortRates) error
 	getInterfaceFunc         func(ctx context.Context, name string) (*ovs.Interface, error)
 	getOFPortFunc            func(ctx context.Context, portName string) (int32, error)
 	getInterfaceOptionsFunc  func(ctx context.Context, name string) (map[string]string, error)
@@ -261,9 +262,10 @@ func (m *ConfigurableMockOVSClient) AddPort(ctx context.Context, bridgeName, por
 	}, nil
 }
 
-// AddPortWithType records the requested interface type, then behaves as AddPort.
-func (m *ConfigurableMockOVSClient) AddPortWithType(ctx context.Context, bridgeName, portName, ifType string) (*ovs.Port, error) {
-	m.recordCall("AddPortWithType", bridgeName, portName, ifType)
+// AddPortWithType records the requested interface type and external IDs, then
+// behaves as AddPort.
+func (m *ConfigurableMockOVSClient) AddPortWithType(ctx context.Context, bridgeName, portName, ifType string, externalIDs map[string]string) (*ovs.Port, error) {
+	m.recordCall("AddPortWithType", bridgeName, portName, ifType, externalIDs)
 	return m.AddPort(ctx, bridgeName, portName)
 }
 
@@ -273,6 +275,12 @@ func (m *ConfigurableMockOVSClient) DeletePort(ctx context.Context, bridgeName, 
 		return m.deletePortFunc(ctx, bridgeName, portName)
 	}
 	return nil
+}
+
+// DeletePortByUUID records the UUID, then behaves as DeletePort with it.
+func (m *ConfigurableMockOVSClient) DeletePortByUUID(ctx context.Context, bridgeName, portUUID string) error {
+	m.recordCall("DeletePortByUUID", bridgeName, portUUID)
+	return m.DeletePort(ctx, bridgeName, portUUID)
 }
 
 func (m *ConfigurableMockOVSClient) GetPort(ctx context.Context, name string) (*ovs.Port, error) {
@@ -360,6 +368,24 @@ func (m *ConfigurableMockOVSClient) SetEgressShaping(ctx context.Context, name s
 	m.recordCall("SetEgressShaping", name, rateBps, burstBits)
 	if m.setEgressShapingFunc != nil {
 		return m.setEgressShapingFunc(ctx, name, rateBps, burstBits)
+	}
+	return nil
+}
+
+// SetPortRates is, unless a test replaces it, SetIngressPolicing and
+// SetEgressShaping for the rates asked for, so a test can look at one limit.
+func (m *ConfigurableMockOVSClient) SetPortRates(ctx context.Context, name string, rates ovs.PortRates) error {
+	m.recordCall("SetPortRates", name, rates)
+	if m.setPortRatesFunc != nil {
+		return m.setPortRatesFunc(ctx, name, rates)
+	}
+	if rates.IngressRate > 0 {
+		if err := m.SetIngressPolicing(ctx, name, rates.IngressRate, rates.IngressBurst); err != nil {
+			return err
+		}
+	}
+	if rates.EgressRate > 0 {
+		return m.SetEgressShaping(ctx, name, rates.EgressRate, rates.EgressBurst)
 	}
 	return nil
 }
@@ -829,6 +855,11 @@ func (m *ConfigurableMockOVSClient) OnSetIngressPolicing(fn func(ctx context.Con
 
 func (m *ConfigurableMockOVSClient) OnSetEgressShaping(fn func(ctx context.Context, name string, rateBps, burstBits uint64) error) *ConfigurableMockOVSClient {
 	m.setEgressShapingFunc = fn
+	return m
+}
+
+func (m *ConfigurableMockOVSClient) OnSetPortRates(fn func(ctx context.Context, name string, rates ovs.PortRates) error) *ConfigurableMockOVSClient {
+	m.setPortRatesFunc = fn
 	return m
 }
 

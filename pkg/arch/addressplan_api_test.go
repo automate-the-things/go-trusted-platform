@@ -25,7 +25,6 @@ var apiFixturePackages = []string{
 // its reason. An exempt file must exist and must still hold a finding, so the
 // entry goes as soon as the file is clean.
 var apiFixtureExemptions = map[string]string{
-	"pkg/api/mcp/dns_tools_test.go":   "other work edits it; converted in a later slice",
 	"pkg/api/mcp/mocks_test.go":       "other work edits it; converted in a later slice",
 	"pkg/api/grpc/ca_service_test.go": "other work edits it; converted in a later slice",
 }
@@ -73,6 +72,7 @@ func apiFixtureFindings(t *testing.T, root string) (findings []string, exempt ma
 // TestAPIFixturesCarryNoPrivateAddresses requires the REST, QUIC, MCP and
 // gRPC test fixtures to carry no RFC 1918 address (#2350).
 func TestAPIFixturesCarryNoPrivateAddresses(t *testing.T) {
+	t.Parallel()
 	findings, exempt := apiFixtureFindings(t, repoRoot(t))
 	require.Empty(t, findings, "API test fixtures must use RFC 5737, RFC 2544 or RFC 3849 addresses, not RFC 1918:\n%s", strings.Join(findings, "\n"))
 	for name, reason := range apiFixtureExemptions {
@@ -86,6 +86,7 @@ func TestAPIFixturesCarryNoPrivateAddresses(t *testing.T) {
 // that follows an escaped whitespace in a Go string, in each form Go writes
 // one, and the text that only looks like such an escape.
 func TestAPIFixtureFindingsSeeAddressesAfterEscapedWhitespace(t *testing.T) {
+	t.Parallel()
 	addr := netip.AddrFrom4([4]byte{192, 168, 7, 9}).String()
 	root := t.TempDir()
 	for _, pkg := range apiFixturePackages {

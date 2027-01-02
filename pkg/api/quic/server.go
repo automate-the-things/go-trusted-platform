@@ -131,7 +131,9 @@ func (s *Server) Start() error {
 
 	// Configure QUIC transport
 	quicConfig := &quicgo.Config{
-		// Owner ruling 369 d: no early data where boot delivery is served.
+		// No early data (0-RTT): it can be replayed, and this server carries
+		// boot deliveries, which must belong to the finished handshake of
+		// their own connection.
 		Allow0RTT:                      false,
 		MaxIdleTimeout:                 s.config.MaxIdleTimeout,
 		MaxIncomingStreams:             s.config.MaxIncomingStreams,
@@ -238,8 +240,8 @@ func (s *Server) handleConnection(conn *quicgo.Conn) {
 	// read the handshake's exporter.
 	tlsState := conn.ConnectionState().TLS
 	// Accept returns after the handshake: the boot delivery window starts
-	// here, and the connection carries at most one delivery (owner ruling
-	// 369 d).
+	// here, and the connection carries at most one delivery, because the
+	// delivery's fresh nonce comes from the connection's handshake.
 	connCtx := channelbind.WithBootConn(WithConnectionTLS(s.ctx, &tlsState), channelbind.NewBootConn(time.Now()))
 
 	for s.running.Load() {

@@ -631,6 +631,9 @@ dns.quicbaas.join-addresses list of string
 dns.quicbaas.log-level string
 dns.quicbaas.node-id uint
 dns.quicbaas.passkey-device string
+dns.quicbaas.pool.max-connections int
+dns.quicbaas.pool.max-idle-time duration
+dns.quicbaas.pool.min-connections int
 dns.quicbaas.raft-address string
 dns.quicbaas.raft-listen-address string
 dns.quicbaas.raft-tls-ca-file string
@@ -867,6 +870,9 @@ quicbaas.join-addresses list of string
 quicbaas.log-level string
 quicbaas.node-id uint
 quicbaas.passkey-device string
+quicbaas.pool.max-connections int
+quicbaas.pool.max-idle-time duration
+quicbaas.pool.min-connections int
 quicbaas.raft-address string
 quicbaas.raft-listen-address string
 quicbaas.raft-tls-ca-file string
@@ -922,6 +928,7 @@ sdn.fabric.switches[].ssh-key-path string
 sdn.fabric.switches[].ssh-password secret string
 sdn.fabric.switches[].ssh-port int
 sdn.fabric.switches[].ssh-user string
+sdn.fabric.switches[].transport string
 sdn.fabric.switches[].vendor string
 sdn.gateway.datapath-socket string
 sdn.gateway.enabled bool
@@ -952,6 +959,8 @@ sdn.overlay.ipsec.ike-burst uint
 sdn.overlay.ipsec.ike-rate uint
 sdn.overlay.ipsec.local-address string
 sdn.overlay.ipsec.replay-window uint
+sdn.overlay.ipsec.single-port.port int
+sdn.overlay.ipsec.single-port.server string
 sdn.overlay.ipsec.static-peers list of string
 sdn.overlay.ipsec.token.handle string
 sdn.overlay.ipsec.token.module string
@@ -1051,6 +1060,7 @@ secure-boot.pk.signature-algorithm string
 secure-boot.pk.store string
 secure-boot.resign-mode string
 secure-wipe-passes int
+seed-trust-key string
 switches[].host string
 switches[].known_hosts_path string
 switches[].name string
@@ -1064,6 +1074,7 @@ switches[].ports[].native_vlan int
 switches[].ports[].port string
 switches[].ports[].vlans list of int
 switches[].ssh_key string
+switches[].transport string
 switches[].user string
 switches[].vendor string
 switches[].vlans[].description string

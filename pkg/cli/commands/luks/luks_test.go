@@ -17,11 +17,13 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
@@ -394,5 +396,38 @@ func TestAutoDetectLUKSDevice(t *testing.T) {
 	var autoErr ErrDeviceAutoDetectFailed
 	if !errors.As(err, &autoErr) {
 		t.Errorf("expected ErrDeviceAutoDetectFailed, got %T: %v", err, err)
+	}
+}
+
+// Each subcommand binds its command-line flags into the service request the
+// way luksVerbs builds it directly.
+func TestNewCommand_SubcommandsBindTheirFlags(t *testing.T) {
+	recoveryPath := filepath.Join(t.TempDir(), "recovery.key")
+	args := map[string][]string{
+		"status":            {"status", "--device", "/dev/vda2"},
+		"list-slots":        {"list-slots", "--device", "/dev/vda2"},
+		"info":              {"info", "--device", "/dev/vda2"},
+		"enroll-passphrase": {"enroll-passphrase", "--device", "/dev/vda2", "--existing-passphrase", "old", "--new-passphrase", "new"},
+		"enroll-fido2":      {"enroll-fido2", "--device", "/dev/vda2", "--existing-passphrase", "old", "--credential-id", "cred-1", "--require-pin", "--require-uv"},
+		"enroll-tpm":        {"enroll-tpm", "--device", "/dev/vda2", "--existing-passphrase", "old", "--pcrs", "7,11", "--handle", "0x81000010"},
+		"enroll-recovery":   {"enroll-recovery", "--device", "/dev/vda2", "--existing-passphrase", "old", "--key-file", recoveryPath},
+		"remove-key":        {"remove-key", "--device", "/dev/vda2", "--slot", "3", "--confirm"},
+		"test-unlock":       {"test-unlock", "--device", "/dev/vda2", "--slot", "4"},
+		"change-passphrase": {"change-passphrase", "--device", "/dev/vda2", "--slot", "5", "--old-passphrase", "old", "--new-passphrase", "new"},
+	}
+	for _, tc := range luksVerbs(recoveryPath) {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := &fakeLUKSServer{}
+			cf, _ := embeddedLUKS(t, srv)
+			cmd := NewCommand(func() *cli.CommonFlags { return cf })
+			cmd.SetArgs(args[tc.name])
+
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("Execute(%v) error = %v", args[tc.name], err)
+			}
+			if !proto.Equal(srv.got, tc.want) {
+				t.Errorf("service received %v; want %v", srv.got, tc.want)
+			}
+		})
 	}
 }

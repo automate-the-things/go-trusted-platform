@@ -15,32 +15,30 @@ package loadbalancer
 
 import "net/netip"
 
-// flowFamily holds the names the flows of one address family match on.
-type flowFamily struct {
-	// ethType is the Ethernet type match.
+// addressFamily holds the match names of one IP version.
+type addressFamily struct {
+	// ethType is the dl_type of the family's packets.
 	ethType string
 
-	// source and destination are the names of the address matches.
-	source      string
-	destination string
+	// source and destination name the address fields.
+	source, destination string
 }
 
-// The match names of each family.
 var (
-	flowFamilyIPv4 = flowFamily{ethType: "dl_type=0x0800", source: "nw_src", destination: "nw_dst"}
-	flowFamilyIPv6 = flowFamily{ethType: "dl_type=0x86dd", source: "ipv6_src", destination: "ipv6_dst"}
+	familyIPv4 = addressFamily{ethType: "0x0800", source: "nw_src", destination: "nw_dst"}
+	familyIPv6 = addressFamily{ethType: "0x86dd", source: "ipv6_src", destination: "ipv6_dst"}
 )
 
-// flowFamilyOf returns the match names for the family of addr.
-func flowFamilyOf(addr netip.Addr) flowFamily {
+// familyOf returns the family of a validated address.
+func familyOf(addr netip.Addr) addressFamily {
 	if addr.Is4() {
-		return flowFamilyIPv4
+		return familyIPv4
 	}
-	return flowFamilyIPv6
+	return familyIPv6
 }
 
-// natAddress renders addr as the nat() action takes it: an IPv6 address is
-// in brackets.
+// natAddress renders an address for the nat() argument of a ct action, where
+// an IPv6 address stands in brackets.
 func natAddress(addr netip.Addr) string {
 	if addr.Is4() {
 		return addr.String()
@@ -48,18 +46,21 @@ func natAddress(addr netip.Addr) string {
 	return "[" + addr.String() + "]"
 }
 
-// sameFamily reports whether a and b are addresses of one family.
-func sameFamily(a, b netip.Addr) bool {
-	return a.Is4() == b.Is4()
-}
-
-// usableAddress reports whether addr can be a VIP or a backend: an IPv4
+// servable reports whether a VIP or a backend can have the address: any IPv4
 // address, or an IPv6 unicast address that can be routed. A link-local
-// address or one with a zone means nothing without its interface, which a
-// VIP does not have, and an IPv4-mapped address is not sent in a packet.
-func usableAddress(addr netip.Addr) bool {
+// address means nothing without its interface (RFC 4007), and an
+// IPv4-mapped address is not sent in a packet.
+func servable(addr netip.Addr) bool {
 	if addr.Is4() {
 		return true
 	}
-	return addr.Is6() && !addr.Is4In6() && addr.Zone() == "" && addr.IsGlobalUnicast()
+	return addr.Is6() && !addr.Is4In6() && addr.Zone() == "" &&
+		!addr.IsUnspecified() && !addr.IsLoopback() &&
+		!addr.IsMulticast() && !addr.IsLinkLocalUnicast()
+}
+
+// validHairpinPrefix reports whether a hairpin prefix can match the source
+// address of a packet: any IPv4 or IPv6 prefix but an IPv4-mapped one.
+func validHairpinPrefix(prefix netip.Prefix) bool {
+	return prefix.IsValid() && !prefix.Addr().Is4In6()
 }

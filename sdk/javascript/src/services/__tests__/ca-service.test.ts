@@ -205,6 +205,175 @@ describe('CAService request bodies', () => {
     });
   });
 
+  // TestSDKJSInitCABody sends this exact body through the real handler.
+  describe('initCA', () => {
+    it('posts an empty object to /v1/ca/init and decodes the CA information', async () => {
+      const summary = {
+        serial: '0a1b',
+        commonName: 'Example Root CA',
+        status: 'CERTIFICATE_STATUS_VALID',
+        keyAlgorithm: 'KEY_ALGORITHM_ECDSA_P256',
+      };
+      const answer = {
+        success: true,
+        data: {
+          status: { success: true, message: 'CA initialised' },
+          caInfo: {
+            commonName: 'Example Root CA',
+            isInitialized: true,
+            rootCert: summary,
+            intermediates: [{ ...summary, serial: '0a1c' }],
+            keyStores: [],
+          },
+          timestamp: '2026-12-28T00:00:00Z',
+        },
+      };
+      vi.mocked(mockClient.post).mockResolvedValue(answer);
+
+      const result = await service.initCA();
+
+      const decoded = { ...summary, status: 'VALID', keyAlgorithm: 'ECDSA_P256' };
+      expect(mockClient.post).toHaveBeenCalledTimes(1);
+      expect(mockClient.post).toHaveBeenCalledWith('/v1/ca/init', {}, { retry: { enabled: false } });
+      expect(result).toEqual({
+        success: true,
+        data: {
+          status: { success: true, message: 'CA initialised' },
+          caInfo: {
+            commonName: 'Example Root CA',
+            isInitialized: true,
+            rootCert: decoded,
+            intermediates: [{ ...decoded, serial: '0a1c' }],
+            keyStores: [],
+          },
+          timestamp: '2026-12-28T00:00:00Z',
+        },
+      });
+    });
+
+    it('leaves the root out when the server answers null for it', async () => {
+      vi.mocked(mockClient.post).mockResolvedValue({
+        success: true,
+        data: { caInfo: { isInitialized: true, rootCert: null, intermediates: [] } },
+      });
+
+      const result = await service.initCA();
+
+      expect(result.data).toEqual({ caInfo: { isInitialized: true, intermediates: [] } });
+    });
+
+    it('is sent once when the answer is lost', async () => {
+      const fetch = vi.fn(() => Promise.reject(new TypeError('fetch failed')));
+      const client = new ApiClient({
+        baseUrl: 'https://api.example.com',
+        fetch: fetch as unknown as typeof globalThis.fetch,
+        retry: { maxRetries: 2, initialDelayMs: 1, maxDelayMs: 1 },
+      });
+
+      const result = await new CAService(client).initCA();
+
+      expect(result.success).toBe(false);
+      expect(fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('returns the 403 of a caller without the ca:create scope as it is', async () => {
+      const refusal = {
+        success: false,
+        error: { code: 'FORBIDDEN', message: 'missing scope ca:create', status: 403 },
+      };
+      vi.mocked(mockClient.post).mockResolvedValue(refusal);
+
+      expect(await service.initCA()).toEqual(refusal);
+    });
+  });
+
+  // TestSDKJSInstallCACertificatesBody sends these bodies through the real handler.
+  describe('installCACertificates', () => {
+    it('posts includeIntermediates to /v1/ca/trust/install and returns the answer', async () => {
+      const answer = {
+        success: true,
+        data: {
+          status: { success: true, message: 'CA certificates installed' },
+          certificatesInstalled: 2,
+          installPath: '/tmp/ca.crt',
+          timestamp: '2026-12-28T00:00:00Z',
+        },
+      };
+      vi.mocked(mockClient.post).mockResolvedValue(answer);
+
+      const result = await service.installCACertificates({ includeIntermediates: true });
+
+      expect(mockClient.post).toHaveBeenCalledTimes(1);
+      expect(mockClient.post).toHaveBeenCalledWith('/v1/ca/trust/install', { includeIntermediates: true });
+      expect(result).toEqual(answer);
+    });
+
+    it('sends false as given and leaves the field out when it is not set', async () => {
+      await service.installCACertificates({ includeIntermediates: false });
+      await service.installCACertificates({});
+      await service.installCACertificates();
+
+      expect(vi.mocked(mockClient.post).mock.calls).toStrictEqual([
+        ['/v1/ca/trust/install', { includeIntermediates: false }],
+        ['/v1/ca/trust/install', {}],
+        ['/v1/ca/trust/install', {}],
+      ]);
+    });
+
+    it('returns the 403 of a caller without the trust:write scope as it is', async () => {
+      const refusal = {
+        success: false,
+        error: { code: 'FORBIDDEN', message: 'missing scope trust:write', status: 403 },
+      };
+      vi.mocked(mockClient.post).mockResolvedValue(refusal);
+
+      expect(await service.installCACertificates({ includeIntermediates: true })).toEqual(refusal);
+    });
+  });
+
+  // TestSDKJSUninstallCACertificatesBody sends these bodies through the real handler.
+  describe('uninstallCACertificates', () => {
+    it('posts includeIntermediates to /v1/ca/trust/uninstall and returns the answer', async () => {
+      const answer = {
+        success: true,
+        data: {
+          status: { success: true, message: 'CA certificates removed' },
+          certificatesRemoved: 2,
+          timestamp: '2026-12-28T00:00:00Z',
+        },
+      };
+      vi.mocked(mockClient.post).mockResolvedValue(answer);
+
+      const result = await service.uninstallCACertificates({ includeIntermediates: true });
+
+      expect(mockClient.post).toHaveBeenCalledTimes(1);
+      expect(mockClient.post).toHaveBeenCalledWith('/v1/ca/trust/uninstall', { includeIntermediates: true });
+      expect(result).toEqual(answer);
+    });
+
+    it('sends false as given and leaves the field out when it is not set', async () => {
+      await service.uninstallCACertificates({ includeIntermediates: false });
+      await service.uninstallCACertificates({});
+      await service.uninstallCACertificates();
+
+      expect(vi.mocked(mockClient.post).mock.calls).toStrictEqual([
+        ['/v1/ca/trust/uninstall', { includeIntermediates: false }],
+        ['/v1/ca/trust/uninstall', {}],
+        ['/v1/ca/trust/uninstall', {}],
+      ]);
+    });
+
+    it('returns the 403 of a caller without the trust:write scope as it is', async () => {
+      const refusal = {
+        success: false,
+        error: { code: 'FORBIDDEN', message: 'missing scope trust:write', status: 403 },
+      };
+      vi.mocked(mockClient.post).mockResolvedValue(refusal);
+
+      expect(await service.uninstallCACertificates({ includeIntermediates: true })).toEqual(refusal);
+    });
+  });
+
   describe('verifyCertificate', () => {
     it('returns the revoked flag the server answers', async () => {
       const answer = {

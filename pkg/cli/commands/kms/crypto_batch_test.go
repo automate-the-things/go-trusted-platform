@@ -14,11 +14,20 @@
 package kms
 
 import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func TestNewCryptoBatchCommand_Structure(t *testing.T) {
@@ -410,4 +419,119 @@ func TestBatchDecryptCommand_GetFlagsNotCalledOnCreation(t *testing.T) {
 	if callCount != 0 {
 		t.Errorf("getFlags was called %d times during command creation, expected 0", callCount)
 	}
+}
+
+func TestBatchRun964_EncryptMapsItemsAndResults(t *testing.T) {
+	srv := newFakeKMSServer964()
+	flags := startKMSServer964(t, srv)
+	in := inputFile964(t, `[{"plaintext":"first","context":"aad","nonce":"`+b64("n0")+`"},{"item_id":"second","plaintext":"two"}]`)
+
+	out, err := capture964(t, func() error {
+		return runBatchEncrypt(flags(cli.OutputFormatJSON), &batchEncryptFlags{keyID: "tenant-kek", inputPath: in})
+	})
+	require.NoError(t, err)
+
+	req := srv.gotBatchEncrypt.Load()
+	require.NotNil(t, req)
+	require.Len(t, req.GetItems(), 2)
+	assert.Equal(t, "item-0", req.GetItems()[0].GetItemId(), "a missing item ID is generated from its index")
+	assert.Equal(t, []byte("first"), req.GetItems()[0].GetPlaintext())
+	assert.Equal(t, []byte("n0"), req.GetItems()[0].GetNonce())
+	assert.Equal(t, "second", req.GetItems()[1].GetItemId())
+
+	var got struct {
+		KeyID        string                   `json:"key_id"`
+		SuccessCount int32                    `json:"success_count"`
+		FailureCount int32                    `json:"failure_count"`
+		Results      []BatchEncryptOutputItem `json:"results"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &got))
+	assert.Equal(t, "tenant-kek", got.KeyID)
+	assert.Equal(t, int32(1), got.SuccessCount)
+	assert.Equal(t, int32(1), got.FailureCount)
+	require.Len(t, got.Results, 2)
+	assert.Equal(t, "success", got.Results[0].Status)
+	assert.Equal(t, base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("c"), 40)), got.Results[0].Ciphertext)
+	assert.Equal(t, "failed", got.Results[1].Status)
+	assert.Equal(t, "quota exceeded", got.Results[1].Error)
+
+	table, err := capture964(t, func() error {
+		return runBatchEncrypt(flags(cli.OutputFormatTable), &batchEncryptFlags{keyID: "tenant-kek", inputPath: in})
+	})
+	require.NoError(t, err)
+	assert.Contains(t, table, "Batch encryption completed: 1 succeeded, 1 failed")
+	assert.Contains(t, table, "failed: quota exceeded")
+	assert.Contains(t, table, "...", "long ciphertexts are truncated")
+}
+
+func TestBatchRun964_DecryptMapsItemsAndResults(t *testing.T) {
+	srv := newFakeKMSServer964()
+	flags := startKMSServer964(t, srv)
+	in := inputFile964(t, `[{"ciphertext":"`+b64("c0")+`","context":"aad","nonce":"`+b64("n0")+`","key_version":3},{"item_id":"second","ciphertext":"`+b64("c1")+`"}]`)
+
+	out, err := capture964(t, func() error {
+		return runBatchDecrypt(flags(cli.OutputFormatJSON), &batchDecryptFlags{keyID: "tenant-kek", inputPath: in})
+	})
+	require.NoError(t, err)
+
+	req := srv.gotBatchDecrypt.Load()
+	require.NotNil(t, req)
+	require.Len(t, req.GetItems(), 2)
+	assert.Equal(t, "item-0", req.GetItems()[0].GetItemId())
+	assert.Equal(t, []byte("c0"), req.GetItems()[0].GetCiphertext())
+	assert.Equal(t, []byte("n0"), req.GetItems()[0].GetNonce())
+
+	var got struct {
+		Results []BatchDecryptOutputItem `json:"results"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &got))
+	require.Len(t, got.Results, 2)
+	assert.Equal(t, "success", got.Results[0].Status)
+	assert.Equal(t, "failed", got.Results[1].Status)
+	assert.Equal(t, "bad tag", got.Results[1].Error)
+
+	table, err := capture964(t, func() error {
+		return runBatchDecrypt(flags(cli.OutputFormatTable), &batchDecryptFlags{keyID: "tenant-kek", inputPath: in})
+	})
+	require.NoError(t, err)
+	assert.Contains(t, table, "Batch decryption completed: 1 succeeded, 1 failed")
+}
+
+func TestBatchRun964_RejectsBadInput(t *testing.T) {
+	srv := newFakeKMSServer964()
+	srv.fail = errBackend964
+	flags := startKMSServer964(t, srv)
+	f := flags(cli.OutputFormatJSON)
+	missing := filepath.Join(t.TempDir(), "missing")
+
+	encrypt := func(path string) error { return runBatchEncrypt(f, &batchEncryptFlags{keyID: "k", inputPath: path}) }
+	decrypt := func(path string) error { return runBatchDecrypt(f, &batchDecryptFlags{keyID: "k", inputPath: path}) }
+
+	for name, run := range map[string]func(string) error{"encrypt": encrypt, "decrypt": decrypt} {
+		t.Run(name, func(t *testing.T) {
+			require.ErrorAs(t, run(missing), new(ErrBatchInputRequired))
+
+			var formatErr ErrInvalidBatchFormat
+			require.ErrorAs(t, run(inputFile964(t, "not json")), &formatErr)
+			require.ErrorAs(t, run(inputFile964(t, "[]")), &formatErr)
+			assert.Equal(t, "empty input array", formatErr.Reason)
+
+			var b64Err ErrInvalidBase64
+			require.ErrorAs(t, run(inputFile964(t, `[{"item_id":"x","plaintext":"p","ciphertext":"`+b64("c")+`","nonce":"%%"}]`)), &b64Err)
+			assert.Equal(t, "nonce for item x", b64Err.Field)
+
+			var opErr ErrBatchOperationFailed
+			require.ErrorAs(t, run(inputFile964(t, `[{"plaintext":"p","ciphertext":"`+b64("c")+`"}]`)), &opErr)
+			assert.Equal(t, name, opErr.Operation)
+			assert.Equal(t, codes.Unavailable, status.Code(opErr.Err))
+		})
+	}
+
+	var formatErr ErrInvalidBatchFormat
+	require.ErrorAs(t, decrypt(inputFile964(t, `[{"item_id":"x"}]`)), &formatErr)
+	assert.Equal(t, "missing ciphertext for item x", formatErr.Reason)
+
+	var b64Err ErrInvalidBase64
+	require.ErrorAs(t, decrypt(inputFile964(t, `[{"item_id":"x","ciphertext":"%%"}]`)), &b64Err)
+	assert.Equal(t, "ciphertext for item x", b64Err.Field)
 }

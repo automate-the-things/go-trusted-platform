@@ -320,3 +320,90 @@ func TestCapabilities_ProxyRoutesWithoutAScopeAuthorizerAreNotConfigured(t *test
 		}
 	})
 }
+
+// The gateway routes that need a gateway, and those that need a BGP speaker.
+var (
+	gatewayBackendOps = []string{
+		"GET /api/v1/gateway/status",
+		"POST /api/v1/gateway/mode",
+	}
+	gatewayBGPBackendOps = []string{
+		"GET /api/v1/gateway/bgp/status",
+		"GET /api/v1/gateway/bgp/peers",
+		"GET /api/v1/gateway/bgp/prefixes",
+		"POST /api/v1/gateway/bgp/prefixes",
+		"DELETE /api/v1/gateway/bgp/prefixes",
+	}
+)
+
+// requireGatewayCapabilities checks every operator route of the gateway in
+// the listing: the status and mode routes are off when noGateway is set, the
+// BGP routes when noSpeaker is set, and all others are on.
+func requireGatewayCapabilities(t *testing.T, router http.Handler, noGateway, noSpeaker bool) {
+	t.Helper()
+	off := map[string]string{}
+	if noGateway {
+		for _, op := range gatewayBackendOps {
+			off[op] = "gateway"
+		}
+	}
+	if noSpeaker {
+		for _, op := range gatewayBGPBackendOps {
+			off[op] = "gateway-bgp"
+		}
+	}
+	caps := getCapabilities(t, router)
+	for _, tc := range gatewayOperatorRouteTable {
+		c, found := caps[tc.route]
+		require.Truef(t, found, "%s is missing from the capabilities", tc.route)
+		service, disabled := off[tc.route]
+		if !disabled {
+			require.Truef(t, c.Enabled, "%s is listed disabled (%s)", tc.route, c.Reason)
+			continue
+		}
+		require.Falsef(t, c.Enabled, "%s is listed enabled without its backend", tc.route)
+		require.Equal(t, CapabilityReasonNotConfigured+service, c.Reason, tc.route)
+		require.Equal(t, service, c.Service, tc.route)
+	}
+}
+
+func TestGatewayCapabilities_NoGatewayDisablesStatusAndMode(t *testing.T) {
+	router := gatewayScopedAdmin(t, &countingGatewayServer{absent: "gateway"}, gatewaySDNScopes...)
+	requireGatewayCapabilities(t, router, true, false)
+}
+
+func TestGatewayCapabilities_NoSpeakerDisablesBGPOnly(t *testing.T) {
+	router := gatewayScopedAdmin(t, &countingGatewayServer{absent: "bgp"}, gatewaySDNScopes...)
+	requireGatewayCapabilities(t, router, false, true)
+}
+
+// A gateway and a speaker that do not answer keep their routes on; the
+// next listing after they answer that the node lacks them turns the routes
+// off.
+func TestGatewayCapabilities_StoppedBackendStaysEnabled(t *testing.T) {
+	gw := &countingGatewayServer{absent: "gateway,bgp"}
+	gw.unreachable.Store(true)
+	router := gatewayScopedAdmin(t, gw, gatewaySDNScopes...)
+	requireGatewayCapabilities(t, router, false, false)
+
+	gw.unreachable.Store(false)
+	requireGatewayCapabilities(t, router, true, true)
+}
+
+// On a node with neither a gateway nor a speaker only their own routes are
+// off: the pool, allocation and state routes stay on.
+func TestGatewayCapabilities_PoolsAndStateStayEnabled(t *testing.T) {
+	router := gatewayScopedAdmin(t, &countingGatewayServer{absent: "gateway,bgp"}, gatewaySDNScopes...)
+	requireGatewayCapabilities(t, router, true, true)
+
+	caps := getCapabilities(t, router)
+	for _, op := range []string{
+		"GET /api/v1/gateway/ipam/pools",
+		"POST /api/v1/gateway/ipam/allocations",
+		"POST /api/v1/sdn/gateway/ipam/pools",
+		"GET /api/v1/gateway/state",
+		"GET /api/v1/gateway/state/{id}",
+	} {
+		require.Truef(t, caps[op].Enabled, "%s is listed disabled (%s)", op, caps[op].Reason)
+	}
+}

@@ -302,6 +302,15 @@ func (a *QUICAdapter) ListSnapshots(ctx context.Context, vmID string) ([]Snapsho
 	return snapshotSummaries(snapshots), nil
 }
 
+// ReadVMLog reads a VM's log in pages via the QUIC SDK client.
+func (a *QUICAdapter) ReadVMLog(ctx context.Context, opts ReadVMLogOptions) ([]computesvc.LogEntry, error) {
+	entries, err := readVMLogPages(ctx, a.compute, opts)
+	if err != nil {
+		return nil, ErrQUICCallFailed{Method: "ReadVMLogs", Err: err}
+	}
+	return entries, nil
+}
+
 // AttestVM generates a VM's vTPM quote via the QUIC SDK client.
 func (a *QUICAdapter) AttestVM(ctx context.Context, opts AttestVMOptions) (*VMQuote, error) {
 	resp, err := a.compute.AttestVM(ctx, opts.VMID, opts.Nonce, opts.PCRIndices, pb.PCRBank_PCR_BANK_SHA256)

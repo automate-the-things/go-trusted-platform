@@ -114,7 +114,7 @@ func TestTenantCLI_InviteOwner_MissingEmail(t *testing.T) {
 
 // TestTenantInviteOwner_UnixCallerNotSignedIn asserts the local operator on
 // the Unix socket, admitted with no identity, is refused an owner invitation
-// with the typed sign-in refusal (owner ruling 2040) and no invitation is
+// with the typed sign-in refusal and no invitation is
 // issued.
 func TestTenantInviteOwner_UnixCallerNotSignedIn(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), initialAdminTimeout)

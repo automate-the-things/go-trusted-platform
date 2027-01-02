@@ -58,23 +58,44 @@ func TestRotationEngine_LogsVerifiedRotation(t *testing.T) {
 	}
 }
 
-func TestRotationEngine_LogsRollback(t *testing.T) {
+func TestRotationEngine_LogsUnfinishedRotation(t *testing.T) {
 	var buf bytes.Buffer
 	sf := &stageFactory{}
 	sf.add(&fakeUM{}, nil)
-	sf.add(&fakeUM{maxUsersErr: errors.New("auth denied with new pw")}, nil)
-	sf.add(&fakeUM{}, nil)
+	sf.add(&fakeUM{maxUsersErr: errors.New("auth denied with new pw NEW_PW")}, nil)
 	e := loggedEngine(t, rotationStore(t), sf, &buf)
 
 	cfg := &Config{Address: "x", Port: 623, Protocol: ProtocolIPMI}
-	var reverted ErrRotationReverted
-	if err := e.RotateOnce(context.Background(), "bmc01", cfg, 2); !errors.As(err, &reverted) {
+	var uncertain ErrCredentialUncertain
+	if err := e.RotateOnce(context.Background(), "bmc01", cfg, 2); !errors.As(err, &uncertain) {
+		t.Fatalf("RotateOnce error = %v, want ErrCredentialUncertain", err)
+	}
+	logged := buf.String()
+	if !strings.Contains(logged, "bmc: rotation: not finished, current and pending password kept") ||
+		!strings.Contains(logged, "auth denied with new pw") {
+		t.Errorf("log %q does not record the unfinished rotation and its cause", logged)
+	}
+	if strings.Contains(logged, "rotation: verified") {
+		t.Errorf("log %q claims a verified rotation", logged)
+	}
+	if strings.Contains(logged, "NEW_PW") || strings.Contains(logged, "OLD_PW") {
+		t.Errorf("log %q leaks a password", logged)
+	}
+}
+
+func TestRotationEngine_LogsRefusedRotation(t *testing.T) {
+	var buf bytes.Buffer
+	sf := &stageFactory{}
+	sf.add(nil, errors.New("no route"))
+	e := loggedEngine(t, rotationStore(t), sf, &buf)
+
+	cfg := &Config{Address: "x", Port: 623, Protocol: ProtocolIPMI}
+	if err := e.RotateOnce(context.Background(), "bmc01", cfg, 2); !errors.As(err, new(ErrRotationReverted)) {
 		t.Fatalf("RotateOnce error = %v, want ErrRotationReverted", err)
 	}
 	logged := buf.String()
-	if !strings.Contains(logged, "bmc: rotation: apply or verify failed, attempting rollback") ||
-		!strings.Contains(logged, "auth denied with new pw") {
-		t.Errorf("log %q does not record the rollback and its cause", logged)
+	if !strings.Contains(logged, "bmc: rotation: nothing changed, pending password dropped") || !strings.Contains(logged, "no route") {
+		t.Errorf("log %q does not record the refused rotation and its cause", logged)
 	}
 	if strings.Contains(logged, "rotation: verified") {
 		t.Errorf("log %q claims a verified rotation", logged)

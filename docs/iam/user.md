@@ -46,6 +46,18 @@ platformctl iam user get  tenant-a u-0f21
 `create`, `update` and `list` take `--tenant`. `get`, `delete` and the role
 verbs take the tenant as the first argument.
 
+The users, roles and policies of a tenant are administered from inside that
+tenant. Name the tenant you are signed in to; any other is refused, also for an
+administrator of the system tenant. On the local Unix socket you act in the
+system tenant, so name `system`:
+
+```bash
+platformctl iam user list --tenant system
+```
+
+For another tenant, sign in as an administrator of that tenant. The examples
+below are run by an administrator of `tenant-a`.
+
 ## Users
 
 ```bash

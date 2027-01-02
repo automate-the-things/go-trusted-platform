@@ -20,6 +20,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/gorilla/mux"
@@ -806,7 +807,8 @@ func (v1Router *Router) eabRoutes() {
 }
 
 // gatewayRoutes mounts the gateway's operator routes under /gateway and
-// /sdn/gateway/ipam and the routes gatewayd calls with its certificate.
+// /sdn/gateway/{ipam,overlay} and the routes gatewayd calls with its
+// certificate.
 //
 // The gateway, its telemetry and its address pools belong to the deployment,
 // not to one tenant. Every operator route needs the admin role, then the
@@ -822,10 +824,13 @@ func (v1Router *Router) gatewayRoutes() {
 		// BGP announce and withdraw, IPAM allocate and release, gateway
 		// mode. These are operator controls over routing and addressing;
 		// an anonymous announce is a route hijack.
-		mountOperator(restgateway.NewGatewayRouter(
-			v1Router.logger,
-			server,
-			v1Router.responseWriter))
+		operatorRoutes := recordNewRoutes(v1Router.gated(common.ROLE_ADMIN), func() {
+			mountOperator(restgateway.NewGatewayRouter(
+				v1Router.logger,
+				server,
+				v1Router.responseWriter))
+		})
+		v1Router.recordGatewayBackendChecks(server, operatorRoutes)
 
 		// Full IPAM pool CRUD under /sdn/gateway/ipam — the WebUI's
 		// Networking → IPAM contract (docs/sdn/ipam). Registered here,
@@ -837,6 +842,19 @@ func (v1Router *Router) gatewayRoutes() {
 			v1Router.logger,
 			server,
 			v1Router.responseWriter))
+
+		// Before sdnRoutes for the same reason as the IPAM routes. The
+		// telemetry store is wired after this router is built, so each
+		// capabilities listing asks the service whether it has one.
+		vteps := mountOperator(restgateway.NewVTEPRouter(
+			v1Router.logger,
+			server,
+			v1Router.responseWriter))
+		if v1Router.serviceRegistry != nil {
+			v1Router.serviceRegistry.recordBackendCheck(gatewayTelemetryService, func(ctx context.Context) bool {
+				return isServiceNotConfigured(errOf(server.ListGatewaySnapshots(ctx, &platformv1.ListGatewaySnapshotsRequest{})))
+			}, vteps...)
+		}
 
 		v1Router.gatewayStatusRoutes(server)
 	} else {
@@ -879,27 +897,60 @@ type gatewayOperatorMountable interface {
 
 // gatewayOperatorMount returns the function that mounts a gateway router's
 // operator routes behind the admin gate with the system tenant guard and the
-// scope authorizer.
-func (v1Router *Router) gatewayOperatorMount() func(gatewayOperatorMountable) {
+// scope authorizer, and returns the routes it mounted.
+func (v1Router *Router) gatewayOperatorMount() func(gatewayOperatorMountable) []*mux.Route {
 	_, guard, err := v1Router.authorization()
 	if err != nil {
 		v1Router.logger.Error(err,
 			"Gateway operator routes not registered: the RBAC guard could not be built")
-		return func(gatewayOperatorMountable) {}
+		return func(gatewayOperatorMountable) []*mux.Route { return nil }
 	}
 	systemTenant := guard.RequireTenant(v1Router.restHandlerRegistry.TenantID())
 	scoped, hasScopes := v1Router.authMiddleware().(middleware.ScopeAuthorizer)
-	return func(r gatewayOperatorMountable) {
+	return func(r gatewayOperatorMountable) []*mux.Route {
 		r.SetSystemTenantGuard(systemTenant)
 		if hasScopes {
 			r.SetScopeAuthorizer(scoped)
 		}
 		group := v1Router.gated(common.ROLE_ADMIN)
-		routes := recordNewRoutes(group, func() { r.RegisterRoutes(group) })
+		mounted := slices.Collect(maps.Keys(recordNewRoutes(group, func() { r.RegisterRoutes(group) })))
 		if !hasScopes && v1Router.serviceRegistry != nil {
-			v1Router.serviceRegistry.recordUnavailable("platform-token", slices.Collect(maps.Keys(routes))...)
+			v1Router.serviceRegistry.recordUnavailable("platform-token", mounted...)
+		}
+		return mounted
+	}
+}
+
+// recordGatewayBackendChecks makes the capabilities listing report the
+// status and mode routes of routes as not configured on a node with no
+// gateway, and the BGP routes on a node with no BGP speaker. The status RPC
+// of each backend is asked for every listing, and only a
+// SERVICE_NOT_CONFIGURED answer disables its routes: a gateway or speaker
+// that is stopped or does not answer leaves them enabled. The other routes
+// need neither backend and get no check.
+func (v1Router *Router) recordGatewayBackendChecks(server platformv1.GatewayServiceServer, routes map[*mux.Route]struct{}) {
+	if v1Router.serviceRegistry == nil {
+		return
+	}
+	var gateway, bgp []*mux.Route
+	for route := range routes {
+		template, err := route.GetPathTemplate()
+		if err != nil {
+			continue
+		}
+		switch {
+		case strings.HasSuffix(template, "/gateway/status"), strings.HasSuffix(template, "/gateway/mode"):
+			gateway = append(gateway, route)
+		case strings.Contains(template, "/gateway/bgp/"):
+			bgp = append(bgp, route)
 		}
 	}
+	v1Router.serviceRegistry.recordBackendCheck(gatewayService, func(ctx context.Context) bool {
+		return isServiceNotConfigured(errOf(server.GetGatewayStatus(ctx, &platformv1.GetGatewayStatusRequest{})))
+	}, gateway...)
+	v1Router.serviceRegistry.recordBackendCheck(gatewayBGPService, func(ctx context.Context) bool {
+		return isServiceNotConfigured(errOf(server.GetBGPStatus(ctx, &platformv1.GetBGPStatusRequest{})))
+	}, bgp...)
 }
 
 // gatewayStatusRoutes mounts the load balancer VIP routes, the NAT64 status
@@ -1017,6 +1068,10 @@ const (
 	gatewayLBService    = "gateway-load-balancer"
 	gatewayNAT64Service = "gateway-nat64"
 	gatewayPerfService  = "gateway-perf"
+	gatewayService      = "gateway"
+	gatewayBGPService   = "gateway-bgp"
+	// gatewayTelemetryService is the store of the reports gateways push.
+	gatewayTelemetryService = "gateway-telemetry"
 )
 
 // errOf drops the response of an RPC whose error alone is wanted.
@@ -1035,6 +1090,19 @@ func (v1Router *Router) idevidRoutes() {
 	// The node's own IDevID and IAK: generate, delete, CSR, certificate
 	// install and delete, and activate-credential. This is the identity
 	// every other node authenticates this one by.
+	// They take the admin gate, registered after the chain route below.
+	//
+	// The certificate chain needs idevid:read, as on gRPC. Any authenticated
+	// caller with that scope may read it, whatever its roles. The first
+	// matching route answers, so this one is registered before RegisterRoutes
+	// attaches the chain behind the admin gate as well. The legacy JWT handler
+	// carries no scopes, so under it the admin gate alone decides.
+	if scoped, ok := v1Router.authMiddleware().(middleware.ScopeAuthorizer); ok {
+		r.SetScopeAuthorizer(scoped)
+		chain := v1Router.router.NewRoute().Subrouter()
+		chain.Use(v1Router.authenticatedOnly()...)
+		r.RegisterChainRoute(chain)
+	}
 	r.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
 }
 
@@ -1478,10 +1546,25 @@ func (v1Router *Router) sdnRoutes() {
 				v1Router.logger,
 				sdnService,
 				v1Router.restHandlerRegistry.ResponseWriter())
+			// The network topology needs sdn:read, as on gRPC.
+			scoped, hasScopes := v1Router.authMiddleware().(middleware.ScopeAuthorizer)
+			if hasScopes {
+				sdnRouter.SetScopeAuthorizer(scoped)
+			}
+			// Any authenticated caller with that scope may read it,
+			// whatever its roles.
+			topology := v1Router.router.NewRoute().Subrouter()
+			topology.Use(v1Router.authenticatedOnly()...)
+			sdnRouter.RegisterTopologyRoutes(topology)
 			// Bridge, port, flow and VLAN mutation. Flow rules ARE the
 			// network policy this platform enforces; an anonymous caller
 			// that can add one can route around every other control.
 			sdnRouter.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
+			// Without the platform token middleware the topology route
+			// answers 403, so the capabilities listing must not offer it.
+			if !hasScopes {
+				v1Router.serviceRegistry.recordUnavailable("platform-token", topology.Get(sdn.TopologyRoute))
+			}
 		},
 	)
 }

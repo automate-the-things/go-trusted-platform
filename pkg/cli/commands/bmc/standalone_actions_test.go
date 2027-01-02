@@ -146,6 +146,7 @@ func TestStandaloneActions_TableOutput(t *testing.T) {
 					BIOSVersion:     "3.4",
 					FirmwareVersion: "1.73",
 					PowerState:      bmc.PowerStateOn,
+					Health:          "ok",
 				}
 			},
 			want: "Host:          192.0.2.10\n" +
@@ -154,7 +155,8 @@ func TestStandaloneActions_TableOutput(t *testing.T) {
 				"Serial Number: SN123\n" +
 				"BIOS Version:  3.4\n" +
 				"BMC Version:   1.73\n" +
-				"Power State:   on\n",
+				"Power State:   on\n" +
+				"Health:        ok\n",
 		},
 	}
 

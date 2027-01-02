@@ -46,8 +46,7 @@ func capturingRegistry(t *testing.T, cfg *Config) (*HandlerRegistry, *bytes.Buff
 // operator a session the same server refuses is worse than not offering the
 // flow, so the routes stay unregistered.
 //
-// Converging the two token types is #202 (owner ruling 2026-09-02), not
-// this gate.
+// Converging the two token types is #202, not this gate.
 func TestAdminClaimRestHandler_RefusedWhenTheSeamIsTheBrokerValidator(t *testing.T) {
 	cfg := &Config{}
 	cfg.JWT.PlatformToken.Enabled = true

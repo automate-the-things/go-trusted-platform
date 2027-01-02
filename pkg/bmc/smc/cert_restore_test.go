@@ -309,6 +309,29 @@ func TestErrRestoreUnchanged_Message(t *testing.T) {
 	}
 }
 
+// TestSMCRestore_UnchangedIsTheGeneralError verifies that a caller which knows
+// only package bmc recognises an unchanged certificate, with its fingerprint.
+func TestSMCRestore_UnchangedIsTheGeneralError(t *testing.T) {
+	f := newFakeATENWithRestore(t)
+	defer f.close()
+
+	m := newFastRestoreMgr(t, f.cfg())
+	defer m.Close()
+
+	_, err := m.RestoreFactoryCertificate(context.Background())
+	var own ErrRestoreUnchanged
+	if !errors.As(err, &own) {
+		t.Fatalf("error = %v, want ErrRestoreUnchanged", err)
+	}
+	var general bmc.ErrFactoryRestoreUnchanged
+	if !errors.As(err, &general) {
+		t.Fatalf("error = %v, want bmc.ErrFactoryRestoreUnchanged in its chain", err)
+	}
+	if general.DERFingerprint == "" || general.DERFingerprint != own.DERFingerprint {
+		t.Errorf("fingerprint = %q, want %q", general.DERFingerprint, own.DERFingerprint)
+	}
+}
+
 // TestSMCCertDERSHA256Hex verifies the local hash helper.
 func TestSMCCertDERSHA256Hex(t *testing.T) {
 	f := newFakeATENWithRestore(t)
@@ -320,12 +343,12 @@ func TestSMCCertDERSHA256Hex(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetWebCertificate: %v", err)
 	}
-	h := certDERSHA256Hex(cert)
+	h := bmc.CertDERSHA256Hex(cert)
 	if len(h) != 64 {
 		t.Errorf("expected 64 hex chars, got %d: %s", len(h), h)
 	}
 	// Idempotent.
-	if certDERSHA256Hex(cert) != h {
+	if bmc.CertDERSHA256Hex(cert) != h {
 		t.Error("certDERSHA256Hex not deterministic")
 	}
 }

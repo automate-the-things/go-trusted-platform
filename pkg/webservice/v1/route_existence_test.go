@@ -14,6 +14,7 @@
 package v1
 
 import (
+	"flag"
 	"os"
 	"sort"
 	"strings"
@@ -24,6 +25,8 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil"
 )
+
+var updateRoutes = flag.Bool("update", false, "rewrite the route golden files from the code (make update-public-surface)")
 
 // routeGoldenPath holds every "METHOD /template" a handler serves on the
 // general listener (SurfaceFull): the root routes, the canonical
@@ -86,9 +89,9 @@ const minimumRoutes = 300
 //     claim about the product, not about the test. It needs a sentence in the
 //     PR saying who called it and why they no longer do.
 //
-// Regenerate deliberately, by hand or by pasting the reported lines. There is
-// intentionally no -update flag: the cost of editing this file is the point,
-// and a flag turns a decision into a keystroke.
+// Rewrite the files with make update-public-surface and review the diff line by
+// line. After the freeze a rewritten file does not accept a removal: the test
+// also compares each file with the one of the last release.
 //
 // Public surface guard: rest-route-golden.
 func TestRegisterRoutes_EveryRouteStillExists(t *testing.T) {
@@ -104,6 +107,10 @@ func TestRegisterRoutes_EveryRouteStillExists(t *testing.T) {
 			requireRouteGolden(t, listener.golden, mountSurfaceRoutes(t, listener.surface), listener.floor)
 		})
 	}
+	testutil.CheckReleasedGolden(t, "rest-route-golden", testutil.LineFacts,
+		"pkg/webservice/v1/"+routeGoldenPath,
+		"pkg/webservice/v1/"+edgeRouteGoldenPath,
+		"pkg/webservice/v1/"+provisioningRouteGoldenPath)
 }
 
 // mountSurfaceRoutes builds the route table a listener of surface carries
@@ -154,6 +161,9 @@ func requireRouteGolden(t *testing.T, goldenPath string, built []string, floor i
 			"than lowering the floor, or this test passes over an empty set",
 		len(built), floor)
 
+	if *updateRoutes {
+		require.NoError(t, os.WriteFile(goldenPath, testutil.RenderLines(built), 0o600))
+	}
 	data, err := os.ReadFile(goldenPath)
 	require.NoError(t, err, "missing %s -- it is the assertion, not a cache", goldenPath)
 

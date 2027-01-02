@@ -96,11 +96,12 @@ func (b *vmediaRedfishStd) Mount(ctx context.Context, spec *MediaSpec) error {
 
 // Unmount ejects the currently inserted media via VirtualMedia.EjectMedia.
 //
-// An empty VirtualMedia collection is treated as success: on X10 hardware
-// the IPMI eject path runs first and clears the collection out from
-// under us, so the subsequent Redfish probe finds zero members. The
-// post-state is the desired one (no media mounted), so reporting an
-// error here would falsely flag every successful unmount as a failure.
+// An empty VirtualMedia collection means one of two things. On hardware whose
+// Quirk advertises VmediaRedfishOEMFallback (X10 ATEN firmware) the collection
+// has zero members even while an OEM mount is active via CfgCD, as Status
+// documents, so it is translated to ErrVirtualMediaUnsupported and the
+// dispatcher asks the OEM backend. On every other BMC there is no slot to
+// eject from, which is the desired post-state, and Unmount succeeds.
 func (b *vmediaRedfishStd) Unmount(ctx context.Context) error {
 	c := b.c
 	if err := c.ensureDiscovered(ctx); err != nil {
@@ -118,7 +119,14 @@ func (b *vmediaRedfishStd) Unmount(ctx context.Context) error {
 	if err != nil {
 		var emptyErr ErrRedfishEmptyCollection
 		if errors.As(err, &emptyErr) && emptyErr.Resource == "VirtualMedia" {
-			return nil
+			if !c.resolveQuirk().VmediaRedfishOEMFallback {
+				return nil
+			}
+			return ErrVirtualMediaUnsupported{
+				Backend: b.Name(),
+				Vendor:  "DMTF",
+				Reason:  "VirtualMedia collection is empty; OEM backend owns the CD slot",
+			}
 		}
 		return err
 	}

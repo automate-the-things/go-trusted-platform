@@ -301,28 +301,48 @@ func TestFinalizeIncoming_FailedReleaseIsRepeated(t *testing.T) {
 	require.ErrorIs(t, orch.FinalizeIncoming(ctx, "r1", false), ErrReceiverNotFound)
 }
 
+// waitForMutex returns once a goroutine inside the orchestrator's method waits
+// for a sync.Mutex.
+func waitForMutex(t *testing.T, method string) {
+	t.Helper()
+	stacks := make([]byte, 4<<20)
+	require.Eventually(t, func() bool {
+		for stack := range strings.SplitSeq(string(stacks[:runtime.Stack(stacks, true)]), "\n\n") {
+			state, _, _ := strings.Cut(stack, "\n")
+			if strings.Contains(state, "[sync.Mutex.Lock") && strings.Contains(stack, "compute.(*QEMUOrchestrator)."+method+"(") {
+				return true
+			}
+		}
+		return false
+	}, 10*time.Second, time.Millisecond, "%s does not wait for the instance", method)
+}
+
 // Close, List and Delete overlap with a detach that has the instance's lock and
 // wants the orchestrator's. All of them end.
 func TestLockOrder_InstanceBeforeOrchestrator(t *testing.T) {
 	ctx := context.Background()
-	for name, verb := range map[string]func(*QEMUOrchestrator) error{
-		"close":  func(o *QEMUOrchestrator) error { return o.Close() },
-		"delete": func(o *QEMUOrchestrator) error { return o.Delete(ctx, "vm1") },
-		"list":   func(o *QEMUOrchestrator) error { _, err := o.List(ctx, nil); return err },
+	for _, tc := range []struct {
+		name   string
+		method string
+		verb   func(*QEMUOrchestrator) error
+	}{
+		{"close", "Close", func(o *QEMUOrchestrator) error { return o.Close() }},
+		{"delete", "Delete", func(o *QEMUOrchestrator) error { return o.Delete(ctx, "vm1") }},
+		{"list", "List", func(o *QEMUOrchestrator) error { _, err := o.List(ctx, nil); return err }},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			orch := newOpsOrchestrator(t)
 			inst := insertVMInstance(t, orch, "vm1", false, &InstanceConfig{WorkDir: t.TempDir()})
 			inst.networkAttached = true
 
 			// Both calls wait for the instance; the lock goes to the detach,
-			// which came first. The pauses only make the overlap certain.
+			// which came first.
 			ended := make(chan error, 2)
 			inst.mu.Lock()
 			go func() { ended <- orch.DetachNetwork(ctx, "vm1", "port1") }()
-			time.Sleep(100 * time.Millisecond)
-			go func() { ended <- verb(orch) }()
-			time.Sleep(100 * time.Millisecond)
+			waitForMutex(t, "DetachNetwork")
+			go func() { ended <- tc.verb(orch) }()
+			waitForMutex(t, tc.method)
 			inst.mu.Unlock()
 
 			// The panic comes from a goroutine of its own: one in the test
@@ -440,12 +460,18 @@ func TestFakeQEMUProcess(t *testing.T) {
 			// The client ends no command with a newline, so read values, not lines.
 			for in := json.NewDecoder(conn); ; {
 				var cmd struct {
-					Execute string `json:"execute"`
+					Execute string          `json:"execute"`
+					ID      json.RawMessage `json:"id"`
 				}
 				if in.Decode(&cmd) != nil {
 					return
 				}
-				fmt.Fprintln(conn, `{"return":{}}`)
+				// As QEMU does, copy the id of the command into its reply.
+				reply := `{"return":{}}`
+				if len(cmd.ID) > 0 {
+					reply = `{"return":{},"id":` + string(cmd.ID) + `}`
+				}
+				fmt.Fprintln(conn, reply)
 				if cmd.Execute == "system_powerdown" || cmd.Execute == "quit" {
 					os.Exit(0)
 				}

@@ -603,6 +603,7 @@ func TestFileExists(t *testing.T) {
 
 	assert.True(t, fileExists(existingFile))
 	assert.False(t, fileExists(nonExistingFile))
+	assert.True(t, fileExists(filepath.Join(existingFile, "child")), "a path that cannot be examined is not certainly absent")
 }
 
 func TestCopyFile_Success(t *testing.T) {

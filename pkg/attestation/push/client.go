@@ -730,15 +730,7 @@ func (c *Client) isRetryable(err error, statusCode int, retry *RetryConfig) bool
 		return false
 	}
 
-	// Don't retry invalid responses (client errors)
-	if resp, ok := err.(ErrInvalidResponse); ok {
-		// Only retry server errors, not client errors
-		if resp.StatusCode >= 400 && resp.StatusCode < 500 {
-			return false
-		}
-	}
-
-	// Check status codes from result
+	// The settings list the status codes that are worth another attempt
 	if statusCode > 0 {
 		return retry.IsRetryableStatus(statusCode)
 	}

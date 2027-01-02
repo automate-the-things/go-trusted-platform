@@ -57,6 +57,7 @@ func ipxeFindings(name, data string, subjects []ipxeRefusalSubject) []string {
 // benchmark range: the repository is public, and a deployment's real
 // address plan comes from its platform configuration (#2350 row 2).
 func TestIPXECarriesNoPrivateAddresses(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	entries, err := os.ReadDir(filepath.Join(root, "pkg", "ipxe"))
 	require.NoError(t, err)

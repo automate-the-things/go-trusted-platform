@@ -395,7 +395,7 @@ func (s *testGatewayService) CreateNetworkZone(ctx context.Context, opts *Create
 	if s.zoneErr != nil {
 		return nil, s.zoneErr
 	}
-	return &NetworkZoneInfo{Name: opts.Name, Offset: opts.Offset, RestartRequired: true}, nil
+	return &NetworkZoneInfo{Name: opts.Name, Offset: uint8(opts.Offset), RestartRequired: true}, nil
 }
 
 func (s *testGatewayService) UpdateNetworkZone(ctx context.Context, name string, opts *UpdateNetworkZoneOptions) (*NetworkZoneInfo, error) {

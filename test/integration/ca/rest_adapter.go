@@ -329,6 +329,31 @@ func (r *RESTAdapter) doProto(ctx context.Context, method, path string, req, res
 	return nil
 }
 
+// postEnveloped posts req as proto-JSON and decodes the proto-JSON payload of
+// the answer's web service envelope, the wire format of the daemon's CA init
+// and trust routes. An answer without a payload is an error: it reports
+// nothing a test could check.
+func (r *RESTAdapter) postEnveloped(ctx context.Context, path string, req, result proto.Message) error {
+	bodyBytes, err := protojson.Marshal(req)
+	if err != nil {
+		return ErrRESTRequestFailed{Method: http.MethodPost, Path: path, Err: err}
+	}
+	body, err := r.send(ctx, http.MethodPost, path, bodyBytes)
+	if err != nil {
+		return err
+	}
+	var envelope struct {
+		Payload json.RawMessage `json:"payload"`
+	}
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return ErrRESTResponseParseFailed{Operation: "POST " + path, Err: err}
+	}
+	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(envelope.Payload, result); err != nil {
+		return ErrRESTResponseParseFailed{Operation: "POST " + path, Err: err}
+	}
+	return nil
+}
+
 // send performs one request and returns the body of a 2xx response.
 func (r *RESTAdapter) send(ctx context.Context, method, path string, reqBody []byte) ([]byte, error) {
 	var bodyReader io.Reader
@@ -400,9 +425,12 @@ func (r *RESTAdapter) Info(ctx context.Context) (*InfoResult, error) {
 // =============================================================================
 
 // Init initializes the CA via REST.
-// Note: CA initialization is done during daemon startup, not exposed via REST.
 func (r *RESTAdapter) Init(ctx context.Context, opts InitOptions) (*InitResult, error) {
-	return nil, surface.ErrNoSurface{Transport: "REST", Operation: "CA init"}
+	resp := &pb.InitCAResponse{}
+	if err := r.postEnveloped(ctx, "/api/v1/ca/init", &pb.InitCARequest{Force: opts.Force}, resp); err != nil {
+		return nil, ErrCallFailed{Protocol: "REST", Method: "InitCA", Err: err}
+	}
+	return initResult(resp), nil
 }
 
 // =============================================================================
@@ -683,16 +711,24 @@ func (r *RESTAdapter) ExportBundle(ctx context.Context, output string) (*ExportB
 // Install/Uninstall Operations
 // =============================================================================
 
-// InstallCACertificates installs CA certificates via REST.
-// Note: CA certificate installation is a local OS operation, not exposed via REST.
+// InstallCACertificates installs the root and intermediate certificates into
+// the daemon's trust path via REST.
 func (r *RESTAdapter) InstallCACertificates(ctx context.Context) (*InstallCACertificatesResult, error) {
-	return nil, surface.ErrNoSurface{Transport: "REST", Operation: "install CA certificates"}
+	resp := &pb.InstallCACertificatesResponse{}
+	if err := r.postEnveloped(ctx, "/api/v1/ca/trust/install", &pb.InstallCACertificatesRequest{IncludeIntermediates: true}, resp); err != nil {
+		return nil, ErrCallFailed{Protocol: "REST", Method: "InstallCACertificates", Err: err}
+	}
+	return installResult(resp), nil
 }
 
-// UninstallCACertificates uninstalls CA certificates via REST.
-// Note: CA certificate uninstallation is a local OS operation, not exposed via REST.
+// UninstallCACertificates removes the root and intermediate certificates from
+// the daemon's trust path via REST.
 func (r *RESTAdapter) UninstallCACertificates(ctx context.Context) (*UninstallCACertificatesResult, error) {
-	return nil, surface.ErrNoSurface{Transport: "REST", Operation: "uninstall CA certificates"}
+	resp := &pb.UninstallCACertificatesResponse{}
+	if err := r.postEnveloped(ctx, "/api/v1/ca/trust/uninstall", &pb.UninstallCACertificatesRequest{IncludeIntermediates: true}, resp); err != nil {
+		return nil, ErrCallFailed{Protocol: "REST", Method: "UninstallCACertificates", Err: err}
+	}
+	return uninstallResult(resp), nil
 }
 
 // =============================================================================

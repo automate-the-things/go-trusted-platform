@@ -17,6 +17,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestLoadInstallConfig(t *testing.T) {
@@ -467,4 +470,113 @@ func TestExpandXKMSReferencesError(t *testing.T) {
 	if err == nil {
 		t.Error("expected error for nonexistent XKMS file, got nil")
 	}
+}
+
+func TestLoadInstallConfig_LVMDefaults(t *testing.T) {
+	tmpDir := t.TempDir()
+	yamlContent := `version: "1.0"
+disk:
+  device: /dev/sda
+  filesystem: lvm
+os:
+  name: alpine
+  version: "3.22.2"
+security:
+  tpm:
+    enabled: false
+  secure_boot:
+    enabled: false
+`
+	configPath := filepath.Join(tmpDir, "config.yaml")
+	require.NoError(t, os.WriteFile(configPath, []byte(yamlContent), 0600))
+
+	cfg, err := LoadInstallConfig(configPath)
+	require.NoError(t, err)
+	assert.Equal(t, "vg0", cfg.Disk.LVMVolumeGroup)
+	assert.Equal(t, "root", cfg.Disk.LVMLogicalVolume)
+}
+
+func TestLoadInstallConfig_WithLVMConfig(t *testing.T) {
+	tmpDir := t.TempDir()
+	yamlContent := `version: "1.0"
+disk:
+  device: /dev/sda
+  filesystem: lvm
+  lvm:
+    volume_group: myvg
+    logical_volume: mylv
+os:
+  name: alpine
+  version: "3.22.2"
+security:
+  tpm:
+    enabled: false
+  secure_boot:
+    enabled: false
+`
+	configPath := filepath.Join(tmpDir, "config.yaml")
+	require.NoError(t, os.WriteFile(configPath, []byte(yamlContent), 0600))
+
+	cfg, err := LoadInstallConfig(configPath)
+	require.NoError(t, err)
+	assert.Equal(t, "myvg", cfg.Disk.LVMVolumeGroup)
+	assert.Equal(t, "mylv", cfg.Disk.LVMLogicalVolume)
+}
+
+func TestLoadInstallConfig_EncryptionDefaults(t *testing.T) {
+	tmpDir := t.TempDir()
+	yamlContent := `version: "1.0"
+disk:
+  device: /dev/sda
+  encryption:
+    enabled: true
+    password: test123
+os:
+  name: alpine
+  version: "3.22.2"
+security:
+  tpm:
+    enabled: false
+  secure_boot:
+    enabled: false
+`
+	configPath := filepath.Join(tmpDir, "config.yaml")
+	require.NoError(t, os.WriteFile(configPath, []byte(yamlContent), 0600))
+
+	cfg, err := LoadInstallConfig(configPath)
+	require.NoError(t, err)
+	require.NotNil(t, cfg.Disk.Encryption)
+	assert.Equal(t, "aes-xts-plain64", cfg.Disk.Encryption.Cipher)
+	assert.Equal(t, 512, cfg.Disk.Encryption.KeySize)
+	assert.Equal(t, "sha256", cfg.Disk.Encryption.Hash)
+	assert.Equal(t, "cryptroot", cfg.Disk.Encryption.MappedName)
+	assert.Equal(t, "luks2", cfg.Disk.Encryption.Version)
+	assert.Equal(t, "test123", cfg.Disk.Encryption.Password)
+	assert.Equal(t, "test123", cfg.Disk.Encryption.Passphrase)
+}
+
+func TestLoadInstallConfig_OSDefaults(t *testing.T) {
+	tmpDir := t.TempDir()
+	yamlContent := `version: "1.0"
+disk:
+  device: /dev/sda
+os:
+  name: alpine
+  version: "3.22.2"
+  lockdown: true
+security:
+  tpm:
+    enabled: false
+  secure_boot:
+    enabled: false
+`
+	configPath := filepath.Join(tmpDir, "config.yaml")
+	require.NoError(t, os.WriteFile(configPath, []byte(yamlContent), 0600))
+
+	cfg, err := LoadInstallConfig(configPath)
+	require.NoError(t, err)
+	assert.Equal(t, "x86_64", cfg.OS.Architecture)
+	assert.Equal(t, "trusted-platform", cfg.OS.Hostname)
+	assert.Equal(t, FilesystemLVM, cfg.OS.FilesystemType)
+	assert.Equal(t, "confidentiality", cfg.OS.LockdownMode)
 }

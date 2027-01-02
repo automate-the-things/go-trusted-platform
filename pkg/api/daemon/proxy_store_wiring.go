@@ -76,13 +76,5 @@ func platformStorage(config *Config) quicbaas.Storage {
 	if config == nil || config.App == nil {
 		return nil
 	}
-	factory, ok := config.App.DAOFactory().(*quicbaas.Factory)
-	if !ok || factory == nil {
-		return nil
-	}
-	client := factory.Client()
-	if client == nil {
-		return nil
-	}
-	return client
+	return config.App.PlatformStorage()
 }

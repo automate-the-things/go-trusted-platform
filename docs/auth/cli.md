@@ -48,7 +48,7 @@ resolved as:
 
 1. `PLATFORMCTL_QUICBAAS_ADDR` if set.
 2. Otherwise from the active CLI context:
-   - **local** — `/run/quicbaas.sock`.
+   - **local** — the context's `quicbaas_addr`, by default `/run/quicbaas.sock`.
    - **remote** — the context's configured server. A remote context with no
      server is an error.
    - **embedded** — an error: *"auth: embedded context cannot dial quicbaas
@@ -59,6 +59,11 @@ ends in `.sock` uses the Unix socket, one that starts with `http://` or
 `https://` uses REST, and any other uses gRPC. Only the server address is taken
 from the context: `auth` does not read the context's `quicbaas_addr`, CA, client
 certificate or server name.
+
+Every transport needs TLS, the Unix socket included. The files come from the
+active context: `quicbaas_ca_cert`, `quicbaas_client_cert` and
+`quicbaas_client_key` for a **local** one, `ca_cert`, `client_cert` and
+`client_key` for a **remote** one. The CA alone is enough to connect.
 
 `auth` has no in-process path. The `credential` verbs contact no server (§4).
 The `admin` verbs call platformd over REST (§3b).

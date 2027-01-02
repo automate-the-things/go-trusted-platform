@@ -68,6 +68,9 @@ func TestFIPSActivated_RefusesSHA1(t *testing.T) {
 // "outside FIPS, current defaults unchanged". A gate that also changes the
 // non-FIPS path would be a regression for every existing deployment.
 func TestNotActivated_LeavesBehaviourUnchanged(t *testing.T) {
+	if !inModuleMode(t, false) {
+		return
+	}
 	withFIPSActivation(t, false)
 
 	for _, kdf := range []string{KDFPBKDF2, KDFArgon2id, KDFArgon2i} {
@@ -126,19 +129,22 @@ func TestValidateKeyslot(t *testing.T) {
 			t.Errorf("defaults must be accepted: %v", err)
 		}
 	})
+}
 
-	t.Run("unknown values refused in every mode", func(t *testing.T) {
-		withFIPSActivation(t, false)
+func TestValidateKeyslot_InactiveRefusesUnknownValues(t *testing.T) {
+	if !inModuleMode(t, false) {
+		return
+	}
+	withFIPSActivation(t, false)
 
-		var unknownKDF ErrUnknownKDF
-		if err := ValidateKeyslot("scrypt", ""); !errors.As(err, &unknownKDF) {
-			t.Errorf("expected ErrUnknownKDF, got %v", err)
-		}
-		var unknownHash ErrUnknownHash
-		if err := ValidateKeyslot("", "md5"); !errors.As(err, &unknownHash) {
-			t.Errorf("expected ErrUnknownHash, got %v", err)
-		}
-	})
+	var unknownKDF ErrUnknownKDF
+	if err := ValidateKeyslot("scrypt", ""); !errors.As(err, &unknownKDF) {
+		t.Errorf("expected ErrUnknownKDF, got %v", err)
+	}
+	var unknownHash ErrUnknownHash
+	if err := ValidateKeyslot("", "md5"); !errors.As(err, &unknownHash) {
+		t.Errorf("expected ErrUnknownHash, got %v", err)
+	}
 }
 
 // TestValidateForMode covers the explicit-activation variants the installer
@@ -150,6 +156,9 @@ func TestValidateForMode(t *testing.T) {
 	// Pin the ambient state to OFF so these assertions are driven purely by the
 	// explicit argument; otherwise the test would pass for the wrong reason on
 	// a FIPS-activated host.
+	if !inModuleMode(t, false) {
+		return
+	}
 	withFIPSActivation(t, false)
 
 	t.Run("active refuses even when the kernel is not", func(t *testing.T) {
@@ -265,25 +274,28 @@ func TestResolveKeyslotPolicy(t *testing.T) {
 			t.Error("pbkdf2-sha1 must be refused — the PRF is SHA-1")
 		}
 	})
+}
 
-	t.Run("inactive leaves everything untouched", func(t *testing.T) {
-		withFIPSActivation(t, false)
+func TestResolveKeyslotPolicy_InactiveLeavesEverythingUntouched(t *testing.T) {
+	if !inModuleMode(t, false) {
+		return
+	}
+	withFIPSActivation(t, false)
 
-		kdf, hash := "", ""
-		if err := ResolveKeyslotPolicy(&kdf, &hash); err != nil {
-			t.Fatalf("unexpected error outside FIPS: %v", err)
-		}
-		if kdf != "" || hash != "" {
-			t.Errorf("outside FIPS nothing may change, got kdf=%q hash=%q", kdf, hash)
-		}
-		kdf = KDFArgon2id
-		if err := ResolveKeyslotPolicy(&kdf, &hash); err != nil {
-			t.Errorf("argon2id must remain usable outside FIPS: %v", err)
-		}
-		if kdf != KDFArgon2id {
-			t.Errorf("outside FIPS an explicit KDF must be preserved, got %q", kdf)
-		}
-	})
+	kdf, hash := "", ""
+	if err := ResolveKeyslotPolicy(&kdf, &hash); err != nil {
+		t.Fatalf("unexpected error outside FIPS: %v", err)
+	}
+	if kdf != "" || hash != "" {
+		t.Errorf("outside FIPS nothing may change, got kdf=%q hash=%q", kdf, hash)
+	}
+	kdf = KDFArgon2id
+	if err := ResolveKeyslotPolicy(&kdf, &hash); err != nil {
+		t.Errorf("argon2id must remain usable outside FIPS: %v", err)
+	}
+	if kdf != KDFArgon2id {
+		t.Errorf("outside FIPS an explicit KDF must be preserved, got %q", kdf)
+	}
 }
 
 // TestResolveKeyslotPolicy_PreservesQualifiedPRF is the regression test for a
@@ -496,6 +508,9 @@ func TestSelectorsAgreeWithValidators(t *testing.T) {
 // them as unknown even with FIPS off, changing behaviour for existing
 // deployments — which this change is explicitly not allowed to do.
 func TestAlgorithmNamesAreNormalized(t *testing.T) {
+	if !inModuleMode(t, false) {
+		return
+	}
 	withFIPSActivation(t, false)
 
 	for _, kdf := range []string{"ARGON2ID", "Argon2id", " argon2id ", "PBKDF2"} {

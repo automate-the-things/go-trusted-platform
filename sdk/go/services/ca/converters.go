@@ -15,11 +15,9 @@ package ca
 
 import (
 	"strings"
-	"time"
-
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/services/common"
 )
 
 // Proto-to-domain enum maps
@@ -51,6 +49,8 @@ var protoRevocationReasonToReason = map[platformv1.RevocationReason]RevocationRe
 	platformv1.RevocationReason_REVOCATION_REASON_CESSATION_OF_OPERATION: RevocationReasonCessationOfOperation,
 	platformv1.RevocationReason_REVOCATION_REASON_CERTIFICATE_HOLD:       RevocationReasonCertificateHold,
 	platformv1.RevocationReason_REVOCATION_REASON_PRIVILEGE_WITHDRAWN:    RevocationReasonPrivilegeWithdrawn,
+	platformv1.RevocationReason_REVOCATION_REASON_REMOVE_FROM_CRL:        RevocationReasonRemoveFromCRL,
+	platformv1.RevocationReason_REVOCATION_REASON_AA_COMPROMISE:          RevocationReasonAACompromise,
 }
 
 // Domain-to-proto enum maps
@@ -82,6 +82,8 @@ var reasonToProto = map[RevocationReason]platformv1.RevocationReason{
 	RevocationReasonCessationOfOperation: platformv1.RevocationReason_REVOCATION_REASON_CESSATION_OF_OPERATION,
 	RevocationReasonCertificateHold:      platformv1.RevocationReason_REVOCATION_REASON_CERTIFICATE_HOLD,
 	RevocationReasonPrivilegeWithdrawn:   platformv1.RevocationReason_REVOCATION_REASON_PRIVILEGE_WITHDRAWN,
+	RevocationReasonRemoveFromCRL:        platformv1.RevocationReason_REVOCATION_REASON_REMOVE_FROM_CRL,
+	RevocationReasonAACompromise:         platformv1.RevocationReason_REVOCATION_REASON_AA_COMPROMISE,
 }
 
 // String-to-domain enum maps (for CLI input parsing)
@@ -123,6 +125,10 @@ var StringToRevocationReason = map[string]RevocationReason{
 	"certificate-hold":       RevocationReasonCertificateHold,
 	"privilege-withdrawn":    RevocationReasonPrivilegeWithdrawn,
 	"privilegewithdrawn":     RevocationReasonPrivilegeWithdrawn,
+	"remove-from-crl":        RevocationReasonRemoveFromCRL,
+	"removefromcrl":          RevocationReasonRemoveFromCRL,
+	"aa-compromise":          RevocationReasonAACompromise,
+	"aacompromise":           RevocationReasonAACompromise,
 }
 
 // ParseKeyAlgorithm parses a user-facing algorithm string to a domain KeyAlgorithm.
@@ -144,12 +150,15 @@ func ParseCertificateStatus(status string) (CertificateStatus, bool) {
 }
 
 // ParseRevocationReason parses a user-facing reason string to a domain RevocationReason.
+// It reads the names of StringToRevocationReason in any case, with "-" or "_",
+// and the enum names (REVOCATION_REASON_KEY_COMPROMISE).
 // Returns RevocationReasonUnspecified for empty string.
 func ParseRevocationReason(reason string) (RevocationReason, bool) {
-	r := strings.ToLower(strings.TrimSpace(reason))
+	r := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(reason)), "_", "-")
 	if r == "" {
 		return RevocationReasonUnspecified, true
 	}
+	r = strings.TrimPrefix(r, "revocation-reason-")
 	rr, ok := StringToRevocationReason[r]
 	return rr, ok
 }
@@ -247,8 +256,8 @@ func CertificateSummaryFromProto(p *platformv1.CertificateSummary) *CertificateS
 		Serial:       p.Serial,
 		CommonName:   p.CommonName,
 		Issuer:       p.Issuer,
-		NotBefore:    timestampToTime(p.NotBefore),
-		NotAfter:     timestampToTime(p.NotAfter),
+		NotBefore:    common.TimestampToTime(p.NotBefore),
+		NotAfter:     common.TimestampToTime(p.NotAfter),
 		Status:       CertificateStatusFromProto(p.Status),
 		KeyAlgorithm: KeyAlgorithmFromProto(p.KeyAlgorithm),
 	}
@@ -262,8 +271,8 @@ func CertificateFromProto(p *platformv1.Certificate) *Certificate {
 	cert := &Certificate{
 		Serial:             p.Serial,
 		Issuer:             p.Issuer,
-		NotBefore:          timestampToTime(p.NotBefore),
-		NotAfter:           timestampToTime(p.NotAfter),
+		NotBefore:          common.TimestampToTime(p.NotBefore),
+		NotAfter:           common.TimestampToTime(p.NotAfter),
 		Status:             CertificateStatusFromProto(p.Status),
 		KeyAlgorithm:       KeyAlgorithmFromProto(p.KeyAlgorithm),
 		SignatureAlgorithm: p.SignatureAlgorithm,
@@ -306,8 +315,8 @@ func CRLFromProto(p *platformv1.CRL) *CRL {
 		return nil
 	}
 	crl := &CRL{
-		LastUpdate:   timestampToTime(p.LastUpdate),
-		NextUpdate:   timestampToTime(p.NextUpdate),
+		LastUpdate:   common.TimestampToTime(p.LastUpdate),
+		NextUpdate:   common.TimestampToTime(p.NextUpdate),
 		RevokedCount: p.RevokedCount,
 		Data:         p.Data,
 	}
@@ -327,7 +336,7 @@ func RevokedCertEntryFromProto(p *platformv1.RevokedCertEntry) *RevokedCertEntry
 	}
 	return &RevokedCertEntry{
 		Serial:         p.Serial,
-		RevocationTime: timestampToTime(p.RevocationTime),
+		RevocationTime: common.TimestampToTime(p.RevocationTime),
 		Reason:         RevocationReasonFromProto(p.Reason),
 	}
 }
@@ -436,12 +445,4 @@ func listParamsToProto(params *ListCertificatesParams) *platformv1.ListCertifica
 		StatusFilter: CertificateStatusToProto(params.StatusFilter),
 		IssuerFilter: params.IssuerFilter,
 	}
-}
-
-// timestampToTime converts a protobuf Timestamp to time.Time.
-func timestampToTime(ts *timestamppb.Timestamp) time.Time {
-	if ts == nil {
-		return time.Time{}
-	}
-	return ts.AsTime()
 }
