@@ -353,7 +353,10 @@ func TestStreamVMLogs_FollowReadsACutTranscriptFromItsBeginning(t *testing.T) {
 	var got []string
 	var err error
 	synctest.Test(t, func(t *testing.T) {
-		err = orch.StreamVMLogs(context.Background(), "vm1", VMLogOptions{Follow: true}, func(e LogEntry) error {
+		// The time is the bubble's: a line that never comes ends the test at once.
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		err = orch.StreamVMLogs(ctx, "vm1", VMLogOptions{Follow: true}, func(e LogEntry) error {
 			got = append(got, e.Message)
 			switch e.Message {
 			case "first boot three":
