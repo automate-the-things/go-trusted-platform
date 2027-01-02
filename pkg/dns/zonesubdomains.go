@@ -101,14 +101,15 @@ func ensureNetworkZoneSubdomain(
 	zoneChangeMu.Lock()
 	defer zoneChangeMu.Unlock()
 
-	// Idempotent: skip if already present. A failed read does not show that
-	// the zone is missing, and a save would replace it.
-	_, err := readStoredZone(ctx, zDAO, id)
-	if err == nil {
-		return nil
-	}
-	if !isConfirmedMiss(err) {
+	// Idempotent: skip if the name is stored already, whoever holds it. A
+	// failed read does not show that the zone is missing, and a save would
+	// replace it.
+	stored, err := findStoredZone(ctx, zDAO, subZoneName, id)
+	if err != nil {
 		return &ZoneError{Op: "look up", Zone: subZoneName, Err: err}
+	}
+	if stored != nil {
+		return nil
 	}
 
 	// Build the minimal sub-zone required for the DNS server to answer
@@ -145,6 +146,7 @@ func ensureNetworkZoneSubdomain(
 		},
 	}
 
+	stampCreation(zone)
 	if err := signZoneIfEnabled(zone); err != nil {
 		return &WrappedError{Msg: fmt.Sprintf("dns: failed to sign network-zone subdomain %s", subZoneName), Err: err}
 	}

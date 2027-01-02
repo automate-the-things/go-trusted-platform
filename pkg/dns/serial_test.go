@@ -226,6 +226,17 @@ func TestSerial_CreateKeepsConfigured(t *testing.T) {
 	assert.Equal(t, serialStart, storedSerial(t, svc, serialZone))
 }
 
+// rebuiltZone is the test zone built anew with serial, as the caller of a save
+// has it that took only the creation time from the stored zone.
+func rebuiltZone(t *testing.T, zones dao.ZoneDAO, serial uint32) *entities.Zone {
+	t.Helper()
+	stored, err := zones.GetByName(context.Background(), serialZone)
+	require.NoError(t, err)
+	zone := serialTestZone(serialZone, serial)
+	zone.CreatedAt = stored.CreatedAt
+	return zone
+}
+
 // TestSerial_NeverGoesDown: a zone saved with an older serial than the stored
 // one takes the stored one, raised when the data differs; a newer serial a
 // caller sets is kept as it is.
@@ -233,10 +244,10 @@ func TestSerial_NeverGoesDown(t *testing.T) {
 	ctx := context.Background()
 	svc := newSerialService(t, serialStart, serialZone)
 
-	require.NoError(t, svc.Save(ctx, serialTestZone(serialZone, 1)))
+	require.NoError(t, svc.Save(ctx, rebuiltZone(t, svc.zoneDAO, 1)))
 	assert.Equal(t, serialStart, storedSerial(t, svc, serialZone))
 
-	changed := serialTestZone(serialZone, 1)
+	changed := rebuiltZone(t, svc.zoneDAO, 1)
 	changed.RecordSet.ARecords[0].Value = "198.18.0.2"
 	require.NoError(t, svc.Save(ctx, changed))
 	assert.Equal(t, serialStart+1, storedSerial(t, svc, serialZone))
@@ -440,10 +451,10 @@ func TestSerial_RestartNeverLowersIt(t *testing.T) {
 	require.NoError(t, processZone(*serialTestZone(serialZone, 7), zones, "internal"))
 	assert.Equal(t, serialStart, serial())
 
-	require.NoError(t, Save(ctx, serialTestZone(serialZone, 7)))
+	require.NoError(t, Save(ctx, rebuiltZone(t, zones, 7)))
 	assert.Equal(t, serialStart, serial())
 
-	changed := serialTestZone(serialZone, 7)
+	changed := rebuiltZone(t, zones, 7)
 	changed.RecordSet.ARecords[0].Value = "198.18.0.2"
 	require.NoError(t, Save(ctx, changed))
 	assert.Equal(t, serialStart+1, serial())

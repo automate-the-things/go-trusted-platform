@@ -2643,12 +2643,13 @@ func TestService_CreateZoneFrom_FreesTheName(t *testing.T) {
 type lookedUpZoneDAO struct {
 	dao.ZoneDAO
 	afterLookUp func()
+	once        sync.Once
 }
 
 func (d *lookedUpZoneDAO) ForEachPage(
 	ctx context.Context, query datastore.PageQuery, fn datastore.PagerFunc[*entities.Zone]) error {
 	err := d.ZoneDAO.ForEachPage(ctx, query, fn)
-	d.afterLookUp()
+	d.once.Do(d.afterLookUp)
 	return err
 }
 
