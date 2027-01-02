@@ -188,6 +188,50 @@ func TestQEMUSNP_RefusesMigrateSnapshotSuspend(t *testing.T) {
 	assert.Equal(t, StateRunning, state, "a refused operation leaves the guest as it was")
 }
 
+// A receiver built from the spec would be a plain guest, so an inbound SNP
+// guest is refused before a credential is issued or a QEMU started.
+func TestQEMUSNP_RefusesReceive(t *testing.T) {
+	orch := newSNPOrchestrator(t)
+	orch.config.MigrationTLS = newSignalServerTLS(t.TempDir())
+	launched := false
+	swapReceiverLauncher(t, func(context.Context, *incomingReceiverParams) (incomingReceiver, error) {
+		launched = true
+		return newSignalReceiver(), nil
+	})
+
+	handle, err := orch.ReceiveIncoming(context.Background(), MigrationSpec{
+		Arch:   orch.config.Arch,
+		VMName: "snp-vm",
+		Config: &InstanceConfig{Memory: 1024, SNP: &SNPConfig{Policy: qemu.SNPDefaultPolicy}},
+	})
+	assert.ErrorIs(t, err, ErrSNPGuestUnsupported)
+	assert.Nil(t, handle)
+	assert.False(t, launched, "no receiver is started for an SNP guest")
+}
+
+func TestVMSpec_IsDefaultWithOneField(t *testing.T) {
+	assert.True(t, VMSpec{}.IsDefault())
+	assert.False(t, VMSpec{SNP: &SNPConfig{}}.IsDefault(), "only an SNP block")
+	assert.False(t, VMSpec{Interfaces: []InterfaceRequest{{}}}.IsDefault(), "only an interface")
+}
+
+func TestCloneInstance_InterfacesAndSNPAreCopies(t *testing.T) {
+	in := &Instance{ID: "snp-vm", Config: &InstanceConfig{
+		Interfaces: []InstanceInterface{{ID: "a", IPAddresses: []string{"192.0.2.7"}}},
+		SNP:        &SNPConfig{Policy: qemu.SNPDefaultPolicy, HostData: make([]byte, 32)},
+	}}
+	out := cloneInstance(in)
+	require.Equal(t, in.Config.Interfaces, out.Config.Interfaces)
+	require.Equal(t, in.Config.SNP, out.Config.SNP)
+
+	out.Config.Interfaces[0].IPAddresses[0] = "changed"
+	out.Config.SNP.HostData[0] = 1
+	out.Config.SNP.Policy = 0
+	assert.Equal(t, "192.0.2.7", in.Config.Interfaces[0].IPAddresses[0])
+	assert.Equal(t, make([]byte, 32), in.Config.SNP.HostData)
+	assert.Equal(t, qemu.SNPDefaultPolicy, in.Config.SNP.Policy)
+}
+
 // assertNothingCreated checks a refused create left no work directory and
 // no instance behind.
 func assertNothingCreated(t *testing.T, orch *QEMUOrchestrator) {

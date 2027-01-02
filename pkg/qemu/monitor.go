@@ -130,6 +130,10 @@ type Monitor struct {
 	logger     *logging.Logger
 	connected  atomic.Bool
 
+	// snp marks the monitor of an SEV-SNP guest. It is set before the
+	// monitor is shared and never changes.
+	snp bool
+
 	// mu guards monitor and the event fields: Close may run while another
 	// goroutine sends a command or subscribes.
 	mu      sync.Mutex

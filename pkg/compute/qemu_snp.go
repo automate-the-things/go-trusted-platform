@@ -97,6 +97,16 @@ func (o *QEMUOrchestrator) checkSNPSpec(spec VMSpec) error {
 	return nil
 }
 
+// refuseSNPReceive returns ErrSNPGuestUnsupported when an inbound migration
+// carries an SNP guest. The receiver cannot take over its encrypted memory,
+// and it never stands in for the guest with a plain one.
+func refuseSNPReceive(spec MigrationSpec) error {
+	if spec.Config == nil || spec.Config.SNP == nil {
+		return nil
+	}
+	return &SentinelCauseError{Sentinel: ErrSNPGuestUnsupported, Cause: &MessageError{Msg: "cannot receive instance " + spec.VMName}}
+}
+
 // refuseSNPGuest returns ErrSNPGuestUnsupported when inst is an SNP guest.
 func refuseSNPGuest(inst *qemuInstance, verb string) error {
 	if inst == nil || inst.instance == nil || inst.instance.Config == nil || inst.instance.Config.SNP == nil {
