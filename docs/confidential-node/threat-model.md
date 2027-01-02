@@ -70,7 +70,7 @@ Every way the host reaches the guest is a row. "Today" is the code on main for a
 | C2 | Measurement register | A register of the host swtpm | The register is guest-owned and names its class | go-xkms `measurement-register` | On `report-bound`, a compromised guest kernel can forge later entries; the result says so |
 | C3 | Guest firmware | Firmware from host paths; the host writes Secure Boot keys into the guest's variable store (`pkg/vtpm`) | The firmware, and the SVSM where present, are in the launch measurement and appraised against signed reference values. No host-written variable store: Secure Boot keys are built into the measured firmware | `measured-direct-boot` | On a cloud the firmware is the provider's and is the first measured stage; the result names it |
 | C4 | Kernel, initrd, command line | Booted from the guest disk through firmware (`pkg/qemu`) | Measured direct boot of a signed unified kernel image; reference values from the image build | `measured-direct-boot`, `node-image-reference-values` | None known where the launch measurement covers the image. On a cloud, what binds the image is stated per class (`cloud-node-image`) |
-| C5 | Disk | A host-visible image | LUKS2 opened inside the guest with a key released on evidence; the host and the storage backend hold ciphertext. The root file system is read-only under dm-verity with its root hash in the measured command line | `volume`, `measured-direct-boot`, go-xkms `luks-key-release` | The host can deny, and can roll a whole data volume back to an older authentic state. Whether a data volume must carry block integrity waits for the owner (§6) |
+| C5 | Disk | A host-visible image | LUKS2 opened inside the guest with a key released on evidence; the host and the storage backend hold ciphertext. The root file system is read-only under dm-verity with its root hash in the measured command line | `volume`, `measured-direct-boot`, go-xkms `luks-key-release` | The host can deny, and can roll a whole data volume back to an older authentic state. A data volume carries an integrity mode by default, so a changed block fails to read; the tenant may set the mode to none for a volume, and the manifest then states it (§6) |
 | C6 | Network | A host bridge and OVS | Every channel is mutually authenticated TLS 1.3 or QUIC with a certificate issued on evidence; overlay tunnels end inside the guest; no service port in plain text | `confidential-node`, `tls13-only` | Traffic analysis, drop and delay |
 | C7 | Clock | Host-provided | Secure TSC is requested where the processor offers it. Evidence freshness and certificate validity are judged by the Verifier's clock and nonces, never by the guest's wall clock | `sev-snp` | A guest without Secure TSC can be shown a wrong time; the result says whether it was on |
 | C8 | Entropy | A virtio device fed from the host's generator (`pkg/qemu/qemu.go`) | No host entropy device. The guest uses the processor's generator | `confidential-device-model` | Trust in the processor's generator |
@@ -82,7 +82,7 @@ Every way the host reaches the guest is a row. "Today" is the code on main for a
 | C14 | Node agent | Runs on the host for containers | Runs inside the guest and is measured. A host-side agent has only the launch and delete verbs for the class | `confidential-node`, `confidential-device-model` | None known |
 | C15 | Interrupt and exception injection | Not considered | Restricted or alternate injection is requested where the processor and the host offer it; the appraised guest policy and the TCB floor require the firmware that mitigates the published attacks | `sev-snp`, `tdx`, go-xkms `confidential-vm-appraisal` | §5 |
 | C16 | Host identity and placement | Stated by the host | What the host says of itself is information about a confidential guest, never part of its trust | `host-guest-linkage` | None known |
-| C17 | Firmware configuration channel (`fw_cfg`) | The ACPI tables, the memory map and the processor count come from the host unmeasured | **Measured:** the hashes of the kernel, the initrd and the command line, and the first state of each processor. **Checked by the guest:** the image against those hashes and its signature; every memory page, which the processor refuses when the host has not assigned it to this guest. Of all other files the firmware starts none. The full list of what it reads is in the [builder's README](../../build/docker/guest-firmware-builder/README.md#what-the-firmware-takes-from-the-host) | `measured-direct-boot` | The ACPI tables are neither measured nor checked. They hold code (AML) that the guest kernel interprets and that can name any address, so a hostile host can reach guest memory through it. Open until the guest kernel keeps AML off private memory or the tables are measured (§9). A wrong map or count denies service |
+| C17 | Firmware configuration channel (`fw_cfg`) | The ACPI tables, the memory map and the processor count come from the host unmeasured | **Measured:** the hashes of the kernel, the initrd and the command line, and the first state of each processor. **Checked by the guest:** the image against those hashes and its signature; every memory page, which the processor refuses when the host has not assigned it to this guest. Of all other files the firmware starts none. The full list of what it reads is in the [builder's README](../../build/docker/guest-firmware-builder/README.md#what-the-firmware-takes-from-the-host) | `measured-direct-boot` | The ACPI tables are neither measured nor checked. They hold code (AML) that the guest kernel interprets and that can name any address, so a hostile host can reach guest memory through it. Closed by slice `firmware-owns-its-tables` of [plan 4053](../plans/4053.md): the firmware then brings the tables itself, inside the launch measurement, and reads none from the host. Open until that slice is on main (§9). A wrong map or count denies service |
 
 ## 5. Limits stated for every confidential guest
 
@@ -98,11 +98,10 @@ These cannot be removed. The attestation manifest of a confidential guest states
 
 ## 6. Waits for the owner
 
-Two requirements of the table are not decided. Nothing below is built on an assumed answer.
+Block integrity of a data volume (C5) is decided: a volume is made with AES-XTS and HMAC-SHA-256 unless the tenant names another mode of go-luks2 `integrity`, or none (company ruling 2310). One requirement of the table is not decided here. Nothing below is built on an assumed answer.
 
 | Point | What waits | What is blocked until it is answered |
 |---|---|---|
-| Block integrity of a data volume on a confidential node (C5) | Whether such a volume must carry an integrity mode by default. Today's rows give cipher and integrity mode as parameters with no integrity by default | The integrity part of slice 10 (`in-guest-images-and-volumes`) of [plans/2961.md](../plans/2961.md); `volume` (#92) for confidential nodes |
 | Replay of an older signed seed (C13) | Whether, and how, a node started from a seed other than the one in force is refused a key | The replay part of `seed-trust-measurement` (#2981) and `cloud-seed-delivery` (#3851) |
 
 ## 7. Out of scope
@@ -134,7 +133,7 @@ Re-read each line before a slice depends on it. "Confirmed" is a primary source;
 
 - The field layout of the SNP report, and the exact first kernel for the report interface's service attributes.
 - Whether each cloud offers a provider vTPM on its SEV-SNP instances.
-- How far the guest kernel lets AML from the host's ACPI tables reach private memory (C17). No row yet requires the guest kernel to refuse it.
+- That the guest's kernel runs on the tables of the firmware alone (C17). The first commit of slice `firmware-owns-its-tables` of [plan 4053](../plans/4053.md) shows it.
 - No SEV-SNP or TDX guest has been launched by the platform. The throughput of LUKS2 inside a guest and the boot time of the SVSM path are not measured.
 
 ## 10. Related
