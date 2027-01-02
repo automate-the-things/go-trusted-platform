@@ -40,7 +40,7 @@ var routeProducerMethods = []string{
 }
 
 // testProducers are the producers of the class table.
-var testProducers = map[string]rib.Producer{"datapath": rib.Tunnels, "routing": rib.BGP}
+var testProducers = map[string]rib.Producer{"datapath": rib.Tunnels, "bgp": rib.BGP}
 
 // fakeRoutes is a route owner that keeps each producer's routes and rules
 // and touches no kernel. A set err answers every call.
@@ -234,7 +234,7 @@ func TestRoutePolicy_HostfwRefusedAsTunnels(t *testing.T) {
 }
 
 // TestRoutePolicy_BgpCannotWithdrawTunnelsRoute proves a withdrawal reaches
-// the route owner as the producer of the connection: the routing process
+// the route owner as the producer of the connection: the bgp process
 // names a route tunnels holds, and only its own route of that prefix goes.
 func TestRoutePolicy_BgpCannotWithdrawTunnelsRoute(t *testing.T) {
 	requirePidfs(t)
@@ -248,7 +248,7 @@ func TestRoutePolicy_BgpCannotWithdrawTunnelsRoute(t *testing.T) {
 	owner.routes[rib.Tunnels][key] = route
 	owner.routes[rib.BGP][key] = route
 
-	bgp := serveRoutes(t, owner, "routing")
+	bgp := serveRoutes(t, owner, "bgp")
 	if err := bgp.WithdrawRoutes(ctx, []rib.RouteKey{key}, nil); err != nil {
 		t.Fatalf("WithdrawRoutes: %v", err)
 	}

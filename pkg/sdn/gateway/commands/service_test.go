@@ -113,7 +113,7 @@ func TestBuildSupervisor_OnChildExitRemovesHubForWireGuardOnly(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, built.OnChildExit, "BuildSupervisor must set the exit hook")
 
-	for _, name := range []string{"datapath", "routing"} {
+	for _, name := range []string{"datapath", "bgp"} {
 		def, err := process.DefinitionByName(name)
 		require.NoError(t, err)
 		require.NoError(t, built.OnChildExit(context.Background(), def))
@@ -317,7 +317,7 @@ func TestShutdownSupervisor_LogsAHubRemovalFailure(t *testing.T) {
 
 func TestServicePolicy_OnlyTheDatapathProcessAdmitsTheServiceAccount(t *testing.T) {
 	opts := serviceOptions{supervisorUID: 0, uid: 1001, gid: 1001}
-	routing, err := process.DefinitionByName("routing")
+	routing, err := process.DefinitionByName("bgp")
 	require.NoError(t, err)
 	datapath, err := process.DefinitionByName("datapath")
 	require.NoError(t, err)
@@ -335,7 +335,7 @@ func TestServicePolicy_OnlyTheDatapathProcessAdmitsTheServiceAccount(t *testing.
 func TestServicePolicy_OnlyTheDatapathAndRoutingProcessesAdmitPlatformd(t *testing.T) {
 	opts := serviceOptions{supervisorUID: 0, uid: 1001, gid: 1001}
 	settings := &process.Settings{PlatformUIDs: []uint32{2002}}
-	routing, err := process.DefinitionByName("routing")
+	routing, err := process.DefinitionByName("bgp")
 	require.NoError(t, err)
 	datapath, err := process.DefinitionByName("datapath")
 	require.NoError(t, err)
@@ -346,7 +346,7 @@ func TestServicePolicy_OnlyTheDatapathAndRoutingProcessesAdmitPlatformd(t *testi
 	assert.Empty(t, servicePolicy(proxy, opts, settings).PlatformUIDs,
 		"a parser hosts no live service platformd reads")
 	assert.Equal(t, []uint32{2002}, servicePolicy(routing, opts, settings).PlatformUIDs,
-		"the BGP verbs are answered by the routing process")
+		"the BGP verbs are answered by the bgp process")
 	assert.Empty(t, servicePolicy(routing, opts, settings).DatapathUIDs,
 		"admitting platformd admits no parser")
 	assert.Equal(t, []uint32{2002}, servicePolicy(datapath, opts, settings).PlatformUIDs)
@@ -412,7 +412,7 @@ func TestServicePolicy_OnlyRibAdmitsTheRouteProducers(t *testing.T) {
 			assert.Empty(t, policy.RouteProducers, def.Name)
 			continue
 		}
-		assert.Equal(t, map[string]rib.Producer{"datapath": rib.Tunnels, "routing": rib.BGP}, policy.RouteProducers)
+		assert.Equal(t, map[string]rib.Producer{"datapath": rib.Tunnels, "bgp": rib.BGP}, policy.RouteProducers)
 		assert.Empty(t, policy.VPNPeers, "a route producer is no VPN peer")
 		assert.Empty(t, withIdentity(servicePolicy(def, opts, nil), def, nil).RouteProducers)
 	}
@@ -481,7 +481,7 @@ func TestLiveServices_AParserServesNothing(t *testing.T) {
 }
 
 func TestLiveServices_TheRoutingProcessServesOnlyBGP(t *testing.T) {
-	routing, err := process.DefinitionByName("routing")
+	routing, err := process.DefinitionByName("bgp")
 	require.NoError(t, err)
 	gw, err := gateway.NewGateway(&gateway.GatewayConfig{Enabled: true, ID: "gw-test"})
 	require.NoError(t, err)
@@ -491,7 +491,7 @@ func TestLiveServices_TheRoutingProcessServesOnlyBGP(t *testing.T) {
 	assert.Equal(t, ipc.Services{BGP: gw}, services)
 }
 
-// Only the routing process answers about BGP.
+// Only the bgp process answers about BGP.
 func TestLiveServices_NoKernelProcessServesBGP(t *testing.T) {
 	gw, err := gateway.NewGateway(&gateway.GatewayConfig{Enabled: true, ID: "gw-test"})
 	require.NoError(t, err)
@@ -695,7 +695,7 @@ func newVPNServiceRun() *serviceRun {
 func serviceTestOptions(t *testing.T) serviceOptions {
 	t.Helper()
 	return serviceOptions{
-		socket:        filepath.Join(shortSocketDir(t), "routing.sock"),
+		socket:        filepath.Join(shortSocketDir(t), "bgp.sock"),
 		socketGroup:   -1,
 		supervisorUID: uint32(os.Getuid()),
 		uid:           4242,
@@ -775,7 +775,7 @@ func TestServeProcess_HostsItsOwnServicesAndServesTheSupervisor(t *testing.T) {
 	run := newServiceRun()
 	opts := serviceTestOptions(t)
 
-	cancel, done := startServiceProcess(t, "routing", run, opts)
+	cancel, done := startServiceProcess(t, "bgp", run, opts)
 	require.Eventually(t, func() bool {
 		_, active, ok := processStatus(t, opts.socket)
 		return ok && active[gateway.ServiceTransit]
@@ -786,7 +786,7 @@ func TestServeProcess_HostsItsOwnServicesAndServesTheSupervisor(t *testing.T) {
 	assert.True(t, run.handler.stopped.Load(), "a stopping child stops its services")
 
 	require.Len(t, run.hardened, 1)
-	assert.Equal(t, "routing", run.hardened[0].Name)
+	assert.Equal(t, "bgp", run.hardened[0].Name)
 	assert.Equal(t, uint32(4242), run.hardenedUID)
 	assert.Equal(t, uint32(4343), run.hardenedGID)
 	assert.Equal(t, 1, run.readCalls, "the configuration is read after the drop")
@@ -814,7 +814,7 @@ func TestServeProcess_NotifiesReadyOnceItsServicesStart(t *testing.T) {
 	run := newServiceRun()
 	opts := serviceTestOptions(t)
 
-	cancel, done := startServiceProcess(t, "routing", run, opts)
+	cancel, done := startServiceProcess(t, "bgp", run, opts)
 	msg, err := sock.Receive(time.Now().Add(5 * time.Second))
 	require.NoError(t, err, "the child must notify once its services start")
 	assert.True(t, msg.Ready, "the first notification is READY=1")
@@ -850,7 +850,7 @@ func TestServeProcess_SendsWatchdogKeepAlivesAtHalfTheInterval(t *testing.T) {
 	run := newServiceRun()
 	opts := serviceTestOptions(t)
 
-	cancel, done := startServiceProcess(t, "routing", run, opts)
+	cancel, done := startServiceProcess(t, "bgp", run, opts)
 	msg, err := sock.Receive(time.Now().Add(5 * time.Second))
 	require.NoError(t, err)
 	require.True(t, msg.Ready, "READY=1 comes first")
@@ -891,7 +891,7 @@ func TestServeProcess_SendsNoKeepAliveWithoutAnInterval(t *testing.T) {
 		t.Run("WATCHDOG_USEC="+usec, func(t *testing.T) {
 			sock := bindTestNotifySocket(t)
 			t.Setenv(process.WatchdogUsecEnv, usec)
-			cancel, done := startServiceProcess(t, "routing", newServiceRun(), serviceTestOptions(t))
+			cancel, done := startServiceProcess(t, "bgp", newServiceRun(), serviceTestOptions(t))
 			msg, err := sock.Receive(time.Now().Add(5 * time.Second))
 			require.NoError(t, err)
 			require.True(t, msg.Ready)
@@ -911,12 +911,12 @@ func TestServeProcess_AFailedStartSendsNoReady(t *testing.T) {
 	run.handler.startErr = errors.New("start failed: " + marker)
 	opts := serviceTestOptions(t)
 
-	cancel, done := startServiceProcess(t, "routing", run, opts)
+	cancel, done := startServiceProcess(t, "bgp", run, opts)
 
 	msg, err := sock.Receive(time.Now().Add(5 * time.Second))
 	require.NoError(t, err, "a child whose services failed to start sends a STATUS=")
 	require.True(t, msg.HasStatus, "the first datagram carries STATUS=")
-	assert.Contains(t, msg.Status, "routing", "the STATUS= names the process")
+	assert.Contains(t, msg.Status, "bgp", "the STATUS= names the process")
 	assert.NotContains(t, msg.Status, marker, "the start error never goes through the notify socket")
 	assert.False(t, msg.Ready, "a child whose services failed to start never sends READY=1")
 
@@ -1130,7 +1130,7 @@ func TestServeProcess_AStartFailureReachesTheSupervisor(t *testing.T) {
 	run.handler.startErr = &gateway.ErrNilServiceHandler{}
 	opts := serviceTestOptions(t)
 
-	cancel, done := startServiceProcess(t, "routing", run, opts)
+	cancel, done := startServiceProcess(t, "bgp", run, opts)
 	require.Eventually(t, func() bool {
 		startErr, _, ok := processStatus(t, opts.socket)
 		return ok && strings.Contains(startErr, gateway.ServiceTransit)
@@ -1160,7 +1160,7 @@ func TestServeProcess_RefusesBeforeServing(t *testing.T) {
 		},
 		{
 			name:    "the drop fails",
-			process: "routing",
+			process: "bgp",
 			setup:   func(run *serviceRun, _ *serviceOptions) { run.hardenErr = failure },
 			check: func(t *testing.T, err error, run *serviceRun) {
 				require.ErrorIs(t, err, failure)
@@ -1169,19 +1169,19 @@ func TestServeProcess_RefusesBeforeServing(t *testing.T) {
 		},
 		{
 			name:    "the configuration is unreadable as the service account",
-			process: "routing",
+			process: "bgp",
 			setup:   func(run *serviceRun, _ *serviceOptions) { run.readErr = os.ErrPermission },
 			check: func(t *testing.T, err error, run *serviceRun) {
 				var unreadable *ErrServiceConfigUnreadable
 				require.ErrorAs(t, err, &unreadable)
-				assert.Equal(t, "routing", unreadable.Process)
+				assert.Equal(t, "bgp", unreadable.Process)
 				require.ErrorIs(t, err, os.ErrPermission)
 				assert.Nil(t, run.built)
 			},
 		},
 		{
 			name:    "the configuration does not load",
-			process: "routing",
+			process: "bgp",
 			setup:   func(run *serviceRun, _ *serviceOptions) { run.loadErr = failure },
 			check: func(t *testing.T, err error, run *serviceRun) {
 				require.ErrorIs(t, err, failure)
@@ -1190,7 +1190,7 @@ func TestServeProcess_RefusesBeforeServing(t *testing.T) {
 		},
 		{
 			name:    "no gateway section",
-			process: "routing",
+			process: "bgp",
 			setup:   func(run *serviceRun, _ *serviceOptions) { run.loaded = &ServeConfig{} },
 			check: func(t *testing.T, err error, run *serviceRun) {
 				var nothing *ErrProcessHostsNothing
@@ -1200,7 +1200,7 @@ func TestServeProcess_RefusesBeforeServing(t *testing.T) {
 		},
 		{
 			name:    "none of the process's services is enabled",
-			process: "routing",
+			process: "bgp",
 			setup: func(run *serviceRun, _ *serviceOptions) {
 				run.loaded.Gateway.Transit = nil
 			},
@@ -1212,7 +1212,7 @@ func TestServeProcess_RefusesBeforeServing(t *testing.T) {
 		},
 		{
 			name:    "the gateway does not assemble",
-			process: "routing",
+			process: "bgp",
 			setup:   func(run *serviceRun, _ *serviceOptions) { run.buildErr = failure },
 			check: func(t *testing.T, err error, _ *serviceRun) {
 				require.ErrorIs(t, err, failure)
@@ -1220,9 +1220,9 @@ func TestServeProcess_RefusesBeforeServing(t *testing.T) {
 		},
 		{
 			name:    "the control socket cannot be created",
-			process: "routing",
+			process: "bgp",
 			setup: func(_ *serviceRun, opts *serviceOptions) {
-				opts.socket = filepath.Join(opts.socket, "missing-dir", "routing.sock")
+				opts.socket = filepath.Join(opts.socket, "missing-dir", "bgp.sock")
 			},
 			check: func(t *testing.T, err error, run *serviceRun) {
 				var socketErr *ipc.ErrSocketPath
@@ -1259,14 +1259,14 @@ func TestServeProcess_RefusesBeforeServing(t *testing.T) {
 }
 
 func TestServiceErrors_NameTheProcessAndWrapTheCause(t *testing.T) {
-	unreadable := &ErrServiceConfigUnreadable{Process: "routing", Cause: os.ErrPermission}
-	assert.Contains(t, unreadable.Error(), "routing")
+	unreadable := &ErrServiceConfigUnreadable{Process: "bgp", Cause: os.ErrPermission}
+	assert.Contains(t, unreadable.Error(), "bgp")
 	assert.ErrorIs(t, unreadable, os.ErrPermission)
 
-	ipcFailed := &ErrServiceIPCFailed{Process: "routing", Cause: net.ErrClosed}
+	ipcFailed := &ErrServiceIPCFailed{Process: "bgp", Cause: net.ErrClosed}
 	assert.Contains(t, ipcFailed.Error(), "control service stopped")
 	assert.ErrorIs(t, ipcFailed, net.ErrClosed)
 
-	nothing := &ErrProcessHostsNothing{Process: "routing"}
+	nothing := &ErrProcessHostsNothing{Process: "bgp"}
 	assert.Contains(t, nothing.Error(), "enables none of its services")
 }

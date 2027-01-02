@@ -221,7 +221,7 @@ var definitions = []Definition{
 		CPUMax:          "100000 100000",
 		Supervised:      true,
 		// The route producers' processes: tunnels and BGP.
-		Admits: []string{"datapath", "routing"},
+		Admits: []string{"datapath", "bgp"},
 		// The routes and rules past their producer's deadline.
 		HasCleanup: true,
 	},
@@ -247,7 +247,7 @@ var definitions = []Definition{
 		HasCleanup: true,
 	},
 	{
-		Name:            "routing",
+		Name:            "bgp",
 		Class:           ClassParser,
 		Services:        []string{gateway.ServiceTransit},
 		Capabilities:    []uintptr{unix.CAP_NET_BIND_SERVICE},

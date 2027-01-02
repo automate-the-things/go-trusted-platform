@@ -431,9 +431,9 @@ dropped to its own privilege class, and restarts it with backoff if it dies.
 |---|---|---|---|
 | `datapath` | `firewall`, `nat`, `load-balancer`, `nat64`, `tunnels`, `fhrp`, `overlay` | root | `CAP_NET_ADMIN`, `CAP_NET_RAW` |
 | `hostfw` | `hostfw` | root | `CAP_NET_ADMIN` |
-| `rib` | The kernel routes and rules of `routing-uplinks:`, which `tunnels` sends to it. It also starts with `transit`, which sends it no routes | root | `CAP_NET_ADMIN` |
+| `rib` | The kernel routes and rules of `routing-uplinks:`, which `tunnels` sends to it, and the routes `transit` learns from its BGP peers | root | `CAP_NET_ADMIN` |
 | `wireguard` | The WireGuard interface of the management VPN | root | `CAP_NET_ADMIN` |
-| `routing` | `transit`: the BGP speaker | service account | `CAP_NET_BIND_SERVICE` |
+| `bgp` | `transit`: the BGP speaker | service account | `CAP_NET_BIND_SERVICE` |
 | `proxy` | The reverse proxy, when `proxy:` enables it | service account | `CAP_NET_BIND_SERVICE` |
 | `dhcp`, `pxe` | One section each | service account | `CAP_NET_BIND_SERVICE` |
 | `edge` | `edge` | service account | none |
@@ -609,7 +609,9 @@ prefix a gateway originates itself is the `anycast:` prefix below. The
 `platformctl sdn gateway bgp` verbs answer "not configured", because
 `platformd` holds no speaker. Peering, prefix filtering, ranking one relay
 against another with `local-pref`, `med` and `prepend`, and checking session
-state are in the [BGP user guide](../bgp/user.md).
+state are in the [BGP user guide](../bgp/user.md). The routes the speaker learns
+go to the kernel's main table, and it passes one on only while the kernel holds
+it ([Learned routes](../bgp/user.md#9-learned-routes)).
 
 ### Originating an anycast prefix (`anycast:`)
 

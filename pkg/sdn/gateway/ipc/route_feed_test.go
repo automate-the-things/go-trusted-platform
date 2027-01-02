@@ -43,7 +43,7 @@ func feedOf(t *testing.T, ctx context.Context, end error, events ...rib.FeedEven
 	t.Helper()
 	owner := newFakeRoutes()
 	owner.feed, owner.feedErr = events, end
-	client := serveRoutes(t, owner, "routing")
+	client := serveRoutes(t, owner, "bgp")
 	if err := client.RegisterRoutes(ctx); err != nil {
 		t.Fatalf("RegisterRoutes: %v", err)
 	}
@@ -147,7 +147,7 @@ func TestRouteFeed_StopDoesNotWaitForIt(t *testing.T) {
 			ctx := testContext(t)
 			owner := newFakeRoutes()
 			owner.feed = tc.events
-			server, client := routeServer(t, owner, "routing")
+			server, client := routeServer(t, owner, "bgp")
 			if err := client.RegisterRoutes(ctx); err != nil {
 				t.Fatalf("RegisterRoutes: %v", err)
 			}

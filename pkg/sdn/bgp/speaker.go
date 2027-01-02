@@ -372,6 +372,16 @@ type Speaker struct {
 	// Callbacks for event notification
 	onPeerStateChange func(addr netip.Addr, state PeerState)
 	onRouteReceived   func(route interface{})
+
+	// routeOwner, when set, installs the learned unicast routes, and the
+	// export policy is gated on what it installed (policy.go).
+	routeOwner RouteOwner
+	// mu guards the three fields below. installed is the set the export
+	// policy was last built from, and resetOwed says that the peers have not
+	// been sent its outcome.
+	installed map[netip.Prefix]struct{}
+	resetOwed bool
+	routes    *routeWork
 }
 
 // SpeakerOption configures the speaker.
@@ -513,6 +523,15 @@ func (s *Speaker) Start(ctx context.Context) error {
 
 	s.startTime = time.Now()
 	s.started.Store(true)
+	if s.routeOwner != nil {
+		work, err := s.startRouteWork()
+		if err != nil {
+			s.started.Store(false)
+			s.server.Stop()
+			return err
+		}
+		s.routes = work
+	}
 
 	s.logger.Info("BGP speaker started successfully",
 		"router_id", s.config.RouterID,
@@ -521,10 +540,20 @@ func (s *Speaker) Start(ctx context.Context) error {
 	return nil
 }
 
-// Stop gracefully shuts down the BGP server.
+// Stop gracefully shuts down the BGP server, and then withdraws the learned
+// routes from the route owner.
 func (s *Speaker) Stop(ctx context.Context) error {
 	if !s.started.Load() {
 		return ErrSpeakerNotStarted
+	}
+
+	// The producer and the gate take s.mu, so they end before it is held.
+	s.mu.Lock()
+	routes := s.routes
+	s.routes = nil
+	s.mu.Unlock()
+	if routes != nil {
+		routes.stop()
 	}
 
 	s.mu.Lock()
@@ -540,6 +569,11 @@ func (s *Speaker) Stop(ctx context.Context) error {
 	// Stop the server
 	s.server.Stop()
 	s.started.Store(false)
+	if routes != nil {
+		if err := routes.producer.withdrawAll(ctx); err != nil {
+			s.logger.Warn("bgp: the learned routes were not withdrawn from the route owner", "error", err)
+		}
+	}
 
 	s.logger.Info("BGP speaker stopped")
 
@@ -751,8 +785,10 @@ func (s *Speaker) GetPeerState(ctx context.Context, addr netip.Addr) (PeerState,
 	return peer.State, nil
 }
 
-// ResetPeer resets a BGP session.
-func (s *Speaker) ResetPeer(ctx context.Context, addr netip.Addr, soft bool) error {
+// ResetPeer resets a BGP session. A soft reset keeps the session and
+// evaluates the routes of the given direction against the policy again; a
+// hard reset ends the session, whatever the direction.
+func (s *Speaker) ResetPeer(ctx context.Context, addr netip.Addr, soft bool, direction ResetDirection) error {
 	if !s.started.Load() {
 		return ErrSpeakerNotStarted
 	}
@@ -760,15 +796,28 @@ func (s *Speaker) ResetPeer(ctx context.Context, addr netip.Addr, soft bool) err
 		return ErrInvalidPeerAddress
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	s.logger.Info("resetting BGP peer", "address", addr, "soft", soft)
-
 	req := &api.ResetPeerRequest{
 		Address: addr.String(),
 		Soft:    soft,
 	}
+	if soft {
+		// GoBGP refuses a soft reset that names no direction.
+		switch direction {
+		case ResetBoth:
+			req.Direction = api.ResetPeerRequest_DIRECTION_BOTH
+		case ResetInbound:
+			req.Direction = api.ResetPeerRequest_DIRECTION_IN
+		case ResetOutbound:
+			req.Direction = api.ResetPeerRequest_DIRECTION_OUT
+		default:
+			return ErrResetDirectionUnknown{Direction: direction}
+		}
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.logger.Info("resetting BGP peer", "address", addr, "soft", soft, "direction", direction)
 
 	if err := s.server.ResetPeer(ctx, req); err != nil {
 		return &ErrPeerOperationFailed{

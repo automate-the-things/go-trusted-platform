@@ -177,14 +177,14 @@ func effectiveCapabilities(pid int32) (uint64, error) {
 	return uint64(data[1].Effective)<<32 | uint64(data[0].Effective), nil
 }
 
-// DialRouting is Dial for the routing process's socket, which the
+// DialRouting is Dial for the bgp process's socket, which the
 // supervisor takes over once the kernel has told it that the process it
 // launched listens there. Ownership alone does not prove that takeover: the
 // kernel processes run under the supervisor's user ID, so a socket they bind
-// is the supervisor's too, and a routing process that was replaced may still
+// is the supervisor's too, and a bgp process that was replaced may still
 // listen on one. Every connection is therefore also refused unless the kernel
-// names the routing process that supervisor reports at that moment as the
-// listener. A routing process the supervisor has restarted is thus accepted
+// names the bgp process that supervisor reports at that moment as the
+// listener. A bgp process the supervisor has restarted is thus accepted
 // on the next connection, and the one before it no longer is. A listener
 // under the socket owner's user ID is refused whatever supervisor reports.
 //
@@ -214,7 +214,7 @@ func dialRouting(ctx context.Context, path string, supervisor *Client) (net.Conn
 	return conn, nil
 }
 
-// dialVerified is dialOwned with the listener compared with the routing
+// dialVerified is dialOwned with the listener compared with the bgp
 // process supervisor reports.
 func dialVerified(ctx context.Context, path string, supervisor *Client) (net.Conn, uint32, error) {
 	conn, owner, err := dialOwned(ctx, path)
@@ -227,7 +227,7 @@ func dialVerified(ctx context.Context, path string, supervisor *Client) (net.Con
 	return conn, owner, nil
 }
 
-// verifyListener refuses a connection whose listener is not the routing
+// verifyListener refuses a connection whose listener is not the bgp
 // process that supervisor reports.
 func verifyListener(ctx context.Context, path string, conn net.Conn, supervisor *Client) error {
 	pidfd, listener, err := peercred.ReadPeerPidfd(conn)
@@ -241,15 +241,15 @@ func verifyListener(ctx context.Context, path string, conn net.Conn, supervisor 
 		return &ErrSocketPath{Path: path, Op: "ask the supervisor for the process of", Cause: err}
 	}
 	if routing.IsZero() {
-		return &ErrSocketUntrusted{Path: path, Reason: "the supervisor runs no routing process"}
+		return &ErrSocketUntrusted{Path: path, Reason: "the supervisor runs no bgp process"}
 	}
 	if listener != routing {
-		return &ErrSocketUntrusted{Path: path, Reason: "a process listens on it that is not the routing process the supervisor runs"}
+		return &ErrSocketUntrusted{Path: path, Reason: "a process listens on it that is not the bgp process the supervisor runs"}
 	}
 	return nil
 }
 
-// RoutingProcess returns the identity of the routing process that runs now,
+// RoutingProcess returns the identity of the bgp process that runs now,
 // or the zero value when none does. Only the supervisor's socket answers it.
 func (c *Client) RoutingProcess(ctx context.Context) (peercred.PidfdIdentity, error) {
 	resp, err := c.services.RoutingProcess(ctx, &ipcv1.RoutingProcessRequest{})
@@ -263,7 +263,7 @@ func (c *Client) RoutingProcess(ctx context.Context) (peercred.PidfdIdentity, er
 // socket's owner, the supervisor.
 func routingListener(path string, owner, listener uint32) error {
 	if listener == owner {
-		return &ErrSocketUntrusted{Path: path, Reason: fmt.Sprintf("a process of uid %d listens on it, not the routing process the supervisor verified", listener)}
+		return &ErrSocketUntrusted{Path: path, Reason: fmt.Sprintf("a process of uid %d listens on it, not the bgp process the supervisor verified", listener)}
 	}
 	return nil
 }

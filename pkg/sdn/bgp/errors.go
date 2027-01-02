@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"strconv"
 	"time"
 )
 
@@ -862,6 +863,29 @@ type ErrWatchFilterUnknown struct {
 // Error implements the error interface.
 func (e ErrWatchFilterUnknown) Error() string {
 	return "bgp: unknown watch filter type: " + e.Type
+}
+
+// ErrResetDirectionUnknown reports a soft reset in a direction that does not
+// exist.
+type ErrResetDirectionUnknown struct {
+	Direction ResetDirection
+}
+
+// Error implements the error interface.
+func (e ErrResetDirectionUnknown) Error() string {
+	return "bgp: unknown reset direction " + strconv.Itoa(int(e.Direction))
+}
+
+// ErrRouteFeedGap reports a feed of installed routes whose messages are not
+// numbered in sequence, so at least one change is missing.
+type ErrRouteFeedGap struct {
+	Want, Got uint64
+}
+
+// Error implements the error interface.
+func (e ErrRouteFeedGap) Error() string {
+	return "bgp: the feed of installed routes sent message " + strconv.FormatUint(e.Got, 10) +
+		", want " + strconv.FormatUint(e.Want, 10)
 }
 
 // ErrUnknownAuthType reports an auth-type spelling the configuration does

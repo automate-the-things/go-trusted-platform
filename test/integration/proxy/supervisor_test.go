@@ -149,7 +149,7 @@ var probes = map[string]func(gw *supervisedGatewayd) bool{
 	"datapath": (*supervisedGatewayd).datapathReconciled,
 	"proxy":    (*supervisedGatewayd).proxyServes,
 	"rib":      (*supervisedGatewayd).ribAdopted,
-	"routing":  (*supervisedGatewayd).bgpListens,
+	"bgp":      (*supervisedGatewayd).bgpListens,
 }
 
 // supervisedGatewayd is one running `gatewayd serve`.
@@ -190,7 +190,7 @@ func TestGatewaydSupervisorKillUnderLoad(t *testing.T) {
 	}
 	sort.Strings(names)
 	if strings.Join(names, ",") != "datapath,proxy,rib,routing" {
-		t.Fatalf("supervised children = %v, want the datapath, proxy, rib and routing processes", started)
+		t.Fatalf("supervised children = %v, want the datapath, proxy, rib and bgp processes", started)
 	}
 
 	for _, name := range names {
@@ -240,7 +240,7 @@ func TestGatewaydSupervisorKillUnderLoad(t *testing.T) {
 }
 
 func TestGatewaydSupervisorMemoryMaxRestartsOnlyThatChild(t *testing.T) {
-	const victim = "routing"
+	const victim = "bgp"
 	def, err := process.DefinitionByName(victim)
 	if err != nil {
 		t.Fatalf("definition %s: %v", victim, err)
@@ -468,7 +468,7 @@ func startSupervisedGatewayd(t *testing.T) *supervisedGatewayd {
 }
 
 // launch starts a gatewayd supervisor on the prepared configuration and waits
-// for its datapath, proxy and routing children to serve. It is also how a test
+// for its datapath, proxy and bgp children to serve. It is also how a test
 // starts the successor of a supervisor it killed: the configuration, bridge
 // and cgroup parent are the predecessor's.
 func (g *supervisedGatewayd) launch(t *testing.T) {
@@ -486,11 +486,11 @@ func (g *supervisedGatewayd) launch(t *testing.T) {
 		close(exited)
 	}()
 
-	what := fmt.Sprintf("gatewayd (pid %d) datapath, proxy, rib and routing children to serve", cmd.Process.Pid)
+	what := fmt.Sprintf("gatewayd (pid %d) datapath, proxy, rib and bgp children to serve", cmd.Process.Pid)
 	waitUntil(t, 60*time.Second, what, func() string {
 		g.requireRunning(t)
 		children := g.children(t)
-		for _, name := range []string{"datapath", "proxy", "rib", "routing"} {
+		for _, name := range []string{"datapath", "proxy", "rib", "bgp"} {
 			if children[name] == 0 {
 				return "no " + name + " child running"
 			}
@@ -629,7 +629,7 @@ func (g *supervisedGatewayd) proxyRequest(ctx context.Context) bool {
 	return resp.StatusCode == http.StatusOK
 }
 
-// bgpListens reports whether the routing child's BGP speaker accepts a TCP
+// bgpListens reports whether the bgp child's BGP speaker accepts a TCP
 // connection on its configured port.
 func (g *supervisedGatewayd) bgpListens() bool {
 	conn, err := net.DialTimeout("tcp", g.bgpAddress, time.Second)

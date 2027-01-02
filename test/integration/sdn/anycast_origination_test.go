@@ -223,10 +223,10 @@ type acGateway struct {
 	// session between them.
 	mesh      *acGateway
 	dialsMesh bool
-	// child is the routing child's process when it runs in its own; its
+	// child is the bgp child's process when it runs in its own; its
 	// speaker and owner are then out of reach.
 	child *exec.Cmd
-	// The routing child: its speaker and its anycast owner, both replaced
+	// The bgp child: its speaker and its anycast owner, both replaced
 	// when the child restarts.
 	server    bgp.BGPServerInterface
 	router    *acCountingRouter
@@ -246,7 +246,7 @@ type acLab struct {
 
 // acLabOptions shapes the lab: modA adjusts gateway a's owner,
 // wireProxyA puts a wire proxy between gateway a and both its peers, and
-// childA runs gateway a's routing child in its own process, behind the
+// childA runs gateway a's bgp child in its own process, behind the
 // wire proxy, so the test can kill it.
 type acLabOptions struct {
 	modA       func(*anycast.Config, *anycast.Deps)
@@ -268,7 +268,7 @@ func newAnycastLab(t *testing.T, opts acLabOptions) *acLab {
 	a.mesh, b.mesh, b.dialsMesh = b, a, true
 	lab := &acLab{upstream: acStartUpstream(t, a, b), a: a, b: b}
 	if opts.childA {
-		require.Nil(t, opts.modA, "a routing child in its own process takes no owner adjustments")
+		require.Nil(t, opts.modA, "a bgp child in its own process takes no owner adjustments")
 		acStartIsolatedGateway(t, a)
 	} else {
 		acStartGateway(t, a, opts.modA)
@@ -623,7 +623,7 @@ func (m acMeshServer) AddPeer(ctx context.Context, req *api.AddPeerRequest) erro
 	return m.BGPServerInterface.AddPeer(ctx, req)
 }
 
-// acStartGateway starts the gateway's routing child. The verifier and the
+// acStartGateway starts the gateway's bgp child. The verifier and the
 // health check stand outside the child and outlive its restarts.
 func acStartGateway(t *testing.T, g *acGateway, mod func(*anycast.Config, *anycast.Deps)) {
 	t.Helper()
@@ -633,7 +633,7 @@ func acStartGateway(t *testing.T, g *acGateway, mod func(*anycast.Config, *anyca
 	acStartRoutingChild(t, g)
 }
 
-// acStartRoutingChild starts the gateway's routing child as gatewayd does:
+// acStartRoutingChild starts the gateway's bgp child as gatewayd does:
 // a fresh speaker and a fresh anycast owner on it, which counts its
 // withdraws on a fresh router. The owner runs until stopOwner or the end of
 // the test; ending it withdraws nothing.
@@ -680,10 +680,10 @@ func acStartRoutingChild(t *testing.T, g *acGateway) {
 }
 
 // acRoutingChildEnv carries the listener and mesh ports to the isolated
-// routing child; a test binary started without it runs no child.
+// bgp child; a test binary started without it runs no child.
 const acRoutingChildEnv = "ANYCAST_LAB_ROUTING_CHILD"
 
-// acStartIsolatedGateway starts gateway a's routing child in its own
+// acStartIsolatedGateway starts gateway a's bgp child in its own
 // process: this test binary, running TestAnycastOrigination_RoutingChild
 // on the gateway's ports. The verifier and the health check for the child
 // gatewayd later restarts in place stand ready outside it.
@@ -707,18 +707,18 @@ func acStartIsolatedGateway(t *testing.T, g *acGateway) {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 		if t.Failed() {
-			t.Logf("routing child output:\n%s", out.String())
+			t.Logf("bgp child output:\n%s", out.String())
 		}
 	})
 }
 
-// TestAnycastOrigination_RoutingChild is the isolated routing child of the
+// TestAnycastOrigination_RoutingChild is the isolated bgp child of the
 // crash case: gateway a's speaker and anycast owner, run until the parent
 // test kills the process. Run without the parent's environment it skips.
 func TestAnycastOrigination_RoutingChild(t *testing.T) {
 	ports := os.Getenv(acRoutingChildEnv)
 	if ports == "" {
-		t.Skip("runs only as the routing child the crash case starts")
+		t.Skip("runs only as the bgp child the crash case starts")
 	}
 	listen, mesh, ok := strings.Cut(ports, ":")
 	require.True(t, ok, "malformed %s=%q", acRoutingChildEnv, ports)
@@ -1073,7 +1073,7 @@ func (l *acLab) awaitUpstream(t acTB, bound time.Duration, each func(), want str
 }
 
 // ownerStatuses describes both gateways' owners for a failure message; a
-// gateway whose routing child runs in its own process has none here.
+// gateway whose bgp child runs in its own process has none here.
 func (l *acLab) ownerStatuses() string {
 	describe := func(g *acGateway) string {
 		if g.owner == nil {
@@ -1581,7 +1581,7 @@ func (l *acLab) holdAnnouncers(t *testing.T, window time.Duration, g *acGateway)
 // withdraws within the configured time, the last announcer keeps
 // announcing, a Verifier outage that leaves the verdict stale withdraws the
 // prefix inside the grace window (last announcer included), and a crashed
-// routing child withdraws nothing by itself.
+// bgp child withdraws nothing by itself.
 func TestAnycastOrigination_TwoGatewayLab(t *testing.T) {
 	t.Run("failed verdict withdraws within the configured time", func(t *testing.T) {
 		lab := newAnycastLab(t, acLabOptions{wireProxyA: true})
@@ -1699,7 +1699,7 @@ func TestAnycastOrigination_TwoGatewayLab(t *testing.T) {
 		lab.awaitNoRoute(t, time.Until(withdrawnBy.Add(acPropagateBound)))
 	})
 
-	t.Run("a crashed routing child withdraws nothing by itself", func(t *testing.T) {
+	t.Run("a crashed bgp child withdraws nothing by itself", func(t *testing.T) {
 		lab := newAnycastLab(t, acLabOptions{childA: true})
 		// The upstream's announcements can arrive before b's mesh session
 		// with a is up: wait for both of a's BGP sessions, each relayed by
@@ -1719,7 +1719,7 @@ func TestAnycastOrigination_TwoGatewayLab(t *testing.T) {
 		// NOTIFICATION would be on a relay the checks below do not read.
 		lab.requireSessionsUnchanged(t, lab.a, established)
 
-		// SIGKILL a's routing child: the kernel closes its TCP connections.
+		// SIGKILL a's bgp child: the kernel closes its TCP connections.
 		// The proxy reads both sessions to the transport's end, so any
 		// withdrawal UPDATE or NOTIFICATION the child sent on them shows.
 		require.NoError(t, lab.a.child.Process.Kill())
@@ -1741,7 +1741,7 @@ func TestAnycastOrigination_TwoGatewayLab(t *testing.T) {
 		require.NotEqual(t, api.PeerState_SESSION_STATE_ESTABLISHED, lab.upstreamSession(t, lab.a).state,
 			"the upstream still holds a session with the crashed gateway")
 
-		// The routing child restarts as gatewayd restarts it: a fresh
+		// The bgp child restarts as gatewayd restarts it: a fresh
 		// speaker on the same listener and a fresh owner on that speaker.
 		acStartRoutingChild(t, lab.a)
 		lab.awaitAnnouncers(t, acSessionBound, lab.a, lab.b)
