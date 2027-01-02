@@ -259,6 +259,86 @@ func TestStart_RefusesAnotherBundle(t *testing.T) {
 
 // A bundle that cannot be read refuses the start, and the machine starts once
 // the bundle is readable again.
+// assertReserved asserts that the owner's delete of the bundle does not go
+// through at the moment.
+func (b *diskBundles) assertReserved(id string) {
+	b.t.Helper()
+	waiting, cancel := context.WithCancel(vmCaller("tenant-a"))
+	defer cancel()
+	assert.ErrorIs(b.t, b.DeleteBundle(endsOnWait{waiting, cancel}, id), context.Canceled)
+}
+
+// A machine keeps its bundle from the start until its emulator has ended and
+// the TPM state is written back, also when that takes a repeated clean-up. A
+// later bundle with the ID keeps its own state.
+func TestStart_ReservesTheBundleUntilTheStateIsWrittenBack(t *testing.T) {
+	ctx := context.Background()
+	for name, cleanUp := range map[string]func(*boundMachines, string) error{
+		"delete": func(m *boundMachines, id string) error { return m.Delete(ctx, id) },
+		"close":  func(m *boundMachines, _ string) error { return m.QEMUOrchestrator.Close() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newBoundMachines(t)
+			_, _, id, _ := newStartableMachineOn(t, vmCaller("tenant-a"), m.QEMUOrchestrator, VMSpec{})
+			inst := m.instances[id]
+			tpm := &runDirEmulator{fakeEmulator: inst.swtpm.(*fakeEmulator)}
+			inst.swtpm = tpm
+			bundle := inst.binding.BundleID
+
+			startMachine(t, m.QEMUOrchestrator, id)
+			m.bundles.assertReserved(bundle)
+
+			tpm.copyErr = errStateDiskFull
+			require.NoError(t, m.Stop(ctx, id))
+			m.bundles.assertReserved(bundle)
+			require.ErrorIs(t, m.Start(ctx, id), errStateDiskFull)
+			m.bundles.assertReserved(bundle)
+
+			// A start after the repair runs on the same bundle.
+			tpm.copyErr = nil
+			startMachine(t, m.QEMUOrchestrator, id)
+			m.bundles.assertReserved(bundle)
+			tpm.copyErr = errStateDiskFull
+			require.NoError(t, m.Stop(ctx, id))
+			m.bundles.assertReserved(bundle)
+
+			tpm.copyErr = nil
+			require.NoError(t, cleanUp(m, id))
+			m.bundles.replace(bundle, "tenant-b")
+			require.NoError(t, inst.stopEmulator())
+			state, err := os.ReadFile(tpm.stateFile())
+			require.NoError(t, err)
+			assert.Equal(t, "state", string(state))
+		})
+	}
+}
+
+// A start that fails after its emulator ran keeps the bundle only while the
+// state of that run is not written back.
+func TestStart_FailedStartReservesTheBundleUntilItIsCleanedUp(t *testing.T) {
+	ctx := context.Background()
+	for name, copyErr := range map[string]error{"written back": nil, "not written back": errStateDiskFull} {
+		t.Run(name, func(t *testing.T) {
+			m := newBoundMachines(t)
+			_, _, id, _ := newStartableMachineOn(t, vmCaller("tenant-a"), m.QEMUOrchestrator, VMSpec{})
+			inst := m.instances[id]
+			tpm := &runDirEmulator{fakeEmulator: inst.swtpm.(*fakeEmulator), copyErr: copyErr}
+			inst.swtpm = tpm
+			m.config.QEMUBinary = filepath.Join(t.TempDir(), "absent")
+			inst.vm.GetConfig().QEMUBinary = m.config.QEMUBinary
+
+			require.Error(t, m.Start(ctx, id))
+
+			if copyErr != nil {
+				m.bundles.assertReserved(inst.binding.BundleID)
+				tpm.copyErr = nil
+				require.NoError(t, m.Delete(ctx, id))
+			}
+			assert.NoError(t, m.bundles.DeleteBundle(vmCaller("tenant-a"), inst.binding.BundleID))
+		})
+	}
+}
+
 func TestStart_UnreadableBundleCanBeRepeated(t *testing.T) {
 	ctx := context.Background()
 	m := newBoundMachines(t)

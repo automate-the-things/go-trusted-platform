@@ -130,7 +130,11 @@ type qemuInstance struct {
 	// binding is the tenant that created the machine and the vTPM bundle it
 	// was created with. It is set before the machine is published and never
 	// changes. A machine without a recorded tenant is attested for nobody.
-	binding           vtpm.BundleBinding
+	binding vtpm.BundleBinding
+	// endHold gives the bundle of binding back. It is set while the machine
+	// keeps that bundle in place: from a start until its emulator is cleaned
+	// up. Under mu.
+	endHold           func()
 	mu                sync.Mutex
 	run               *qemuRun
 	networkAttached   bool
@@ -150,14 +154,19 @@ type qemuInstance struct {
 // it. QEMU ends its swtpm when it quits, so an emulator that no longer runs is
 // stopped too: Stop copies its state back and lets it start again. An emulator
 // that was never started is left alone, and one with nothing to stop is no error.
+// The bundle is given back once its newest state is in it, so a failed call
+// keeps it for the next one. The caller holds mu.
 func (i *qemuInstance) stopEmulator() error {
-	if i.swtpm == nil || (!i.swtpmStarted && !i.swtpm.IsRunning()) {
-		return nil
+	if i.swtpm != nil && (i.swtpmStarted || i.swtpm.IsRunning()) {
+		if err := i.swtpm.Stop(); err != nil && !errors.Is(err, swtpm.ErrNotRunning) {
+			return err
+		}
+		i.swtpmStarted = false
 	}
-	if err := i.swtpm.Stop(); err != nil && !errors.Is(err, swtpm.ErrNotRunning) {
-		return err
+	if i.endHold != nil {
+		i.endHold()
+		i.endHold = nil
 	}
-	i.swtpmStarted = false
 	return nil
 }
 
@@ -611,22 +620,30 @@ func (o *QEMUOrchestrator) Start(ctx context.Context, instanceID string) error {
 		return &SentinelCauseError{Sentinel: ErrInvalidState, Cause: &MessageError{Msg: fmt.Sprintf("cannot start instance in state %s", currentState)}}
 	}
 
+	// The last run's TPM state may still have to be copied back. While that
+	// fails the machine stays stopped and keeps its bundle, so the start can
+	// be repeated.
+	if err := qemuInst.stopEmulator(); err != nil {
+		return &WrappedError{Msg: "failed to clean up after the last run of swtpm", Err: err}
+	}
+
 	// A machine runs only on the bundle it was created with, which stays in
-	// place until the start has ended. A refused start opens nothing and
-	// leaves the machine stopped. A machine that records no tenant cannot be
-	// compared: it starts, and is attested for nobody.
+	// place until the emulator of this run is cleaned up (stopEmulator). A
+	// refused start opens nothing and leaves the machine stopped. A machine
+	// that records no tenant cannot be compared: it starts, and is attested
+	// for nobody.
 	if binding := qemuInst.binding; binding.TenantID != "" && binding.BundleID != "" {
 		release, err := o.holdBundle(ctx, binding)
 		if err != nil {
 			return err
 		}
-		defer release()
-	}
-
-	// The last run's TPM state may still have to be copied back. While that
-	// fails the machine stays stopped, so the start can be repeated.
-	if err := qemuInst.stopEmulator(); err != nil {
-		return &WrappedError{Msg: "failed to clean up after the last run of swtpm", Err: err}
+		qemuInst.endHold = release
+		defer func() {
+			// No emulator ran: there is nothing to clean up later.
+			if !qemuInst.swtpmStarted {
+				_ = qemuInst.stopEmulator()
+			}
+		}()
 	}
 
 	// Every interface has its port before QEMU opens it. A port that cannot
@@ -671,7 +688,9 @@ func (o *QEMUOrchestrator) Start(ctx context.Context, instanceID string) error {
 
 		// Wait for socket to be ready
 		if err := qemuInst.swtpm.WaitForSocket(5 * time.Second); err != nil {
-			qemuInst.swtpm.Stop()
+			if stopErr := qemuInst.stopEmulator(); stopErr != nil {
+				o.logger.Warnf("Failed to stop swtpm of instance %s whose socket was not ready: %v", instanceID, stopErr)
+			}
 			o.lifecycle.SetState(instanceID, StateError)
 			qemuInst.instance.State = StateError
 			qemuInst.instance.UpdatedAt = time.Now()
@@ -709,10 +728,8 @@ func (o *QEMUOrchestrator) Start(ctx context.Context, instanceID string) error {
 			o.warnVMLog(instanceID)(logErr)
 		}
 		// Cleanup swtpm on failure
-		if qemuInst.swtpm != nil {
-			if stopErr := qemuInst.swtpm.Stop(); stopErr != nil {
-				o.logger.Warnf("Failed to stop swtpm after VM start failure: %v", stopErr)
-			}
+		if stopErr := qemuInst.stopEmulator(); stopErr != nil {
+			o.logger.Warnf("Failed to stop swtpm after VM start failure: %v", stopErr)
 		}
 		o.lifecycle.SetState(instanceID, StateError)
 		qemuInst.instance.State = StateError
