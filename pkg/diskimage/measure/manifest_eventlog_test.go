@@ -112,8 +112,8 @@ func TestCheckManifestEventLog(t *testing.T) {
 			got[pm.Hash][pm.PCR] = true
 		}
 		for _, h := range hashes {
-			if !got[h][4] || !got[h][9] || got[h][0] || got[h][7] {
-				t.Fatalf("%v mismatches %v, want PCR 4 and 9 and not 0 or 7 (err %v)", h, got[h], err)
+			if !got[h][4] || !got[h][9] || !got[h][11] || got[h][0] || got[h][7] {
+				t.Fatalf("%v mismatches %v, want PCR 4, 9 and 11 and not 0 or 7 (err %v)", h, got[h], err)
 			}
 		}
 	})

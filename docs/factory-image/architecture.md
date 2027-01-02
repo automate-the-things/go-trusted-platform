@@ -343,7 +343,7 @@ What persists: the image, the staged media directory, the U-Boot output
   `kernel8.img`), but no Pi 5 has booted it. The 40-pin header's GPIO and SPI
   belong to the RP1 I/O chip behind PCIe, and the U-Boot build bit-bangs the
   SLB9670 over BCM2835 GPIO, so whether U-Boot reaches the TPM — and so
-  whether PCRs 0, 4, 7 and 9 are measured — is unknown; the console and the
+  whether PCRs 0, 4, 7, 9 and 11 are measured — is unknown; the console and the
   RP1 Ethernet are unvalidated too. The detail is in
   [`dedicated/raspberrypi/README.md`](../../configs/platform/templates/dedicated/raspberrypi/README.md).
 
@@ -357,7 +357,7 @@ have to learn the values from the node.
 
 What `diskimage create` does:
 
-- With Secure Boot on, `Create` predicts PCRs 0, 4, 7 and 9
+- With Secure Boot on, `Create` predicts PCRs 0, 4, 7, 9 and 11
   (`pkg/diskimage/measure`, `Result.Measurements`). With Secure Boot off the
   image is not measured.
 - With `--manifest-key`, it signs those values and writes `<image>.corim`. The
@@ -376,15 +376,20 @@ the boot chain in §2 measures:
 | 4 | the Authenticode digests of the UKI and of the db-signed kernel the stub hands to `LoadImage`, and their separators and actions | the signed UKI and kernel |
 | 7 | `SecureBoot`, `PK`, `KEK`, `db`, `dbx` as U-Boot preseeds them, and the `db` entry that verified each image | `<work-dir>/secure-boot-certs` |
 | 9 | the initrd, measured by the Linux EFI stub | the UKI's `.initrd` section |
-| 11 (not in the manifest) | the UKI's sections, measured by systemd-stub | the UKI |
+| 11 | the name and the contents of each of the UKI's sections, measured by systemd-stub in its own fixed order | the UKI |
 
-The manifest holds PCRs 0, 4, 7 and 9 (`measure.ManifestPCRs`). PCRs 1, 2 and 5
-hold events that U-Boot's own code fixes: boot variables, drivers, and
-`ExitBootServices`. They and PCR 11 stay out, because no event-log replay has
-shown that every boot of an image gives the predicted value. The manifest never
-carries a PCR that is extended at runtime: 10 (IMA, absent on `linux-rpi`),
-12-15, or 16-23. PCR 0 is in the manifest, but §6 boundary 2 still holds: it
-proves the U-Boot version, not the firmware before it.
+The manifest holds PCRs 0, 4, 7, 9 and 11 (`measure.ManifestPCRs`). A UKI with
+a section that the stub chooses at boot (`.profile`, `.dtbauto`, `.hwids`,
+`.efifw`) does not determine PCR 11, so the build refuses it. A manifest that
+lacks one of these PCRs is refused, so one signed before PCR 11 joined them does
+not verify: build the image again. PCRs 1, 2 and 5 hold events that U-Boot's own
+code fixes: boot variables, drivers, and `ExitBootServices`. They stay out,
+because no event-log replay has shown that every boot of an image gives the
+predicted value; the live check below compares PCR 11 with the log of a booted
+image. The manifest never carries a PCR that is extended at runtime: 10 (IMA,
+absent on `linux-rpi`), 12-15, or 16-23. PCR 0 is in the manifest, but §6
+boundary 2 still holds: it proves the U-Boot version, not the firmware before
+it.
 
 **How the values are computed.** The values are predicted, not measured.
 The build replays the event sequence that the boot chain extends, from the
@@ -393,8 +398,9 @@ default). The bank list is a build input. A missing input fails the build;
 the build never writes a partial manifest. The prediction has a live check:
 `make integration-test-diskimage-eventlog` boots the image on the QEMU `virt`
 stand-in and checks that the live TCG event log, replayed, gives the signed
-manifest's values (`measure.CheckManifestEventLog`). The same target checks an
-x86 ISO, given through the `DISKIMAGE_X86_*` variables.
+manifest's values (`measure.CheckManifestEventLog`). It then starts the same
+disk a second time and checks that both starts give one PCR 11. The same target
+checks an x86 ISO, given through the `DISKIMAGE_X86_*` variables.
 
 **The CoRIM.** One `signed-corim` (`#6.18`, COSE_Sign1, content type
 `application/rim+cbor`) per build, written as `<image>.corim` beside the

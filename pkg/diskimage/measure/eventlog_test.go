@@ -5,6 +5,7 @@ import (
 	"crypto"
 	"encoding/binary"
 	"errors"
+	"slices"
 	"testing"
 )
 
@@ -140,7 +141,16 @@ func imageEvents(t *testing.T, img Image, banks ...crypto.Hash) []logEvent {
 	for _, h := range banks {
 		junk.digest[h] = bytes.Repeat([]byte{0x5a}, h.Size())
 	}
-	return []logEvent{
+	const ipl = 0xd // EV_IPL, the type systemd-stub logs its sections with
+	section := func(name string) []logEvent {
+		return []logEvent{
+			dataEvent(t, banks, 11, ipl, []byte(name+"\x00")),
+			dataEvent(t, banks, 11, ipl, sections[name]),
+		}
+	}
+	// systemd-stub measures the sections in its own order, not the file's.
+	stub := slices.Concat(section(".linux"), section(".cmdline"), section(".initrd"))
+	return append([]logEvent{
 		locality,
 		dataEvent(t, banks, 0, EventSCRTMVersion, []byte(testUBootVersion+"\x00")),
 		junk,
@@ -158,7 +168,7 @@ func imageEvents(t *testing.T, img Image, banks ...crypto.Hash) []logEvent {
 		dataEvent(t, banks, 7, EventEFIVariableAuthority, VariableData(sdb, "db", img.Authority)),
 		dataEvent(t, banks, 9, EventTag, StubLoadOptions(sections[".cmdline"])),
 		dataEvent(t, banks, 9, EventTag, sections[".initrd"]),
-	}
+	}, stub...)
 }
 
 func imageLog(t *testing.T, img Image, banks ...crypto.Hash) []byte {
