@@ -56,6 +56,16 @@ type inProcBMCServer struct {
 	restoreResp *platformv1.BMCRestoreResponse
 	enrollReq   *platformv1.BMCEnrollRequest
 	restoreReq  *platformv1.BMCRestoreRequest
+
+	// attach, when set, serves AttachConsole.
+	attach func(platformv1.BMCService_AttachConsoleServer) error
+}
+
+func (s *inProcBMCServer) AttachConsole(stream platformv1.BMCService_AttachConsoleServer) error {
+	if s.attach == nil {
+		return s.UnimplementedBMCServiceServer.AttachConsole(stream)
+	}
+	return s.attach(stream)
 }
 
 func (s *inProcBMCServer) ListUsers(_ context.Context, r *platformv1.BMCListUsersRequest) (*platformv1.BMCListUsersResponse, error) {

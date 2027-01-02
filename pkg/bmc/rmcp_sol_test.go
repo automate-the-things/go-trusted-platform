@@ -200,7 +200,7 @@ func TestSOLSession_ReadWrite(t *testing.T) {
 		}
 		sol.active.Store(true)
 
-		err := sol.writePacket(make([]byte, maxSOLWriteSize+1))
+		err := sol.writePacket(1, 0, make([]byte, maxSOLWriteSize+1))
 		var tooLarge ErrSOLWriteTooLarge
 		if !errors.As(err, &tooLarge) {
 			t.Fatalf("expected ErrSOLWriteTooLarge, got %T: %v", err, err)
@@ -210,7 +210,7 @@ func TestSOLSession_ReadWrite(t *testing.T) {
 		}
 
 		// Exactly the bound passes the check and fails only on the missing conn.
-		err = sol.writePacket(make([]byte, maxSOLWriteSize))
+		err = sol.writePacket(1, 0, make([]byte, maxSOLWriteSize))
 		if err == nil || errors.As(err, &tooLarge) {
 			t.Fatalf("writePacket at the bound: want a send error, got %v", err)
 		}
@@ -367,64 +367,25 @@ func TestSOLSession_ActivatePayload(t *testing.T) {
 }
 
 func TestSOLPacket_Format(t *testing.T) {
-	t.Run("sol_packet_header_layout", func(t *testing.T) {
-		sol := &SOLSession{
-			session: newTestSOLSession(t),
-			logger:  slog.Default(),
-			output:  make(chan []byte, 16),
-			done:    make(chan struct{}),
-		}
-		sol.active.Store(true)
-
-		// Verify the SOL packet construction by building one directly.
-		data := []byte("AB")
-		seq := sol.seqNum.Add(1)
-
-		packet := make([]byte, solHeaderSize+len(data))
-		packet[0] = byte(seq & 0xFF)
-		packet[1] = 0x00
-		packet[2] = 0x00
-		packet[3] = 0x00
-		copy(packet[solHeaderSize:], data)
-
-		// Verify header fields.
-		if packet[0] != 0x01 {
-			t.Fatalf("expected sequence number 1, got %d", packet[0])
-		}
-		if packet[1] != 0x00 {
-			t.Fatal("expected ACK sequence 0")
-		}
-		if packet[2] != 0x00 {
-			t.Fatal("expected accepted char count 0")
-		}
-		if packet[3] != 0x00 {
-			t.Fatal("expected operation/status 0")
-		}
-
-		// Verify character data.
-		if string(packet[solHeaderSize:]) != "AB" {
-			t.Fatalf("expected character data 'AB', got %q", packet[solHeaderSize:])
-		}
-	})
-
 	t.Run("sol_header_size_constant", func(t *testing.T) {
 		if solHeaderSize != 4 {
 			t.Fatalf("expected solHeaderSize=4, got %d", solHeaderSize)
 		}
 	})
 
+	// The bits are those a controller sets, not those of a console packet
+	// (IPMI 2.0 Table 15-2).
 	t.Run("sol_status_bits", func(t *testing.T) {
-		if solStatusNACK != 0x01 {
-			t.Fatalf("expected solStatusNACK=0x01, got 0x%02x", solStatusNACK)
-		}
-		if solStatusRingDetect != 0x02 {
-			t.Fatalf("expected solStatusRingDetect=0x02, got 0x%02x", solStatusRingDetect)
-		}
-		if solStatusBreakDetect != 0x04 {
-			t.Fatalf("expected solStatusBreakDetect=0x04, got 0x%02x", solStatusBreakDetect)
-		}
-		if solStatusTransmitOverrun != 0x08 {
-			t.Fatalf("expected solStatusTransmitOverrun=0x08, got 0x%02x", solStatusTransmitOverrun)
+		for name, bits := range map[string][2]byte{
+			"NACK":         {solStatusNACK, 0x40},
+			"unavailable":  {solStatusUnavailable, 0x20},
+			"deactivating": {solStatusDeactivating, 0x10},
+			"overrun":      {solStatusTransmitOverrun, 0x08},
+			"break":        {solStatusBreakDetect, 0x04},
+		} {
+			if bits[0] != bits[1] {
+				t.Errorf("%s bit = %#02x, want %#02x", name, bits[0], bits[1])
+			}
 		}
 	})
 
@@ -625,5 +586,11 @@ func newTestSOLSession(t *testing.T) *rmcpSession {
 		cryptoAlgo:    cryptoAlgoNone,
 		privilege:     privilegeAdministrator,
 		logger:        slog.Default(),
+		// One ID for both ends, so a session can play its own controller.
+		clientSessionID: testSOLSessionID,
+		bmcSessionID:    testSOLSessionID,
 	}
 }
+
+// testSOLSessionID is the session ID of newTestSOLSession.
+const testSOLSessionID = 0x12345678

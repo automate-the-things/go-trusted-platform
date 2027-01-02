@@ -16,7 +16,9 @@ import (
 // ILOBackend is a stub for the future HPE iLO5/iLO6 attestation
 // backend.
 //
-// TODO(phase-3): implement using the documented Redfish endpoints:
+// Not implemented today: no Redfish client requests the vendor's
+// attestation resources, so every method returns
+// [attestation.ErrNotImplemented]. The documented endpoints are:
 //
 //	GET /redfish/v1/Managers/1/SecurityService
 //	GET /redfish/v1/Managers/1/SecurityService/SecurityDashboard

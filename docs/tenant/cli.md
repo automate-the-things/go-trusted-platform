@@ -1,6 +1,6 @@
 # Platform Tenancy — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl tenant` · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: `platformctl tenant` · Last verified: 2027-01-01
 > Conflicts with this document are defects. Fix them here first.
 
 ---
@@ -183,6 +183,14 @@ an `Isolation Class` line and that of `list` an `ISOLATION CLASS` column:
 class. The JSON and YAML output does not carry it. No tenant is given a class
 yet, so every tenant prints `none` ([api.md](api.md) §2).
 
+**`create`, `show` and `update` print the tenant's VRF.** The table output has a
+`VRF` line with the VRF's name, such as `vrf-t1`, and an `L3VNI` line with its
+number in the network plan. For a tenant with no VRF the `VRF` line says `none`
+and there is no `L3VNI` line. The JSON and YAML output has `vrf: {name, l3vni}`,
+left out for a tenant with no VRF. `list` does not show it, and no flag sets it:
+the platform assigns the VRF when it creates the tenant and releases it on
+`delete`. No traffic uses the VRF yet ([architecture.md](architecture.md)).
+
 ### `invite-owner`
 
 | Flag | Type | Default | Meaning |
@@ -311,8 +319,6 @@ barrier has its own verbs, `platformctl barrier`
 | | | `--shares` | int32 | `0` | As `--threshold` |
 | `unseal` | `<tenant-name>` | `--passphrase-file` | string | | File that holds the passphrase, or `-` for standard input |
 | | | `--key-file` | string | | File whose every byte is the unseal key, or `-` for standard input |
-| | | `--key-hex` | string | | Unseal key in hex, with or without `0x` |
-| | | `--key-base64` | string | | Unseal key in base64 |
 | `seal` | `<tenant-name>` | — | | | |
 | `status` | `<tenant-name>` | — | | | |
 
@@ -343,11 +349,17 @@ platformctl tenant barrier status tenant-a
 platformctl tenant barrier seal tenant-a
 ```
 
-**Do not type an unseal key as a command-line argument in an interactive
-shell.** `--key-hex` and `--key-base64` take the key material directly, and a
-shell with history recording will record it. A variable keeps the key out of the
-history, but the process table still shows it while the command runs. The
-prompt, `--passphrase-file` and `--key-file` keep the secret out of both.
+A key held as hex or base64 text becomes a key file with one line. Each line
+reads the text from a file, so the key is no argument of a command:
+
+```bash
+(umask 077; xxd -r -p tenant-a.hex > tenant-a.key)      # from hex
+(umask 077; base64 -d tenant-a.b64 > tenant-a.key)      # from base64
+```
+
+**No flag takes the secret itself.** An argument of a command is recorded in the
+shell's history and shown in the process table. The prompt, `--passphrase-file`
+and `--key-file` keep the secret out of both.
 
 **platformd has no per-tenant barrier configured, so all four verbs fail
 there.** `init` and `unseal` are refused with `InvalidArgument`; `seal` and

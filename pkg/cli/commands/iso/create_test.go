@@ -420,3 +420,141 @@ func TestGetCreateLogger_DebugDisabled(t *testing.T) {
 	logger := getCreateLogger(flags)
 	assert.NotNil(t, logger)
 }
+
+func TestCoverage964_ApplyOverrides(t *testing.T) {
+	dir := t.TempDir()
+	base := filepath.Join(dir, "base.yaml")
+	over := filepath.Join(dir, "over.yaml")
+	require.NoError(t, os.WriteFile(base, []byte("domain: base.example\nhostname: node\n"), 0o600))
+	require.NoError(t, os.WriteFile(over, []byte("domain: over.example\n"), 0o600))
+
+	t.Run("no overrides leaves the template", func(t *testing.T) {
+		flags := &createFlags{platformConfig: base}
+		require.NoError(t, applyOverrides(flags))
+		assert.Equal(t, base, flags.platformConfig)
+	})
+
+	t.Run("overrides without template", func(t *testing.T) {
+		err := applyOverrides(&createFlags{overrides: over})
+		assert.ErrorAs(t, err, &ErrOverridesWithoutTemplate{})
+	})
+
+	t.Run("missing overrides file", func(t *testing.T) {
+		err := applyOverrides(&createFlags{platformConfig: base, overrides: filepath.Join(dir, "absent.yaml")})
+		assert.ErrorAs(t, err, &ErrOverridesMergeFailed{})
+	})
+
+	t.Run("merged file replaces the template", func(t *testing.T) {
+		flags := &createFlags{platformConfig: base, overrides: over}
+		require.NoError(t, applyOverrides(flags))
+		t.Cleanup(func() { os.Remove(flags.platformConfig) })
+
+		assert.NotEqual(t, base, flags.platformConfig)
+		merged, err := os.ReadFile(flags.platformConfig)
+		require.NoError(t, err)
+		assert.Contains(t, string(merged), "over.example")
+		assert.Contains(t, string(merged), "hostname: node")
+	})
+}
+
+func TestCoverage964_BuildISOBuildConfig(t *testing.T) {
+	t.Run("no platformd is an error", func(t *testing.T) {
+		_, err := buildISOBuildConfig(&createFlags{platformType: "server"})
+		var msgErr *MessageError
+		assert.ErrorAs(t, err, &msgErr)
+	})
+
+	platformd := withSiblingPlatformd(t)
+
+	t.Run("flags override the defaults", func(t *testing.T) {
+		flags := &createFlags{
+			alpineVersion:     "3.99",
+			mirror:            "https://mirror.example",
+			apkMirror:         "https://apk.example",
+			platformAPKDir:    "/apks",
+			arch:              "aarch64",
+			platformVersion:   "1.2.3",
+			platformType:      "client",
+			platformConfig:    "/cfg/platform.yaml",
+			workDir:           "/work",
+			keysDir:           "/keys",
+			webUI:             "/ui.tar.gz",
+			secureBoot:        true,
+			fips:              true,
+			configServer:      "https://config.example",
+			bootstrapStrategy: "spki",
+			bootstrapDNS:      "198.51.100.53:53",
+			bootstrapNoiseKey: "noise",
+			bootstrapSPKIPin:  "pin",
+			caBundle:          "/ca.pem",
+			caKeyAlgorithm:    "ecdsa-p384",
+		}
+		cfg, err := buildISOBuildConfig(flags)
+		require.NoError(t, err)
+
+		assert.Equal(t, platformd, cfg.PlatformdBinary)
+		assert.Equal(t, "3.99", cfg.AlpineVersion)
+		assert.Equal(t, "https://mirror.example", cfg.AlpineMirror)
+		assert.Equal(t, "https://apk.example", cfg.APKMirror)
+		assert.Equal(t, "/apks", cfg.PlatformAPKDir)
+		assert.Equal(t, "aarch64", cfg.Architecture)
+		assert.Equal(t, "1.2.3", cfg.PlatformVersion)
+		assert.Equal(t, "client", string(cfg.PlatformType))
+		assert.Equal(t, "/cfg/platform.yaml", cfg.PlatformConfigFile)
+		assert.Equal(t, "/work", cfg.WorkDir)
+		assert.Equal(t, "/keys", cfg.KeysDir)
+		assert.Equal(t, "/ui.tar.gz", cfg.WebUIPath)
+		assert.True(t, cfg.SecureBoot)
+		assert.True(t, cfg.FIPS)
+		assert.Equal(t, "https://config.example", cfg.ConfigServerURL)
+		assert.Equal(t, "spki", cfg.BootstrapStrategy)
+		assert.Equal(t, "198.51.100.53:53", cfg.BootstrapDNS)
+		assert.Equal(t, "noise", cfg.BootstrapNoiseKey)
+		assert.Equal(t, "pin", cfg.BootstrapSPKIPin)
+		assert.Equal(t, "/ca.pem", cfg.CABundlePath)
+		assert.Equal(t, "ecdsa-p384", cfg.CAKeyAlgorithm)
+		assert.Equal(t, "trusted-alpine-1.2.3-aarch64-fips.iso", cfg.OutputISO,
+			"the generated name carries version, architecture and the FIPS suffix")
+	})
+
+	t.Run("explicit output and auto strategy", func(t *testing.T) {
+		cfg, err := buildISOBuildConfig(&createFlags{
+			platformType:      "server",
+			platformVersion:   "1.0.0",
+			output:            "/out/custom.iso",
+			bootstrapStrategy: "auto",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "/out/custom.iso", cfg.OutputISO)
+		assert.NotEqual(t, "auto", cfg.BootstrapStrategy, "auto keeps the default strategy")
+	})
+
+	t.Run("missing config file", func(t *testing.T) {
+		_, err := buildISOBuildConfig(&createFlags{
+			platformType: "server",
+			configFile:   filepath.Join(t.TempDir(), "absent.yaml"),
+		})
+		var wrapped *WrappedError
+		require.ErrorAs(t, err, &wrapped)
+		assert.Equal(t, "failed to load config file", wrapped.Msg)
+	})
+}
+
+func TestCoverage964_RunCreateRejectsBadInput(t *testing.T) {
+	t.Run("invalid platform type", func(t *testing.T) {
+		err := runCreate(nil, &createFlags{arch: "x86_64", platformType: "router"}, nil)
+		var typed ErrInvalidPlatformType
+		require.ErrorAs(t, err, &typed)
+		assert.Equal(t, "router", typed.PlatformType)
+	})
+
+	t.Run("overrides without template", func(t *testing.T) {
+		err := runCreate(nil, &createFlags{arch: "x86_64", platformType: "server", overrides: "o.yaml"}, nil)
+		assert.ErrorAs(t, err, &ErrOverridesWithoutTemplate{})
+	})
+
+	t.Run("no platformd fails configuration", func(t *testing.T) {
+		err := runCreate(nil, &createFlags{arch: "x86_64", platformType: "server"}, nil)
+		assert.ErrorAs(t, err, &ErrConfigValidationFailed{})
+	})
+}

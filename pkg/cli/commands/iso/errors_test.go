@@ -329,3 +329,46 @@ func TestErrorMessagesContainContext(t *testing.T) {
 		})
 	}
 }
+
+// TestCoverage964_TypedErrorMessages pins the message each typed error
+// renders, so a caller matching on the text sees the field values.
+func TestCoverage964_TypedErrorMessages(t *testing.T) {
+	cause := errors.New("cause")
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"bootstrap client", ErrBootstrapClientCreate{Reason: "r"}, "iso: failed to create bootstrap client: r"},
+		{"bundle fetch", ErrCABundleFetch{Reason: "r"}, "iso: failed to fetch CA bundle: r"},
+		{"bundle empty", ErrCABundleEmpty{}, "iso: CA bundle response is empty"},
+		{"bundle write", ErrCABundleWrite{Path: "/p", Reason: "r"}, "iso: failed to write CA bundle to /p: r"},
+		{"config read", ErrPlatformConfigRead{Path: "/p", Reason: "r"}, "iso: failed to read platform config /p: r"},
+		{"config marshal", ErrPlatformConfigMarshal{Reason: "r"}, "iso: failed to marshal platform config: r"},
+		{"config write", ErrPlatformConfigWrite{Path: "/p", Reason: "r"}, "iso: failed to write platform config to /p: r"},
+		{"overrides without template", ErrOverridesWithoutTemplate{}, "iso: --overrides requires --platform-config to specify the base template"},
+		{"overrides merge", ErrOverridesMergeFailed{Reason: "r"}, "iso: failed to merge overrides onto template: r"},
+		{"overrides temp", ErrOverridesTempFile{Reason: "r"}, "iso: failed to create temp file for merged config: r"},
+		{"overrides temp write", ErrOverridesTempFileWrite{Path: "/p", Reason: "r"}, "iso: failed to write merged config to /p: r"},
+		{"command output", &CommandOutputError{Msg: "m", Err: cause, Detail: " d"}, "m: cause d"},
+		{"pxe and qemu", &PXEServerQEMUError{PXEErr: errors.New("pxe"), QEMUErr: errors.New("qemu")}, "PXE server error: pxe (QEMU error: qemu)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, tt.err.Error())
+		})
+	}
+}
+
+// TestCoverage964_ErrorUnwrap checks the wrapping errors expose their causes
+// to errors.Is.
+func TestCoverage964_ErrorUnwrap(t *testing.T) {
+	cause := errors.New("cause")
+	assert.ErrorIs(t, &CommandOutputError{Msg: "m", Err: cause}, cause)
+
+	pxeErr := errors.New("pxe")
+	qemuErr := errors.New("qemu")
+	both := &PXEServerQEMUError{PXEErr: pxeErr, QEMUErr: qemuErr}
+	assert.ErrorIs(t, both, pxeErr)
+	assert.ErrorIs(t, both, qemuErr)
+}

@@ -18,7 +18,7 @@ This software is intended for use by OEM device manufacturers, enterprise admini
 
 This software may be used as a program, toolkit, and/or library for building custom platforms and services based on Trusted, Confidential Computing technologies.
 
-The platform embeds go-quicbaas as a library. go-quicbaas embeds go-xkms (keys, CA, attestation) and go-qrdb (the datastore), or reaches each as a dedicated cluster over a remote transport through the same client, so key storage and the datastore can scale apart from the platform. The workload model and the Kubernetes entry paths are in [docs/kubernetes/architecture.md](docs/kubernetes/architecture.md).
+The platform embeds go-quicbaas as a library. go-quicbaas embeds go-xkms (keys, CA, attestation) and go-qrdb (the datastore). A deployment grows by adding nodes to its one cluster; go-qrdb places a tenant's data on the nodes its policy names, and a dedicated key machine is a key store that go-xkms reaches by KMIP. The workload model and the Kubernetes entry paths are in [docs/kubernetes/architecture.md](docs/kubernetes/architecture.md).
 
 
 ## Features
@@ -283,4 +283,4 @@ https://www.linkedin.com/in/jeremyhahn
 
 ## License
 
-The Trusted Platform is dual-licensed: under the [GNU Affero General Public License v3.0](LICENSE), or under a [commercial license](LICENSE-COMMERCIAL.md).
+The Trusted Platform is dual-licensed: under the [GNU Affero General Public License, version 3 only](LICENSE) (`AGPL-3.0-only`; no later version applies), or under a [commercial license](LICENSE-COMMERCIAL.md).

@@ -191,7 +191,7 @@ func TestComputeGRPCService_GetContainerLogs(t *testing.T) {
 
 		require.NoError(t, err)
 		require.Len(t, stream.entries, 1)
-		assert.Equal(t, "container log line\n", stream.entries[0].GetMessage())
+		assert.Equal(t, "container log line", stream.entries[0].GetMessage())
 		assert.Equal(t, "container-1", stream.entries[0].GetSource())
 		assert.Equal(t, 1, orchestrator.logsCalls)
 	})
@@ -341,13 +341,17 @@ func TestMCPServiceProvider_ContainerLogs(t *testing.T) {
 		orchestrator := newRichCapableMockOrchestrator()
 		provider := NewMCPServiceProvider(&MCPServiceProviderConfig{ComputeOrchestrator: orchestrator})
 
-		logs, err := provider.ContainerLogs(ctx, "container-1", false, true, true, "", false)
+		logs, err := provider.ContainerLogTail(ctx, "container-1", true, true, "", false)
 
 		require.NoError(t, err)
 		assert.Equal(t, "container log line\n", logs.Text)
 		assert.Equal(t, []string{"container log line"}, logMessages(logs.Page.GetEntries()))
 		assert.True(t, logs.Page.GetEnd())
 		assert.Equal(t, 1, orchestrator.logsCalls)
+
+		text, err := provider.ContainerLogs(ctx, "container-1", false, true, true, "", false)
+		require.NoError(t, err)
+		assert.Equal(t, logs.Text, text)
 	})
 
 	t.Run("returns error when orchestrator missing", func(t *testing.T) {

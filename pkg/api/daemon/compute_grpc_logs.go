@@ -13,6 +13,7 @@
 package daemon
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"io"
@@ -22,13 +23,19 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute/container"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
+
+// maxStreamedLineBytes is the longest part of a container's line in one entry
+// of a stream.
+const maxStreamedLineBytes = 64 << 10
 
 // containerLogReader is the orchestrator capability required for reading a
 // container's log in pages.
@@ -151,30 +158,28 @@ func (s *ComputeGRPCService) GetContainerLogs(req *platformv1.GetContainerLogsRe
 	}
 	defer reader.Close()
 
-	buf := make([]byte, 4096)
+	// Each entry is one line, as in a page; a line that is longer than the
+	// buffer is more than one. Bytes that are not UTF-8 would end the stream.
+	lines := bufio.NewReaderSize(reader, maxStreamedLineBytes)
 	for {
-		select {
-		case <-stream.Context().Done():
-			return stream.Context().Err()
-		default:
-			n, readErr := reader.Read(buf)
-			if n > 0 {
-				entry := &platformv1.LogEntry{
-					Timestamp: timestamppb.Now(),
-					Level:     "INFO",
-					Message:   string(buf[:n]),
-					Source:    containerID,
-				}
-				if sendErr := stream.Send(entry); sendErr != nil {
-					return status.Error(codes.Internal, "failed to send log entry: "+sendErr.Error())
-				}
-			}
-			if readErr != nil {
-				if errors.Is(readErr, io.EOF) {
-					return nil
-				}
-				return containerLogsErrToStatus(readErr)
-			}
+		line, _, readErr := lines.ReadLine()
+		if err := stream.Context().Err(); err != nil {
+			return err
+		}
+		if errors.Is(readErr, io.EOF) {
+			return nil
+		}
+		if readErr != nil {
+			return containerLogsErrToStatus(readErr)
+		}
+		entry := &platformv1.LogEntry{
+			Timestamp: timestamppb.Now(),
+			Level:     "INFO",
+			Message:   strings.ToValidUTF8(string(line), "\uFFFD"),
+			Source:    containerID,
+		}
+		if sendErr := stream.Send(entry); sendErr != nil {
+			return status.Error(codes.Internal, "failed to send log entry: "+sendErr.Error())
 		}
 	}
 }
@@ -282,8 +287,28 @@ func containerLogsErrToStatus(err error) error {
 		errors.Is(err, compute.ErrInvalidLogRequest):
 		return status.Error(codes.InvalidArgument, err.Error())
 	case errors.Is(err, compute.ErrLogPositionGone):
-		return status.Error(codes.OutOfRange, err.Error())
+		return logPositionGoneStatus(err)
 	default:
 		return status.Error(codes.Internal, err.Error())
 	}
+}
+
+// logPositionGoneStatus is the status of a log read whose position is gone.
+// The oldest position left, when err gives it, is in an ErrorInfo detail, so a
+// client need not read it out of the message.
+func logPositionGoneStatus(err error) error {
+	st := status.New(codes.OutOfRange, err.Error())
+	var gone *compute.LogPositionGoneError
+	if !errors.As(err, &gone) {
+		return st.Err()
+	}
+	detailed, detailErr := st.WithDetails(&errdetails.ErrorInfo{
+		Reason:   response.ReasonLogPositionGone,
+		Domain:   response.ErrorInfoDomain,
+		Metadata: map[string]string{response.MetadataOldestPosition: gone.Oldest},
+	})
+	if detailErr != nil {
+		return st.Err()
+	}
+	return detailed.Err()
 }

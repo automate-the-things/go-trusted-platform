@@ -15,10 +15,14 @@ package compute
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 	computesvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/compute"
@@ -309,5 +313,70 @@ func TestPrintFullVMDetails_WithMetrics_NoUptime(t *testing.T) {
 	output := buf.String()
 	if !strings.Contains(output, fmt.Sprintf("%.2f%%", 10.5)) {
 		t.Error("expected output to contain CPU usage percentage")
+	}
+}
+
+func TestRunGet_Embedded(t *testing.T) {
+	for _, format := range allFormats {
+		t.Run(string(format), func(t *testing.T) {
+			srv := &fakeComputeServer{}
+			flags, _ := embeddedFlags(srv, format)
+			if err := runGet(flags, "vm-7"); err != nil {
+				t.Fatalf("runGet: %v", err)
+			}
+			if srv.getReq.GetId() != "vm-7" {
+				t.Errorf("server got id %q, want vm-7", srv.getReq.GetId())
+			}
+		})
+	}
+}
+
+func TestRunGet_Embedded_Errors(t *testing.T) {
+	flags, _ := embeddedFlags(&fakeComputeServer{getErr: status.Error(codes.NotFound, "no such machine")}, cli.OutputFormatJSON)
+	var nf ErrVMNotFound
+	if err := runGet(flags, "vm-7"); !errors.As(err, &nf) || nf.ID != "vm-7" {
+		t.Fatalf("expected ErrVMNotFound for vm-7, got %T: %v", err, err)
+	}
+
+	flags, _ = embeddedFlags(&fakeComputeServer{}, cli.OutputFormat("xml"))
+	assertInvalidOutputFormat(t, runGet(flags, "vm-7"))
+}
+
+// A machine is reported as not found only when the server says so; any other
+// failure keeps its cause.
+func TestRunGet_ReportsNotFoundOnlyForNotFound(t *testing.T) {
+	tests := []struct {
+		code     codes.Code
+		notFound bool
+	}{
+		{codes.NotFound, true},
+		{codes.PermissionDenied, false},
+		{codes.Unauthenticated, false},
+		{codes.Unavailable, false},
+		{codes.Internal, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.code.String(), func(t *testing.T) {
+			srv := &fakeComputeServer{getErr: status.Error(tt.code, "the reason of the server")}
+			flags, _ := embeddedFlags(srv, cli.OutputFormatTable)
+
+			err := runGet(flags, "vm-7")
+			var nf ErrVMNotFound
+			if got := errors.As(err, &nf); got != tt.notFound {
+				t.Fatalf("reported as not found = %v, want %v: %v", got, tt.notFound, err)
+			}
+			if tt.notFound {
+				return
+			}
+			assertOperationFailed(t, err, "get")
+			for _, want := range []string{"vm-7", "the reason of the server"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not contain %q", err, want)
+				}
+			}
+			if status.Code(err) != tt.code {
+				t.Errorf("code = %v, want %v", status.Code(err), tt.code)
+			}
+		})
 	}
 }

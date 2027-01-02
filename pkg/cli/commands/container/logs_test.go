@@ -14,6 +14,7 @@
 package container
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -30,6 +32,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"gopkg.in/yaml.v3"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
@@ -45,7 +48,8 @@ type logServer struct {
 
 	log     []*platformv1.LogEntry
 	stream  []*platformv1.LogEntry
-	goneAt  string // the cursor whose position is no longer kept
+	goneAt  string        // the cursor whose position is no longer kept
+	hold    chan struct{} // the stream waits for it after its first entry
 	reads   []*platformv1.ReadContainerLogsRequest
 	follows []*platformv1.GetContainerLogsRequest
 }
@@ -68,7 +72,14 @@ func (s *logServer) ReadContainerLogs(_ context.Context, req *platformv1.ReadCon
 
 func (s *logServer) GetContainerLogs(req *platformv1.GetContainerLogsRequest, stream grpc.ServerStreamingServer[platformv1.LogEntry]) error {
 	s.follows = append(s.follows, req)
-	for _, entry := range s.stream {
+	for i, entry := range s.stream {
+		if i == 1 && s.hold != nil {
+			select {
+			case <-s.hold:
+			case <-stream.Context().Done():
+				return stream.Context().Err()
+			}
+		}
 		if err := stream.Send(entry); err != nil {
 			return err
 		}
@@ -86,7 +97,7 @@ func logEntries(messages ...string) []*platformv1.LogEntry {
 
 // serveLogs serves srv on a Unix socket and gives the flags of a context that
 // uses it.
-func serveLogs(t *testing.T, srv *logServer, format cli.OutputFormat) *cli.CommonFlags {
+func serveLogs(t *testing.T, srv platformv1.ComputeServiceServer, format cli.OutputFormat) *cli.CommonFlags {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "lg")
 	require.NoError(t, err)
@@ -240,6 +251,176 @@ func TestLogs_ReadsEveryPage(t *testing.T) {
 	}
 }
 
+// runLogsStderr runs the logs command and gives both of its outputs.
+func runLogsStderr(t *testing.T, flags *cli.CommonFlags, args ...string) (stdout, stderr string) {
+	t.Helper()
+	file, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+	require.NoError(t, err)
+	orig := os.Stderr
+	os.Stderr = file
+	stdout, err = runLogsCommand(t, flags, args...)
+	os.Stderr = orig
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
+	data, err := os.ReadFile(file.Name())
+	require.NoError(t, err)
+	return stdout, string(data)
+}
+
+func TestLogs_OnePage(t *testing.T) {
+	type page struct {
+		Entries []struct {
+			Message string `json:"message" yaml:"message"`
+		} `json:"entries" yaml:"entries"`
+		Count      int    `json:"count" yaml:"count"`
+		NextCursor string `json:"next_cursor" yaml:"next_cursor"`
+		End        *bool  `json:"end" yaml:"end"`
+	}
+	for format, decode := range map[cli.OutputFormat]func([]byte, any) error{
+		cli.OutputFormatJSON: json.Unmarshal,
+		cli.OutputFormatYAML: yaml.Unmarshal,
+	} {
+		t.Run(string(format)+" pages join to the whole log", func(t *testing.T) {
+			srv := &logServer{log: logEntries("one", "two", "three")}
+			var got []string
+			cursor := ""
+			for i, end := range []bool{false, true} {
+				out, err := runLogsCommand(t, serveLogs(t, srv, format), "w-1", "--lines", "2", "--cursor", cursor)
+				require.NoError(t, err)
+				require.Len(t, srv.reads, i+1, "one call reads one page")
+				assert.Equal(t, uint32(2), srv.reads[i].GetLines())
+				assert.Equal(t, cursor, srv.reads[i].GetCursor())
+				var p page
+				require.NoError(t, decode([]byte(out), &p))
+				require.NotNil(t, p.End)
+				assert.Equal(t, end, *p.End)
+				assert.Equal(t, len(p.Entries), p.Count)
+				for _, entry := range p.Entries {
+					got = append(got, entry.Message)
+				}
+				cursor = p.NextCursor
+			}
+			assert.Equal(t, []string{"one", "two", "three"}, got)
+		})
+	}
+
+	t.Run("a table keeps the cursor off standard output", func(t *testing.T) {
+		srv := &logServer{log: logEntries("one", "two", "three")}
+		first, note := runLogsStderr(t, embeddedLogs(srv), "w-1", "--lines", "2")
+		assert.Equal(t, "next cursor: 2\n", note)
+		second, note := runLogsStderr(t, embeddedLogs(srv), "w-1", "--cursor", "2")
+		assert.Equal(t, "next cursor: 3\n", note)
+		assert.Equal(t, "one\ntwo\nthree\n", first+second)
+		assert.Len(t, srv.reads, 2)
+	})
+
+	for name, tc := range map[string]struct {
+		flag string
+		args []string
+	}{
+		"lines with tail":    {"tail", []string{"--lines", "2", "--tail", "1"}},
+		"cursor with tail":   {"tail", []string{"--cursor", "2", "--tail", "0"}},
+		"lines with follow":  {"follow", []string{"--lines", "2", "--follow"}},
+		"cursor with follow": {"follow", []string{"--cursor", "2", "--follow"}},
+		"no lines":           {"lines", []string{"--lines", "0"}},
+		"too many lines":     {"lines", []string{"--lines", "5001"}},
+	} {
+		t.Run("refuses "+name, func(t *testing.T) {
+			srv := &logServer{}
+			_, err := runLogsCommand(t, embeddedLogs(srv), append([]string{"w-1"}, tc.args...)...)
+			var flagErr ErrInvalidLogsFlag
+			require.ErrorAs(t, err, &flagErr)
+			assert.Equal(t, tc.flag, flagErr.Flag)
+			assert.Empty(t, srv.reads)
+		})
+	}
+}
+
+// decodeMessages gives the message of each value that decode finds.
+func decodeMessages(t *testing.T, decode func(any) error) []string {
+	t.Helper()
+	var messages []string
+	for {
+		var entry struct {
+			Message string `json:"message" yaml:"message"`
+		}
+		err := decode(&entry)
+		if errors.Is(err, io.EOF) {
+			return messages
+		}
+		require.NoError(t, err)
+		messages = append(messages, entry.Message)
+	}
+}
+
+// TestLogs_FollowPrintsEachEntry holds the second entry of an open stream back
+// until the first one is on standard output.
+func TestLogs_FollowPrintsEachEntry(t *testing.T) {
+	for format, messages := range map[cli.OutputFormat]func(*testing.T, string) []string{
+		cli.OutputFormatJSON: func(t *testing.T, out string) []string {
+			return decodeMessages(t, json.NewDecoder(strings.NewReader(out)).Decode)
+		},
+		cli.OutputFormatYAML: func(t *testing.T, out string) []string {
+			return decodeMessages(t, yaml.NewDecoder(strings.NewReader(out)).Decode)
+		},
+		cli.OutputFormatTable: func(_ *testing.T, out string) []string {
+			return strings.Fields(out)
+		},
+	} {
+		t.Run(string(format), func(t *testing.T) {
+			srv := &logServer{stream: logEntries("one", "two"), hold: make(chan struct{})}
+			flags := serveLogs(t, srv, format)
+			r, w, err := os.Pipe()
+			require.NoError(t, err)
+
+			printed := make(chan struct{})
+			read := make(chan string, 1)
+			go func() {
+				var out strings.Builder
+				seen := false
+				lines := bufio.NewScanner(r)
+				for lines.Scan() {
+					out.WriteString(lines.Text() + "\n")
+					if !seen && strings.Contains(lines.Text(), "one") {
+						seen = true
+						close(printed)
+					}
+				}
+				assert.NoError(t, lines.Err())
+				read <- out.String()
+			}()
+			ended := make(chan struct{})
+			released := make(chan struct{})
+			go func() {
+				defer close(released)
+				defer close(srv.hold)
+				select {
+				case <-printed:
+				case <-ended:
+				case <-time.After(time.Minute): // only a command that keeps the entry back gets here
+					t.Error("the first entry is not printed while the stream is open")
+				}
+			}()
+
+			cmd := newLogsCommand(func() *cli.CommonFlags { return flags })
+			cmd.SetArgs([]string{"w-1", "--follow"})
+			cmd.SilenceErrors, cmd.SilenceUsage = true, true
+			orig := os.Stdout
+			os.Stdout = w
+			runErr := cmd.Execute()
+			os.Stdout = orig
+			close(ended)
+			<-released
+			require.NoError(t, w.Close())
+			out := <-read
+			require.NoError(t, r.Close())
+
+			require.NoError(t, runErr)
+			assert.Equal(t, []string{"one", "two"}, messages(t, out))
+		})
+	}
+}
+
 func TestLogs_FollowNeedsAStream(t *testing.T) {
 	t.Run("streams over the unix socket", func(t *testing.T) {
 		srv := &logServer{stream: logEntries("old", "new")}
@@ -297,6 +478,39 @@ func TestLogs_ChoosesTheOutputs(t *testing.T) {
 	for _, req := range srv.reads {
 		assert.False(t, req.GetStdout())
 		assert.True(t, req.GetStderr(), "the outputs go with every page")
+	}
+}
+
+// TestLogsCommand_StreamFlagsSelectStreams: a stream flag given alone selects
+// its stream and leaves the other one out.
+func TestLogsCommand_StreamFlagsSelectStreams(t *testing.T) {
+	for name, tc := range map[string]struct {
+		args           []string
+		stdout, stderr bool
+	}{
+		"neither":             {nil, true, true},
+		"stderr alone":        {[]string{"--stderr"}, false, true},
+		"stdout alone":        {[]string{"--stdout"}, true, false},
+		"both":                {[]string{"--stdout", "--stderr"}, true, true},
+		"stdout switched off": {[]string{"--stdout=false"}, false, true},
+		"stderr switched off": {[]string{"--stderr=false"}, true, false},
+		"one on, one off":     {[]string{"--stdout=false", "--stderr=true"}, false, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := &logServer{log: logEntries("one")}
+			_, err := runLogsCommand(t, embeddedLogs(srv), append([]string{"w-1"}, tc.args...)...)
+			require.NoError(t, err)
+			require.Len(t, srv.reads, 1)
+			assert.Equal(t, tc.stdout, srv.reads[0].GetStdout(), "standard output")
+			assert.Equal(t, tc.stderr, srv.reads[0].GetStderr(), "standard error")
+
+			srv = &logServer{stream: logEntries("one")}
+			_, err = runLogsCommand(t, serveLogs(t, srv, cli.OutputFormatTable), append([]string{"w-1", "--follow"}, tc.args...)...)
+			require.NoError(t, err)
+			require.Len(t, srv.follows, 1)
+			assert.Equal(t, tc.stdout, srv.follows[0].GetStdout(), "followed standard output")
+			assert.Equal(t, tc.stderr, srv.follows[0].GetStderr(), "followed standard error")
+		})
 	}
 }
 

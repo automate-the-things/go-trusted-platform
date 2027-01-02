@@ -221,26 +221,28 @@ func (s *FirstbootSealStrategy) Unlock(ctx context.Context, volume *luks.VolumeC
 	if err != nil {
 		return sealStepFailed(&WrappedError{Msg: "failed to open installer", Err: err})
 	}
-	// Forensic dump: every entry into Unlock() leaves a snapshot of the
-	// kernel ring buffer, block-device topology, and LUKS state inside the
-	// (still mounted) installer container. The container is preserved on
-	// seal-retry, so an operator can read these from a rescue boot or via
-	// platformctl after the system comes up. This is the firstboot
-	// equivalent of pkg/iso/customize.go's autoinstall upload_install_log
-	// pipeline, but file-based instead of HTTP-based — initrd networking
-	// is fragile and we can't depend on it being up at the moment of
-	// failure.
-	defer s.dumpFirstbootForensics()
 	// Track whether we should wipe the installer on cleanup
 	// Only wipe after successful sealing - NOT on fallback to plain key
 	sealingSucceeded := false
 	wipePasses := s.getSecureWipePasses()
 	if wipePasses <= 0 {
-		wipePasses = 1 // Default to NIST SP 800-88
+		wipePasses = 1 // NIST SP 800-88 Rev. 2: one overwrite clears
 	}
 	defer func() {
 		s.closeInstaller(loopDev, installerPath, wipePasses, sealingSucceeded)
 	}()
+	// Forensic dump: every entry into Unlock() leaves a snapshot of the
+	// kernel ring buffer, block-device topology, and LUKS state inside the
+	// installer container. Deferred calls run last-in first-out: the dump is
+	// registered after the close above, so it runs while the container is
+	// still mounted, and the close follows even when the dump fails. The
+	// container is preserved on seal-retry, so an operator can read these
+	// from a rescue boot or via platformctl after the system comes up. This
+	// is the firstboot equivalent of pkg/iso/customize.go's autoinstall
+	// upload_install_log pipeline, but file-based instead of HTTP-based —
+	// initrd networking is fragile and we can't depend on it being up at the
+	// moment of failure.
+	defer s.dumpFirstbootForensics()
 
 	fmt.Fprintf(os.Stderr, "[FIRSTBOOT-SEAL] Installer mounted at %s\n", strategyInstallerMountPoint)
 
@@ -642,7 +644,7 @@ func (s *FirstbootSealStrategy) openInstaller(installerPath string) (string, err
 // closeInstaller unmounts and closes the installer, optionally wiping it
 // Only wipes the installer.luks file if sealing succeeded - preserves it on fallback
 // so the tpm-firstboot-seal service can retry sealing after boot
-// passes: number of wipe passes (1=NIST, 3=DoD, 7=DoD-ECE)
+// passes: number of wipe passes (see securewipe.File)
 // sealingSucceeded: if true, securely wipe the installer; if false, preserve it for retry
 func (s *FirstbootSealStrategy) closeInstaller(loopDev, installerPath string, passes int, sealingSucceeded bool) {
 	fmt.Fprintf(os.Stderr, "[FIRSTBOOT-SEAL] Closing installer...\n")
@@ -1640,7 +1642,7 @@ func (s *FirstbootSealStrategy) escalateToPPIForceClear(cause error) {
 
 // getSecureWipePasses returns the number of secure wipe passes from config
 func (s *FirstbootSealStrategy) getSecureWipePasses() int {
-	// Default to 1 (NIST SP 800-88)
+	// NIST SP 800-88 Rev. 2: one overwrite clears
 	return 1
 }
 

@@ -697,26 +697,20 @@ func (r *ToolRegistry) executeDeviceAttributes(ctx context.Context, args map[str
 	return marshalResult(result)
 }
 
+// invalidIDevIDBase64 is the error of an IDevID tool argument that is not
+// base64.
+func invalidIDevIDBase64(key string, cause error) error {
+	return &SentinelCauseError{Sentinel: ErrIDevIDInvalidBase64, Cause: &mcpwire.MessageError{Msg: fmt.Sprintf("%s: %v", key, cause)}}
+}
+
 // executeActivateCredential activates a TPM credential challenge.
 func (r *ToolRegistry) executeActivateCredential(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	credentialBlobB64 := getString(args, "credential_blob")
-	if credentialBlobB64 == "" {
-		return nil, ErrIDevIDCredentialBlobRequired
-	}
-
-	secretB64 := getString(args, "secret")
-	if secretB64 == "" {
-		return nil, ErrIDevIDSecretRequired
-	}
-
-	credentialBlob, err := base64.StdEncoding.DecodeString(credentialBlobB64)
+	credentialBlob, secret, err := decodeBase64Pair(args,
+		requiredArg{key: "credential_blob", missing: ErrIDevIDCredentialBlobRequired},
+		requiredArg{key: "secret", missing: ErrIDevIDSecretRequired},
+		invalidIDevIDBase64)
 	if err != nil {
-		return nil, &SentinelCauseError{Sentinel: ErrIDevIDInvalidBase64, Cause: &mcpwire.MessageError{Msg: fmt.Sprintf("credential_blob: %v", err)}}
-	}
-
-	secret, err := base64.StdEncoding.DecodeString(secretB64)
-	if err != nil {
-		return nil, &SentinelCauseError{Sentinel: ErrIDevIDInvalidBase64, Cause: &mcpwire.MessageError{Msg: fmt.Sprintf("secret: %v", err)}}
+		return nil, err
 	}
 
 	decrypted, err := r.service.ActivateCredential(ctx, credentialBlob, secret)

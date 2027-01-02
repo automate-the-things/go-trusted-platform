@@ -303,6 +303,10 @@ Some container arguments are accepted and have no effect:
 - `container_remove` ignores `force`;
 - `container_list` ignores `filters`.
 
+The `timeout` of `container_stop` and the `limit` of `container_list` are still
+checked: a negative number, a fraction, text or a number above the int32 range
+is refused by an error that names the argument. 0 is the default.
+
 `container_create` returns the container fields plus `status` (`{"success", "message"}`), the same status gRPC `CreateContainerResponse` carries. With `attest_on_create` true the daemon attests the container right after creating it: an orchestrator that cannot attest refuses the create (nothing is created), and a failed attestation still answers the created container with `status.success` false and the cause in `status.message`.
 
 ## Log tools
@@ -311,7 +315,9 @@ Some container arguments are accepted and have no effect:
 
 - **The end of the log.** Without a page argument, `vm_logs` answers the last
   100 entries, and `container_logs` the last 100 lines. `tail_lines` and `tail`
-  change that number.
+  change that number. The end is fixed when the call starts: what is written
+  while the call reads is not in the answer, `next_cursor` is the place of the
+  first entry after it, and `end` is false when `vm_logs` finds such an entry.
 - **A page from the oldest entry.** With `since`, `until`, `lines` or `cursor`,
   the tool answers what `ReadVMLogs` or `ReadContainerLogs` answers.
 

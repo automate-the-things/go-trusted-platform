@@ -20,6 +20,8 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strconv"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -28,6 +30,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+	bmcsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/bmc"
 )
 
 // escapeChar is the disconnect key for the interactive console (Ctrl+] = 0x1D).
@@ -37,17 +40,29 @@ const escapeChar = 0x1D
 // disconnect key. The interactive loop translates it into a clean shutdown.
 var errCtrlX = errors.New("bmc: console disconnect requested")
 
-// newConsoleCommand creates the console subcommand for interactive SOL access.
-// In standalone mode (--bmc-host) it talks directly to the BMC over IPMI 2.0
-// RMCP+. The daemon path is intentionally rejected: SOL is a long-lived
-// bidirectional stream and there is no platformd REST endpoint that proxies
-// it; users who want SOL must use the standalone path.
+// consoleOptions is what the console command does with an open console.
+type consoleOptions struct {
+	logFile     string
+	sendBreak   bool
+	sendStrings []string
+	sendDelay   time.Duration
+}
+
+// consoleSession is an open serial console that counts its output.
+// *bmc.SOLSession is the standalone one.
+type consoleSession interface {
+	bmc.Console
+	BytesReceived() uint64
+}
+
+// newConsoleCommand creates the console subcommand. With --bmc-host it talks
+// to the BMC itself over IPMI 2.0 RMCP+. With --profile-id it opens the
+// console through platformd, over the transports that carry a bidirectional
+// stream.
 func newConsoleCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 	var standalone standaloneBMCFlags
-	var logFile string
-	var sendBreakOnly bool
-	var sendStrings []string
-	var sendDelay time.Duration
+	var profileID string
+	var opts consoleOptions
 
 	cmd := &cobra.Command{
 		Use:   "console",
@@ -55,27 +70,31 @@ func newConsoleCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 		Long: `Open an interactive SOL console session to a BMC via IPMI 2.0 RMCP+.
 
 The console provides bidirectional character streaming with the BMC's serial
-console. Press Ctrl+] to disconnect.
+console. Press Ctrl+] to disconnect. A machine has one console session at a
+time.
 
-Standalone mode talks directly to the BMC over UDP 623 and does not require
-platformd to be running. Redfish does not expose a SOL transport, so this
-command requires --bmc-protocol ipmi (or auto-detection landing on IPMI).
+With --profile-id the session goes through platformd, which holds the BMC
+credential and records who opened the console. The caller needs the
+bmc:console scope. The gRPC, Unix socket and embedded transports carry the
+console; rest, quic and mcp do not.
+
+With --bmc-host (standalone mode) the command talks directly to the BMC over
+UDP 623 and does not require platformd to be running. Redfish does not expose
+a SOL transport, so this mode requires --bmc-protocol ipmi or auto.
 
 Examples:
-  # Interactive console
+  # Interactive console through platformd
+  platformctl bmc console --profile-id 42
+
+  # Capture the output to a log file through platformd (no TTY required)
+  platformctl bmc console --profile-id 42 --log-file /var/log/sol-r640-01.log
+
+  # Interactive console in standalone mode
   platformctl bmc console \
     --bmc-host 192.0.2.103 \
     --bmc-user admin \
     --bmc-pass-file /etc/platform/bmc.pass \
     --bmc-protocol ipmi
-
-  # Capture session to a log file (no TTY required)
-  platformctl bmc console \
-    --bmc-host 192.0.2.103 \
-    --bmc-user admin \
-    --bmc-pass-file /etc/platform/bmc.pass \
-    --bmc-protocol ipmi \
-    --log-file /var/log/sol-r640-01.log
 
   # Send a single serial-break and exit
   platformctl bmc console \
@@ -86,36 +105,42 @@ Examples:
     --send-break`,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runConsole(cmd.Context(), &standalone, logFile, sendBreakOnly, sendStrings, sendDelay)
+			if !standalone.isSet() {
+				return runDaemonConsole(cmd.Context(), getFlags, profileID, standalone.solInstance, opts)
+			}
+			if err := checkModeConflict(&standalone, &bmcFlags{profileID: profileID}); err != nil {
+				return err
+			}
+			return runConsole(cmd.Context(), &standalone, opts.logFile, opts.sendBreak, opts.sendStrings, opts.sendDelay)
 		},
 	}
 
 	addStandaloneFlags(cmd, &standalone)
-	cmd.Flags().StringVar(&logFile, "log-file", "",
+	cmd.Flags().StringVar(&profileID, "profile-id", "", "BMC profile ID (required for daemon mode)")
+	cmd.Flags().StringVar(&opts.logFile, "log-file", "",
 		"Capture SOL output to a file instead of an interactive terminal")
-	cmd.Flags().BoolVar(&sendBreakOnly, "send-break", false,
+	cmd.Flags().BoolVar(&opts.sendBreak, "send-break", false,
 		"Send a serial-break to the console and exit (no interactive session)")
-	cmd.Flags().StringArrayVar(&sendStrings, "send", nil,
+	cmd.Flags().StringArrayVar(&opts.sendStrings, "send", nil,
 		"Send a literal string to the console then continue. Repeatable. "+
 			"Use \\r for CR, \\n for LF, \\t for TAB, \\e for ESC, \\xNN for arbitrary byte. "+
 			"Pairs naturally with --log-file to drive non-interactive recoveries "+
 			"(EFI Shell, GRUB cmdline edit, kernel debugger, etc.) without a TTY.")
-	cmd.Flags().DurationVar(&sendDelay, "send-delay", 500*time.Millisecond,
+	cmd.Flags().DurationVar(&opts.sendDelay, "send-delay", 500*time.Millisecond,
 		"Delay between consecutive --send strings (default 500ms). Some BMCs and "+
 			"firmware command interpreters drop bytes that arrive faster than they "+
 			"can echo, so a small delay between commands is the safe default.")
 	cmd.Flags().Uint8Var(&standalone.solInstance, "sol-instance", 0,
-		"IPMI 2.0 SOL payload instance to activate against (Table 24-2). "+
-			"Zero (default) consults the platform quirk registry and falls back "+
-			"to 0x01. Set "+
+		"IPMI 2.0 SOL payload instance to activate against (Table 24-2), in "+
+			"standalone mode. Zero (default) consults the platform quirk registry "+
+			"and falls back to 0x01. Set "+
 			"explicitly to diagnose new hardware before adding a quirk.")
 
 	return cmd
 }
 
-// runConsole opens a SOL session against the configured BMC and dispatches to
-// either interactive raw-TTY mode or capture-to-log mode based on flags and
-// stdin's TTY state.
+// runConsole opens a SOL session against the configured BMC and uses it as
+// the flags say.
 func runConsole(
 	ctx context.Context,
 	standalone *standaloneBMCFlags,
@@ -148,29 +173,151 @@ func runConsole(
 	}
 	defer sol.Close()
 
+	opts := consoleOptions{logFile: logFile, sendBreak: sendBreakOnly, sendStrings: sendStrings, sendDelay: sendDelay}
+	if err := useConsole(ctx, sol, standalone.host, opts); err != nil {
+		return err
+	}
 	if sendBreakOnly {
-		if err := sol.SendBreak(); err != nil {
+		reportBreakSent()
+	}
+	return nil
+}
+
+// useConsole does what opts says with the open console of the named machine:
+// it sends a break, or it types the strings and then captures the output or
+// connects the terminal. The caller closes the console.
+func useConsole(ctx context.Context, console consoleSession, machine string, opts consoleOptions) error {
+	if opts.sendBreak {
+		if err := console.SendBreak(); err != nil {
 			return ErrBMCConsoleActivate{Cause: err}
 		}
-		fmt.Fprintln(os.Stderr, "bmc: serial break sent")
 		return nil
 	}
 
 	// --send strings are written to the SOL console BEFORE switching to
 	// log/interactive mode. This lets operators drive recoveries from
 	// pre-OS firmware (EFI Shell, GRUB, kernel debugger) without a TTY.
-	if len(sendStrings) > 0 {
-		if err := sendStringsToSOL(ctx, sol, sendStrings, sendDelay); err != nil {
+	if len(opts.sendStrings) > 0 {
+		if err := sendStringsToSOL(ctx, console, opts.sendStrings, opts.sendDelay); err != nil {
 			return err
 		}
 	}
 
-	stdinFd := int(os.Stdin.Fd())
-	interactive := term.IsTerminal(stdinFd) && logFile == ""
+	interactive := isTerminal() && opts.logFile == ""
 	if !interactive {
-		return runConsoleLogMode(ctx, sol, logFile)
+		return runConsoleLogMode(ctx, console, opts.logFile)
 	}
-	return runConsoleInteractive(ctx, sol, standalone.host)
+	return runConsoleInteractive(ctx, console, machine)
+}
+
+func reportBreakSent() { fmt.Fprintln(os.Stderr, "bmc: serial break sent") }
+
+// daemonConsole is a console that platformd serves.
+type daemonConsole struct {
+	*bmcsvc.Console
+	received atomic.Uint64
+}
+
+// Read reads the output of the machine and counts it.
+func (c *daemonConsole) Read(p []byte) (int, error) {
+	n, err := c.Console.Read(p)
+	c.received.Add(uint64(n))
+	return n, err
+}
+
+// BytesReceived returns how many bytes of output Read has returned.
+func (c *daemonConsole) BytesReceived() uint64 { return c.received.Load() }
+
+// end closes the session and returns the error it ended with, also when a
+// Read that nobody waits for has taken that error.
+func (c *daemonConsole) end() error {
+	if err := c.Close(); err != nil {
+		return err
+	}
+	// The session is over, so Read does not wait.
+	if _, err := c.Console.Read(make([]byte, 1)); err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	return nil
+}
+
+// runDaemonConsole opens the console of a profile through platformd and uses
+// it as opts says.
+func runDaemonConsole(
+	ctx context.Context,
+	getFlags func() *cli.CommonFlags,
+	profile string,
+	solInstance uint8,
+	opts consoleOptions,
+) error {
+	if profile == "" {
+		return ErrProfileIDRequired{}
+	}
+	if solInstance != 0 {
+		// platformd chooses the payload instance from its quirk registry.
+		return ErrBMCFlagConflict{Fields: []string{"--sol-instance", "--profile-id"}}
+	}
+	profileID, err := strconv.ParseUint(profile, 10, 64)
+	if err != nil {
+		return ErrProfileIDParseFailed{Value: profile, Cause: err}
+	}
+	flags := getFlags()
+	if err := checkConsoleTransport(flags); err != nil {
+		return err
+	}
+
+	base, err := cli.NewBaseCommand(flags)
+	if err != nil {
+		return err
+	}
+	defer base.Close()
+	grpcClient := base.Client().BMC()
+	if grpcClient == nil {
+		return ErrBMCClientNotInitialized{}
+	}
+	attached, err := bmcsvc.NewClientFromGRPC(grpcClient).AttachConsole(ctx, profileID)
+	if err != nil {
+		return ErrBMCConsoleActivate{Cause: err}
+	}
+	console := &daemonConsole{Console: attached}
+
+	useErr := useConsole(ctx, console, "profile "+profile, opts)
+	if err := consoleEnd(useErr, console.end()); err != nil {
+		return err
+	}
+	// platformd reports a break that the BMC did not take when the session ends.
+	if opts.sendBreak {
+		reportBreakSent()
+	}
+	return nil
+}
+
+// checkConsoleTransport refuses a transport that carries no bidirectional
+// stream, before anything connects.
+func checkConsoleTransport(flags *cli.CommonFlags) error {
+	if flags == nil || flags.GetContext == nil {
+		return cli.ErrNoContextSet{}
+	}
+	target, err := flags.GetContext()
+	if err != nil {
+		return err
+	}
+	switch transport := target.ResolveProtocol(); transport {
+	case "unix", "grpc", "embedded":
+		return nil
+	default:
+		return ErrBMCConsoleTransport{Transport: transport}
+	}
+}
+
+// consoleEnd returns why a console session failed: useErr from its use, or
+// else endErr from its end. A write to a session that had already ended does
+// not say why it ended, so endErr goes before that one.
+func consoleEnd(useErr, endErr error) error {
+	if useErr == nil || (endErr != nil && errors.Is(useErr, io.ErrClosedPipe)) {
+		return endErr
+	}
+	return useErr
 }
 
 // sendStringsToSOL writes each --send argument to the SOL console with the
@@ -256,32 +403,36 @@ func decodeSendEscapes(s string) ([]byte, error) {
 // runConsoleInteractive bridges stdin/stdout to the SOL session in raw-TTY
 // mode. It returns when the user presses the disconnect key, the BMC closes
 // the session, or the context is cancelled.
-func runConsoleInteractive(ctx context.Context, sol *bmc.SOLSession, host string) error {
-	stdinFd := int(os.Stdin.Fd())
+func runConsoleInteractive(ctx context.Context, console bmc.Console, machine string) error {
+	stdin, stdout := os.Stdin, os.Stdout
+
+	// The signals are taken before the terminal changes, so that none of them
+	// ends the process with the terminal in raw mode.
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	defer signal.Stop(sigCh)
+
+	stdinFd := int(stdin.Fd())
 	oldState, termErr := term.MakeRaw(stdinFd)
 	if termErr != nil {
 		return ErrBMCTTYRaw{Cause: termErr}
 	}
 	defer term.Restore(stdinFd, oldState)
 
-	fmt.Fprintf(os.Stderr, "Connected to SOL console on %s. Press Ctrl+] to disconnect.\r\n", host)
-
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-	defer signal.Stop(sigCh)
+	fmt.Fprintf(os.Stderr, "Connected to SOL console on %s. Press Ctrl+] to disconnect.\r\n", machine)
 
 	// errCh fans in errors from both copy goroutines and the signal handler.
 	errCh := make(chan error, 3)
 
 	// BMC -> stdout
 	go func() {
-		_, copyErr := io.Copy(os.Stdout, sol)
+		_, copyErr := io.Copy(stdout, console)
 		errCh <- copyErr
 	}()
 
 	// stdin -> BMC, intercepting Ctrl+]
 	go func() {
-		_, copyErr := io.Copy(sol, &ctlXReader{r: os.Stdin})
+		_, copyErr := io.Copy(console, &ctlXReader{r: stdin})
 		errCh <- copyErr
 	}()
 
@@ -303,12 +454,31 @@ func runConsoleInteractive(ctx context.Context, sol *bmc.SOLSession, host string
 	return err
 }
 
-// solLogSource is the part of *bmc.SOLSession that log mode reads: the
-// console byte stream plus the counters behind the zero-bytes warning.
+// solLogSource is what log mode reads: the console byte stream plus the
+// counter behind the zero-bytes warning.
 type solLogSource interface {
 	io.Reader
 	BytesReceived() uint64
-	PayloadInstance() byte
+}
+
+// warnNoOutput says that the console sent nothing and what the usual cause is.
+// Only a standalone session knows its payload instance and can take another.
+func warnNoOutput(sol solLogSource) {
+	direct, ok := sol.(interface{ PayloadInstance() byte })
+	if !ok {
+		fmt.Fprintln(os.Stderr,
+			"WARNING: the console session received zero data bytes. This usually "+
+				"means that BIOS console redirection is off, or that the BMC routes "+
+				"serial-console output to a payload instance that platformd does not "+
+				"use. Standalone mode (--bmc-host) with --sol-instance 2 checks that.")
+		return
+	}
+	fmt.Fprintf(os.Stderr,
+		"WARNING: SOL session activated on payload instance 0x%02X but "+
+			"received zero data bytes. This usually means the BMC routes "+
+			"serial-console output to a different instance, or that BIOS "+
+			"console redirection is off. Try --sol-instance 2.\n",
+		direct.PayloadInstance())
 }
 
 // runConsoleLogMode is the non-interactive capture path. It writes received
@@ -361,12 +531,7 @@ func runConsoleLogMode(ctx context.Context, sol solLogSource, logFile string) er
 	// operators don't conclude "SOL is broken" and waste hours debugging
 	// before they consider channel selection.
 	if sol.BytesReceived() == 0 {
-		fmt.Fprintf(os.Stderr,
-			"WARNING: SOL session activated on payload instance 0x%02X but "+
-				"received zero data bytes. This usually means the BMC routes "+
-				"serial-console output to a different instance, or that BIOS "+
-				"console redirection is off. Try --sol-instance 2.\n",
-			sol.PayloadInstance())
+		warnNoOutput(sol)
 	}
 
 	if errors.Is(err, errCtrlX) || errors.Is(err, io.EOF) {

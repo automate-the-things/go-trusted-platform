@@ -11,7 +11,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// The CBOR tags of draft-ietf-rats-corim-11 a measurement manifest uses.
+// The CBOR tags of draft-ietf-rats-corim-12 a measurement manifest uses.
 const (
 	TagUnsignedCoRIM = 501 // tagged-unsigned-corim-map
 	TagCoMID         = 506 // tagged-concise-mid-tag

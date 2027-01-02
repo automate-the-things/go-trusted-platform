@@ -30,6 +30,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -108,7 +109,8 @@ func newRouterWith(server platformv1.IDevIDServiceServer) *mux.Router {
 	w := response.NewResponseWriter(logging.NewLogger(slog.LevelError, io.Discard), nil)
 	r := NewIDevIDRouter(logging.NewLogger(slog.LevelError, io.Discard), server, w)
 	parent := mux.NewRouter()
-	r.RegisterRoutes(parent.PathPrefix("/api/v1").Subrouter())
+	v1 := parent.PathPrefix("/api/v1").Subrouter()
+	r.RegisterRoutes(v1)
 	return parent
 }
 
@@ -224,6 +226,42 @@ func TestGetIDevIDChain_MapsTheServiceErrorCode(t *testing.T) {
 	}
 	assert.Equal(t, http.StatusNotFound, get(&fakeIDevIDServer{err: status.Error(codes.NotFound, "no certificate")}))
 	assert.Equal(t, http.StatusServiceUnavailable, get(nil))
+}
+
+// A caller that registers the routes with RegisterRoutes alone serves the
+// chain route too, behind the scope authorizer when it set one.
+func TestRegisterRoutes_AloneServesTheChainRoute(t *testing.T) {
+	get := func(authorizer middleware.ScopeAuthorizer) *httptest.ResponseRecorder {
+		logger := logging.NewLogger(slog.LevelError, io.Discard)
+		r := NewIDevIDRouter(logger, &fakeIDevIDServer{}, response.NewResponseWriter(logger, nil))
+		r.SetScopeAuthorizer(authorizer)
+		parent := mux.NewRouter()
+		r.RegisterRoutes(parent)
+		rec := httptest.NewRecorder()
+		parent.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/idevid/chain", http.NoBody))
+		return rec
+	}
+
+	rec := get(nil)
+	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "device-1")
+
+	assert.Equal(t, http.StatusOK, get(grantedScope("idevid:read")).Code)
+	assert.Equal(t, http.StatusForbidden, get(grantedScope("tpm:read")).Code)
+}
+
+// grantedScope is a scope authorizer whose caller holds this one scope.
+type grantedScope string
+
+func (g grantedScope) RequireScope(scope string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		if scope == string(g) {
+			return next
+		}
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+		})
+	}
 }
 
 func TestSDKREST_CreateIDevIDCSR_RoundTrip(t *testing.T) {

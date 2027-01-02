@@ -66,6 +66,17 @@ func (m *mockDNSService) SaveAndSign(ctx context.Context, zone *entities.Zone) e
 	return nil
 }
 
+func (m *mockDNSService) ChangeZone(ctx context.Context, zoneName string, change func(*entities.Zone) error) error {
+	zone, err := m.Zone(ctx, zoneName)
+	if err != nil {
+		return err
+	}
+	if err := change(zone); err != nil {
+		return err
+	}
+	return m.Save(ctx, zone)
+}
+
 func (m *mockDNSService) SignZone(zone *entities.Zone) error {
 	if m.signErr != nil {
 		return m.signErr

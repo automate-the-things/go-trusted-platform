@@ -207,7 +207,7 @@ func TestCoverage964_ProvisionPlatformIdentity(t *testing.T) {
 	require.NotNil(t, attrs)
 	require.True(t, platformIdentityComplete(a.TPM), "the IAK and IDevID certificates are in the TPM store")
 	require.Contains(t, a.WebServiceKeyAttributes, "web")
-
+	assertKeptUpToRoot(t, a)
 }
 
 func TestCoverage964_ServiceRegistry(t *testing.T) {

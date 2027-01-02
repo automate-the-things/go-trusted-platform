@@ -221,8 +221,10 @@ The `tunnels` service in `datapath` sends the routes and rules of the uplinks an
 tunnels to `rib` (`UplinkManager` in `pkg/sdn/tunnel`).
 
 Not implemented: the BGP speaker in `pkg/sdn/bgp` sends `rib` no route.
-`WatchInstalled`, the stream of installed routes, is in the contract and answers
-`Unimplemented`.
+
+`WatchInstalled` streams to a producer which of its routes the kernel holds, and
+each change, a route removed by hand or lost with its link included. `rib` does
+not put such a route back; its producer sends it again.
 
 ### Retention across `rib` failure
 
@@ -245,6 +247,12 @@ stale when the deadline passes.
   none.
 - While `rib` is down, the routes stay. It removes those whose deadline has
   passed at its next start.
+- When no enabled service produces routes, no `rib` process runs. If the kernel
+  still holds routes or rules that `rib` marked, the supervisor process, or the
+  one `gatewayd` that runs every service, removes them by the same record: at
+  its start where the deadline has passed, and otherwise at the deadline. The
+  restart time is then 120 seconds for `bgp` too. Where the kernel holds none, it
+  does nothing and writes no record.
 - The deadlines are times of the boot clock, which counts suspended time and
   does not follow the wall clock.
 - `rib` writes the record to `rib-record.json` in the runtime directory on every

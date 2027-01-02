@@ -27,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/mocks"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -2630,6 +2631,20 @@ func TestService_CreateZoneFrom_FreesTheName(t *testing.T) {
 	require.NoError(t, svc.CreateZone(ctx, "EXAMPLE.com"), "after a delete")
 }
 
+// lookedUpZoneDAO runs afterLookUp when a create has found its name free and
+// has not yet taken the service's lock for its save.
+type lookedUpZoneDAO struct {
+	dao.ZoneDAO
+	afterLookUp func()
+}
+
+func (d *lookedUpZoneDAO) ForEachPage(
+	ctx context.Context, query datastore.PageQuery, fn datastore.PagerFunc[*entities.Zone]) error {
+	err := d.ZoneDAO.ForEachPage(ctx, query, fn)
+	d.afterLookUp()
+	return err
+}
+
 // TestService_Delete_KeepsTheClaimOfACreate: a delete that still holds the
 // object of a zone deleted before it does not free the name while a create of
 // it is between its look-up and its save, so no second create gets in.
@@ -2647,10 +2662,9 @@ func TestService_Delete_KeepsTheClaimOfACreate(t *testing.T) {
 
 	zones := first.zoneDAO
 	var deleteErr, secondErr error
-	first.zoneDAO = &savingZoneDAO{ZoneDAO: zones, beforeSave: func() error {
+	first.zoneDAO = &lookedUpZoneDAO{ZoneDAO: zones, afterLookUp: func() {
 		deleteErr = first.Delete(ctx, old)
 		secondErr = second.CreateZone(ctx, "example.com")
-		return nil
 	}}
 	require.NoError(t, first.CreateZone(ctx, "example.com"))
 

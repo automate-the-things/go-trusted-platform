@@ -219,6 +219,32 @@ func TestOVSNetwork_RemoveFinishesWhatIsLeft(t *testing.T) {
 	require.NoError(t, n.Remove(ctx))
 }
 
+// A Cleanup that failed can be repeated, and accepts what is already gone.
+func TestOVSNetwork_CleanupFinishesWhatIsLeft(t *testing.T) {
+	host, db := &stuckTAPHost{tapHost: newTAPHost(t), stuck: errors.New("device busy")}, newFakeOVSDB(t)
+	netlink.SetNetlinkOps(host)
+	n := ovsNetworkOn(t, db, OVSConfig{PortName: "tap-a"})
+	ctx := context.Background()
+	require.NoError(t, n.Setup(ctx))
+
+	require.ErrorIs(t, n.Cleanup(ctx), host.stuck)
+	assert.False(t, db.has("tap-a"))
+	assert.Equal(t, "tap-a", n.GetTAPName())
+
+	host.stuck = nil
+	require.NoError(t, n.Cleanup(ctx), "the port is already gone")
+	assert.False(t, host.links["tap-a"])
+	assert.Empty(t, n.GetTAPName())
+	require.NoError(t, n.Cleanup(ctx))
+
+	// The device went away on its own; the port is still on the bridge.
+	require.NoError(t, n.Setup(ctx))
+	delete(host.links, "tap-a")
+	require.NoError(t, n.Cleanup(ctx), "the TAP device is already gone")
+	assert.False(t, db.has("tap-a"))
+	assert.Empty(t, n.GetTAPName())
+}
+
 // Start raises the TAP of the first interface and no interface that is held
 // down, on the first start and on the next one.
 func TestStart_RaisesNoHeldInterface(t *testing.T) {

@@ -18,6 +18,7 @@ import (
 	"os"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/sys/unix"
 
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 
@@ -58,7 +59,8 @@ This command requires Platform Authorization or Lockout Authorization.
 
 The --force flag uses the UEFI Physical Presence Interface (PPI) to schedule
 a TPM clear on next reboot. This bypasses DA lockout and does not require any
-TPM authorization. The system will reboot automatically.
+TPM authorization. The system writes buffered data to disk and reboots at once,
+without stopping services.
 
 Examples:
   # Clear the TPM (requires confirmation)
@@ -115,12 +117,20 @@ func runForceClear(devicePath string) error {
 	fmt.Println("The TPM will be cleared on next reboot.")
 	fmt.Println("Rebooting now...")
 
-	if err := os.WriteFile("/proc/sysrq-trigger", []byte("b"), 0200); err != nil {
+	if err := syncAndReboot(unix.Sync, "/proc/sysrq-trigger"); err != nil {
 		fmt.Printf("Auto-reboot failed: %v\n", err)
 		fmt.Println("Please reboot manually to complete the TPM clear.")
 	}
 
 	return nil
+}
+
+// syncAndReboot writes buffered data to disk with sync and then restarts the
+// host at once through the sysrq trigger file, which does neither a sync nor an
+// unmount itself.
+func syncAndReboot(sync func(), trigger string) error {
+	sync()
+	return os.WriteFile(trigger, []byte("b"), 0o200)
 }
 
 // runClear executes the clear command

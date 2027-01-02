@@ -166,6 +166,61 @@ func TestDetectorCheckConflictFromRequest(t *testing.T) {
 	}
 }
 
+// probe is the RFC 5227 probe another host sends for ip: a request whose
+// sender protocol address is unspecified.
+func probe(sender net.HardwareAddr, ip net.IP) *Packet {
+	return &Packet{
+		Operation:          OperationRequest,
+		SenderHardwareAddr: sender,
+		SenderProtocolAddr: net.IPv4zero,
+		TargetHardwareAddr: net.HardwareAddr(make([]byte, hardwareAddrLen)),
+		TargetProtocolAddr: ip,
+	}
+}
+
+// TestDetectorCheckConflictFromProbe covers two hosts that probe one address
+// at the same time: each sees the other's probe, and neither takes it.
+func TestDetectorCheckConflictFromProbe(t *testing.T) {
+	otherIP := net.IPv4(192, 0, 2, 99)
+	groupMAC := net.HardwareAddr{0x00, 0x00, 0x5e, 0x00, 0x01, 0x0a}
+	tests := map[string]struct {
+		packet   *Packet
+		opts     []DetectorOption
+		conflict bool
+	}{
+		"another host probes the address":       {packet: probe(responderMAC, probedIP), conflict: true},
+		"our own probe comes back":              {packet: probe(localMAC, probedIP)},
+		"another host probes another address":   {packet: probe(responderMAC, otherIP)},
+		"another host asks who has the address": {packet: &Packet{Operation: OperationRequest, SenderHardwareAddr: responderMAC, SenderProtocolAddr: otherIP, TargetProtocolAddr: probedIP}},
+		"a group member probes the shared address": {
+			packet: probe(responderMAC, probedIP),
+			opts:   []DetectorOption{WithSharedAddress(probedIP, groupMAC)},
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			session := &fakeSession{local: localMAC, replies: []*Packet{tc.packet}}
+			opts := append([]DetectorOption{WithProbeCount(1), WithProbeInterval(time.Millisecond)}, tc.opts...)
+			detector := NewDuplicateAddressDetector(&fakeTransport{session: session}, opts...)
+
+			err := detector.Check(context.Background(), "br-int", probedIP)
+			if !tc.conflict {
+				if err != nil {
+					t.Fatalf("expected no conflict, got %v", err)
+				}
+				return
+			}
+			var conflict *ConflictError
+			if !errors.As(err, &conflict) {
+				t.Fatalf("expected a *ConflictError, got %v", err)
+			}
+			if conflict.ResponderHardwareAddr.String() != responderMAC.String() {
+				t.Errorf("expected responder %s, got %s", responderMAC, conflict.ResponderHardwareAddr)
+			}
+		})
+	}
+}
+
 // TestDetectorCheckIgnoresOwnProbeEcho proves the guard does not report a
 // conflict against itself: AF_PACKET sockets see the frames they transmit.
 func TestDetectorCheckIgnoresOwnProbeEcho(t *testing.T) {

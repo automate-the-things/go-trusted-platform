@@ -16,6 +16,7 @@ package container
 import (
 	"context"
 	"fmt"
+	"os"
 	"slices"
 	"time"
 
@@ -35,10 +36,42 @@ type logsOptions struct {
 	timestamps bool
 	stdout     bool
 	stderr     bool
+	lines      uint32
+	cursor     string
+	page       bool // one page is read: --lines or --cursor is given
 }
 
 // maxLogLines is the most entries a page request may ask for.
 const maxLogLines = 5000
+
+// checkPage finds out whether one page is asked for, and refuses what does not
+// go with it. changed reports whether a flag was given.
+func (o *logsOptions) checkPage(changed func(flag string) bool) error {
+	o.page = changed("lines") || changed("cursor")
+	switch {
+	case !o.page:
+		return nil
+	case changed("tail"):
+		return ErrInvalidLogsFlag{Flag: "tail", Reason: "--lines and --cursor read one page from its start"}
+	case o.follow:
+		return ErrInvalidLogsFlag{Flag: "follow", Reason: "--lines and --cursor read one page"}
+	case changed("lines") && (o.lines < 1 || o.lines > maxLogLines):
+		return ErrInvalidLogsFlag{Flag: "lines", Reason: fmt.Sprintf("%d is not in the range 1 to %d", o.lines, maxLogLines)}
+	}
+	return nil
+}
+
+// chooseStreams makes a stream flag given alone select its stream and no
+// other: --stderr is the same as --stdout=false. changed reports whether a flag
+// was given.
+func (o *logsOptions) chooseStreams(changed func(flag string) bool) {
+	switch {
+	case changed("stdout") && !changed("stderr"):
+		o.stderr = !o.stdout
+	case changed("stderr") && !changed("stdout"):
+		o.stdout = !o.stderr
+	}
+}
 
 // ErrFollowNeedsStream is returned when --follow is used over a transport
 // that cannot stream a log.
@@ -140,10 +173,14 @@ func newLogsCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 
 By default, this command fetches all logs from the container.
 Use --tail to limit the output to the last N lines, and --since to start at
-a time. The logs are read in pages, which works over every transport.
+a time: an output written to since then is shown in full, as its lines have no
+times. The logs are read in pages, which works over every transport.
 The daemon refuses --until: it does not know the times of a container's lines.
 Use --follow to stream logs in real-time. It needs the gRPC or the Unix
-socket transport.
+socket transport. A followed log is one JSON object per line of the log with
+--output json, and one YAML document with --output yaml.
+Both streams of the container are shown. --stdout or --stderr given alone
+shows that stream only.
 
 Examples:
   # Get all logs
@@ -162,12 +199,20 @@ Examples:
   platformctl container logs myapp --follow --timestamps
 
   # Get only stderr
-  platformctl container logs myapp --stdout=false
+  platformctl container logs myapp --stderr
 
   # Get logs with JSON output
-  platformctl container logs myapp --output json`,
+  platformctl container logs myapp --output json
+
+  # Get one page of 200 lines, then the page after it
+  platformctl container logs myapp --lines 200 --output json
+  platformctl container logs myapp --lines 200 --cursor <next_cursor> --output json`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := opts.checkPage(cmd.Flags().Changed); err != nil {
+				return err
+			}
+			opts.chooseStreams(cmd.Flags().Changed)
 			flags := getFlags()
 			return runLogs(flags, args[0], opts)
 		},
@@ -177,9 +222,11 @@ Examples:
 	cmd.Flags().Uint32VarP(&opts.tail, "tail", "n", 0, "number of lines to show from the end (0 = all)")
 	cmd.Flags().StringVar(&opts.since, "since", "", "leave out lines before this RFC 3339 time")
 	cmd.Flags().StringVar(&opts.until, "until", "", "leave out lines after this RFC 3339 time (refused for a container whose lines have no times, and with --follow)")
+	cmd.Flags().Uint32Var(&opts.lines, "lines", 0, "read one page of at most this many lines, 1 to 5000 (not with --tail or --follow)")
+	cmd.Flags().StringVar(&opts.cursor, "cursor", "", "read one page from this next_cursor of the page before (not with --tail or --follow)")
 	cmd.Flags().BoolVarP(&opts.timestamps, "timestamps", "t", false, "show timestamps")
-	cmd.Flags().BoolVar(&opts.stdout, "stdout", true, "show stdout logs")
-	cmd.Flags().BoolVar(&opts.stderr, "stderr", true, "show stderr logs")
+	cmd.Flags().BoolVar(&opts.stdout, "stdout", true, "show the stdout logs; given alone, only them")
+	cmd.Flags().BoolVar(&opts.stderr, "stderr", true, "show the stderr logs; given alone, only them")
 
 	return cmd
 }
@@ -203,26 +250,39 @@ func runLogs(flags *cli.CommonFlags, containerID string, opts *logsOptions) erro
 	client := computesvc.NewClientFromGRPC(base.Client().Compute())
 	ctx := base.Context()
 
+	read := func(lines uint32, cursor string) (*computesvc.LogPage, error) {
+		return client.ReadContainerLogs(ctx, &computesvc.ReadContainerLogsParams{
+			ID:     containerID,
+			Stdout: opts.stdout,
+			Stderr: opts.stderr,
+			Since:  since,
+			Until:  until,
+			Lines:  lines,
+			Cursor: cursor,
+		})
+	}
+	if opts.page {
+		page, err := read(opts.lines, opts.cursor)
+		if err != nil {
+			return ErrContainerOperationFailed{Operation: "logs", ID: containerID, Err: err}
+		}
+		return printLogPage(base.Printer(), flags.OutputFormat, page, opts.timestamps)
+	}
+
 	fetch := func(emit func(*computesvc.LogEntry)) error {
 		return readLogPages(opts.tail, func(cursor string) (*computesvc.LogPage, error) {
-			return client.ReadContainerLogs(ctx, &computesvc.ReadContainerLogsParams{
-				ID:     containerID,
-				Stdout: opts.stdout,
-				Stderr: opts.stderr,
-				Since:  since,
-				Until:  until,
-				Lines:  maxLogLines,
-				Cursor: cursor,
-			})
+			return read(maxLogLines, cursor)
 		}, emit)
 	}
 	if opts.follow {
 		if err := checkFollow(base.Client().Protocol()); err != nil {
 			return err
 		}
-		fetch = func(emit func(*computesvc.LogEntry)) error {
-			return followLogs(ctx, client, containerID, since, opts, emit)
+		emit := followPrinter(base.Printer(), flags.OutputFormat, opts.timestamps)
+		if err := followLogs(ctx, client, containerID, since, opts, emit); err != nil {
+			return ErrContainerOperationFailed{Operation: "logs", ID: containerID, Err: err}
 		}
+		return nil
 	}
 
 	// For JSON/YAML output, collect all logs and print at once
@@ -235,6 +295,29 @@ func runLogs(flags *cli.CommonFlags, containerID string, opts *logsOptions) erro
 		return ErrContainerOperationFailed{Operation: "logs", ID: containerID, Err: err}
 	}
 	return nil
+}
+
+// printLogPage prints one page. In table form standard output holds the log
+// lines alone and the cursor after them goes to standard error.
+func printLogPage(printer *cli.Printer, format cli.OutputFormat, page *computesvc.LogPage, timestamps bool) error {
+	if format == cli.OutputFormatTable {
+		for i := range page.Entries {
+			printLogEntry(&page.Entries[i], timestamps)
+		}
+		_, err := fmt.Fprintln(os.Stderr, "next cursor: "+page.NextCursor)
+		return err
+	}
+	return printer.Print(struct {
+		Entries    []computesvc.LogEntry `json:"entries" yaml:"entries"`
+		Count      int                   `json:"count" yaml:"count"`
+		NextCursor string                `json:"next_cursor" yaml:"next_cursor"`
+		End        bool                  `json:"end" yaml:"end"`
+	}{
+		Entries:    append([]computesvc.LogEntry{}, page.Entries...),
+		Count:      len(page.Entries),
+		NextCursor: page.NextCursor,
+		End:        page.End,
+	})
 }
 
 // collectAndPrintLogs collects all log entries and prints them in the specified format
@@ -255,9 +338,28 @@ func collectAndPrintLogs(printer *cli.Printer, containerID string, fetch func(em
 	return printer.Print(result)
 }
 
+// followPrinter gives the function that prints an entry of a followed log as
+// it arrives: one JSON object or one YAML document per entry, or its line.
+func followPrinter(printer *cli.Printer, format cli.OutputFormat, timestamps bool) func(*computesvc.LogEntry) error {
+	switch format {
+	case cli.OutputFormatJSON, cli.OutputFormatYAML:
+		return func(entry *computesvc.LogEntry) error {
+			if err := printer.StartEntry(); err != nil {
+				return err
+			}
+			return printer.Print(entry)
+		}
+	default:
+		return func(entry *computesvc.LogEntry) error {
+			printLogEntry(entry, timestamps)
+			return nil
+		}
+	}
+}
+
 // followLogs hands over the log and then each new part of it, until the
-// container's stream ends.
-func followLogs(ctx context.Context, client *computesvc.Client, containerID string, since time.Time, opts *logsOptions, emit func(*computesvc.LogEntry)) error {
+// container's stream ends or emit fails.
+func followLogs(ctx context.Context, client *computesvc.Client, containerID string, since time.Time, opts *logsOptions, emit func(*computesvc.LogEntry) error) error {
 	return client.GetContainerLogsDomain(ctx, &computesvc.GetContainerLogsParams{
 		ID:        containerID,
 		Follow:    true,
@@ -265,10 +367,7 @@ func followLogs(ctx context.Context, client *computesvc.Client, containerID stri
 		Stdout:    opts.stdout,
 		Stderr:    opts.stderr,
 		Since:     since,
-	}, func(entry *computesvc.LogEntry) error {
-		emit(entry)
-		return nil
-	})
+	}, emit)
 }
 
 // printLogEntry prints a single log entry

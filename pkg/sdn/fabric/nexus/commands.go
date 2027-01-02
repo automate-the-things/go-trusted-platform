@@ -17,7 +17,26 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode"
 )
+
+// commandLine joins the commands of one operation into one NX-OS command line.
+// A transport may run every line in a channel of its own, and configuration
+// mode and the selected interface end with the channel. NX-OS takes ";" as the
+// separator of commands on one line.
+func commandLine(commands []string) string {
+	return strings.Join(commands, " ; ")
+}
+
+// checkCommandText refuses a value that would end the command it is written
+// into: one with the separator, a line break or another control character.
+// field names the value in the error.
+func checkCommandText(field, value string) error {
+	if strings.ContainsFunc(value, func(r rune) bool { return r == ';' || unicode.IsControl(r) }) {
+		return ErrInvalidConfig{Reason: fmt.Sprintf("%s: %q must not hold \";\", a line break or another control character", field, value)}
+	}
+	return nil
+}
 
 // showVLANCommand returns the NX-OS command to display a specific VLAN.
 func showVLANCommand(vlan uint16) string {
@@ -44,8 +63,10 @@ func showPortChannelSummaryCommand() string {
 }
 
 // createLAGCommands returns the NX-OS commands to create a port-channel
-// with the given members. It supports vPC (MC-LAG) configuration.
-func createLAGCommands(portChannelID uint16, memberPorts []string, lacpMode string, vpc bool) []string {
+// with the given members. It supports vPC (MC-LAG) configuration. A
+// non-empty lacpRate is set on every member before it joins the group;
+// with an empty one the switch keeps its own rate.
+func createLAGCommands(portChannelID uint16, memberPorts []string, lacpMode, lacpRate string, vpc bool) []string {
 	cmds := []string{"configure terminal"}
 
 	// Create port-channel interface.
@@ -58,6 +79,9 @@ func createLAGCommands(portChannelID uint16, memberPorts []string, lacpMode stri
 	// Add member interfaces.
 	for _, port := range memberPorts {
 		cmds = append(cmds, fmt.Sprintf("interface %s", port))
+		if lacpRate != "" {
+			cmds = append(cmds, "  lacp rate "+lacpRate)
+		}
 		cmds = append(cmds, fmt.Sprintf("  channel-group %d", portChannelID))
 		if lacpMode != "" {
 			cmds[len(cmds)-1] = fmt.Sprintf("  channel-group %d mode %s", portChannelID, lacpMode)

@@ -261,7 +261,7 @@ without TLS 1.3 gives `bmc.ErrTLS13Required` without a retry.
     every caller above holds a bare AK public key: a guest vTPM's AIK, the
     node's own IAK, or one the request carries. The go-quicbaas re-export
     `xkms.NewPeerAttestationVerifier` takes only an AK certificate chained to
-    anchors (TCG DevID v1 r12 §8.2) and refuses a bare key by design, so it
+    anchors (TPM 2.0 Keys for Device Identity and Attestation 1.1 §8.2) and refuses a bare key by design, so it
     cannot stand in for them. The device quote verifier, which holds the
     certificate, is on that primitive ([architecture](architecture.md),
     "Device quote verification").

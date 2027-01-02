@@ -147,6 +147,7 @@ type pkg/cli/commands/tenant.TenantDetail
   name string
   display_name string
   state string
+  vrf pkg/cli/commands/tenant.VRFDetail omitempty
   quotas pkg/cli/commands/tenant.QuotaDetail
   labels object of string omitempty
   annotations object of string omitempty
@@ -173,6 +174,10 @@ type pkg/cli/commands/tenant.UsageSummary
   compute pkg/cli/commands/tenant.ComputeUsageSummary
   network pkg/cli/commands/tenant.NetworkUsageSummary
   storage pkg/cli/commands/tenant.StorageUsageSummary
+
+type pkg/cli/commands/tenant.VRFDetail
+  name string
+  l3vni number
 
 type pkg/cli/commands/tenant.invitationDetail
   id number

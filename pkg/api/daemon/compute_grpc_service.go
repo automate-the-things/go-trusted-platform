@@ -275,7 +275,7 @@ func (s *ComputeGRPCService) GetVM(ctx context.Context, req *platformv1.GetVMReq
 	instance, err := s.orchestrator.Get(ctx, vmID)
 	if err != nil {
 		s.logger.Error(err, "Failed to get VM", "vm_id", vmID)
-		return nil, status.Error(codes.NotFound, "VM not found: "+vmID)
+		return nil, vmOpsErrToStatus(err)
 	}
 
 	return &platformv1.GetVMResponse{
@@ -375,7 +375,7 @@ func vmOpsErrToStatus(err error) error {
 		errors.Is(err, compute.ErrInvalidLogRequest):
 		return status.Error(codes.InvalidArgument, err.Error())
 	case errors.Is(err, compute.ErrLogPositionGone):
-		return status.Error(codes.OutOfRange, err.Error())
+		return logPositionGoneStatus(err)
 	case errors.Is(err, compute.ErrDiskAlreadyAttached):
 		return status.Error(codes.AlreadyExists, err.Error())
 	case errors.Is(err, compute.ErrInstanceNotRunning),

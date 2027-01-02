@@ -16,7 +16,7 @@ package quic
 // Ceremony wire support for the QUIC transport.
 //
 // The ceremony sub-operations multiplex under OpCeremonyCategory (0x9A). The
-// daemon dispatcher (pkg/api/daemon/phase35_quic.go::ceremonyQUICDispatch)
+// daemon dispatcher (pkg/api/daemon/ceremony_piv_luks_fido2_quic.go::ceremonyQUICDispatch)
 // answers with quicwire.Ceremony*Resp structs that carry the state as a
 // string and times as time.Time. Init returns only the ceremony id, state
 // and time; the admin credential fields of the pb reply travel the separate

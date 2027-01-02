@@ -273,3 +273,40 @@ func TestVMVerbCommands_Shape(t *testing.T) {
 		})
 	}
 }
+
+func TestRunStartStop_Embedded(t *testing.T) {
+	srv := &fakeComputeServer{}
+	flags, _ := embeddedFlags(srv, cli.OutputFormatTable)
+	if err := runStart(flags, "vm-4"); err != nil {
+		t.Fatalf("runStart: %v", err)
+	}
+	if srv.startReq.GetId() != "vm-4" {
+		t.Errorf("start got id %q, want vm-4", srv.startReq.GetId())
+	}
+	if err := runStop(flags, "vm-4", &stopOptions{force: true, timeout: 30}); err != nil {
+		t.Fatalf("runStop: %v", err)
+	}
+	if srv.stopReq.GetId() != "vm-4" || !srv.stopReq.GetForce() {
+		t.Errorf("stop got %+v, want a forced stop of vm-4", srv.stopReq)
+	}
+
+	failing := &fakeComputeServer{fail: true}
+	flags, _ = embeddedFlags(failing, cli.OutputFormatTable)
+	assertOperationFailed(t, runStart(flags, "vm-4"), "start")
+	assertOperationFailed(t, runStop(flags, "vm-4", &stopOptions{}), "stop")
+}
+
+// TestRunStartStop_RefusedReplyFails: a start or stop the server answers
+// without success fails in every output format.
+func TestRunStartStop_RefusedReplyFails(t *testing.T) {
+	for _, format := range allFormats {
+		t.Run("start/"+string(format), func(t *testing.T) {
+			flags, _ := embeddedFlags(&fakeComputeServer{refuse: "busy"}, format)
+			assertOperationFailed(t, runStart(flags, "vm-4"), "start")
+		})
+		t.Run("stop/"+string(format), func(t *testing.T) {
+			flags, _ := embeddedFlags(&fakeComputeServer{refuse: "busy"}, format)
+			assertOperationFailed(t, runStop(flags, "vm-4", &stopOptions{}), "stop")
+		})
+	}
+}

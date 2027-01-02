@@ -464,7 +464,7 @@ to go-xkms through the go-quicbaas CA builder. The set contains:
 | Anchor | Why it is trusted |
 |--------|-------------------|
 | TPM manufacturer roots | They sign the EK certificates of discrete and firmware TPMs. |
-| TPM endorsement intermediate | It issues the EK certificates that the platform creates. A platform-issued EK certificate is an EK credential whose issuer is not the TPM manufacturer (TCG EK Credential Profile v2.6 §2.2). |
+| TPM endorsement intermediate | It issues the EK certificates that the platform creates. A platform-issued EK certificate is an EK credential whose issuer is not the TPM manufacturer (TCG EK Credential Profile 2.7 §2.2). |
 | Platform intermediate (interim) | It is recorded as the platform EK anchor until the endorsement intermediate is the default EK issuer, and is then removed. |
 
 The platform root is never an anchor. An EK certificate signed directly by the
@@ -489,7 +489,7 @@ platform's AK issuer. The seed is set in production code and replaces the
 test-only `reference-signer`. Without an `ak-root`, the verifier cannot check
 AKs and refuses admission. The verifier accepts only AK certificates from that
 issuer. TPM residency is verified before the verifier relies on any certificate
-that carries TCG OIDs (TCG DevID v1.10 §4).
+that carries TCG OIDs (TPM 2.0 Keys for Device Identity and Attestation 1.1 §4).
 
 ## Revocation and Extensions
 

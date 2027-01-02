@@ -123,7 +123,9 @@ func TestMCPServiceProvider_VTPMOps_WithMock(t *testing.T) {
 
 	t.Run("VTPMValidate_Invalid", func(t *testing.T) {
 		mock2 := &mockVTPMService{
-			validateBundleFunc: func(ctx context.Context, id string) error { return errors.New("bad") },
+			validateBundleFunc: func(ctx context.Context, id string) error {
+				return vtpm.ErrInvalidManifest{Reason: "bad"}
+			},
 		}
 		p2 := newMCPProviderWithVTPM(mock2)
 		result, err := p2.VTPMValidate(ctx, "b1")

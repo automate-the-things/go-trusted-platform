@@ -891,57 +891,9 @@ func (s *DHCPServer) confirmLease(mac net.HardwareAddr, requestedIP net.IP) (net
 
 // findAvailableIP finds an available IP address in the configured range.
 func (s *DHCPServer) findAvailableIP() net.IP {
-	// Start from nextIP
-	current := make(net.IP, len(s.nextIP))
-	copy(current, s.nextIP)
-
-	// Search for available IP
-	for compareIPs(current, s.config.RangeEnd) <= 0 {
-		// Check if IP is in use
-		inUse := false
-		for _, l := range s.leases {
-			if l.IP.Equal(current) && s.now().Before(l.ExpiresAt) {
-				inUse = true
-				break
-			}
-		}
-
-		if !inUse {
-			// Found available IP, update nextIP for next search
-			s.nextIP = incrementIP(current)
-			if compareIPs(s.nextIP, s.config.RangeEnd) > 0 {
-				s.nextIP = make(net.IP, len(s.config.RangeStart))
-				copy(s.nextIP, s.config.RangeStart)
-			}
-			return current
-		}
-
-		current = incrementIP(current)
-	}
-
-	// Wrap around to start of range
-	current = make(net.IP, len(s.config.RangeStart))
-	copy(current, s.config.RangeStart)
-
-	for compareIPs(current, s.nextIP) < 0 {
-		// Check if IP is in use
-		inUse := false
-		for _, l := range s.leases {
-			if l.IP.Equal(current) && s.now().Before(l.ExpiresAt) {
-				inUse = true
-				break
-			}
-		}
-
-		if !inUse {
-			s.nextIP = incrementIP(current)
-			return current
-		}
-
-		current = incrementIP(current)
-	}
-
-	return nil
+	ip, next := scanAvailableIP(s.nextIP, s.config.RangeStart, s.config.RangeEnd, s.leases, s.now())
+	s.nextIP = next
+	return ip
 }
 
 // incrementIP increments an IP address by 1.

@@ -229,6 +229,15 @@ type TenantResponse struct {
 	// IsolationClass is left out for a tenant that has neither of the two
 	// classes.
 	IsolationClass string `json:"isolation_class,omitempty"`
+
+	// VRF is left out for a tenant that has none.
+	VRF *VRFResp `json:"vrf,omitempty"`
+}
+
+// VRFResp represents a tenant's virtual routing domain in API responses.
+type VRFResp struct {
+	Name  string `json:"name"`
+	L3VNI uint32 `json:"l3vni"`
 }
 
 // ComputeQuotaResp represents compute quota in API responses.
@@ -1648,6 +1657,9 @@ func (h *TenantHandlers) tenantToResponse(entity *tenant.TenantEntity) TenantRes
 	}
 	if entity.IsolationClass.Valid() {
 		resp.IsolationClass = string(entity.IsolationClass)
+	}
+	if entity.VRF != nil {
+		resp.VRF = &VRFResp{Name: entity.VRF.Name, L3VNI: entity.VRF.L3VNI}
 	}
 
 	resp.ComputeQuota = &ComputeQuotaResp{

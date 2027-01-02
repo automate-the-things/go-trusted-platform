@@ -56,8 +56,17 @@ func (r *recordedRoutes) snapshot() []string {
 	return append([]string(nil), r.calls...)
 }
 
-func (r *recordedRoutes) Register(p rib.Producer) error { r.record("register", p); return nil }
-func (r *recordedRoutes) Lost(p rib.Producer) error     { r.record("lost", p); return nil }
+func (r *recordedRoutes) Lost(p rib.Producer) error { r.record("lost", p); return nil }
+
+func (r *recordedRoutes) StartSession(p rib.Producer) (rib.Session, error) {
+	r.record("register", p)
+	return rib.Session{}, nil
+}
+
+func (r *recordedRoutes) EndOfSyncOriginating(p rib.Producer, _ []netip.Prefix) error {
+	r.record("end originating", p)
+	return nil
+}
 
 func (r *recordedRoutes) SyncRoutes(p rib.Producer, _ int, _ []rib.Route, _ []rib.Rule) ([]rib.RouteStatus, error) {
 	r.record("sync", p)
@@ -76,6 +85,12 @@ func (r *recordedRoutes) WithdrawRoutes(p rib.Producer, _ []rib.RouteKey, _ []ri
 
 func (r *recordedRoutes) EndOfSync(p rib.Producer) error         { r.record("end", p); return nil }
 func (r *recordedRoutes) ListRoutes() ([]rib.RouteStatus, error) { return nil, nil }
+
+func (r *recordedRoutes) WatchInstalled(ctx context.Context, p rib.Producer, _ func(rib.FeedEvent) error) error {
+	r.record("watch", p)
+	<-ctx.Done()
+	return ctx.Err()
+}
 
 // serveRIB serves owner on the rib process's socket in dir, with this test
 // process registered there as the datapath process.

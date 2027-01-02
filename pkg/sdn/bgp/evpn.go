@@ -48,10 +48,10 @@ type EVPNSpeaker interface {
 //
 // Handlers are called one notification at a time, in the order the changes
 // were made: on the manager's event goroutine for received routes, and
-// synchronously from JoinVNI and WithdrawMACIP for the routes those calls
-// import or hand over. No lock the manager's lookups need is held, but a
-// handler must not call JoinVNI, LeaveVNI or WithdrawMACIP. The route is
-// the handler's own copy.
+// synchronously from JoinVNI, WithdrawMACIP and a refused AdvertiseMACIP for
+// the routes those calls import or hand over. No lock the manager's lookups
+// need is held, but a handler must not call JoinVNI, LeaveVNI, AdvertiseMACIP
+// or WithdrawMACIP. The route is the handler's own copy.
 type EVPNRouteHandler func(ctx context.Context, route *EVPNRouteData) error
 
 // EVPNManagerConfig configures an EVPN manager.
@@ -796,45 +796,140 @@ func (m *EVPNManager) AdvertiseMACIP(ctx context.Context, entry *MACIPEntry) err
 		m.mu.Unlock()
 		return ErrDampeningActive
 	}
-	resequenced := false
 	if state.local == nil {
 		var seq uint32
 		if best, bestSeq := state.bestRemote(); best.IsValid() {
 			seq = bestSeq + 1
 		}
-		state.activeVTEP = netip.Addr{}
+		displaced := state.placement()
 		if state.recordLocation(m.config.LocalVTEP, now, m.config.Mobility) {
+			// The takeover is refused: the MAC stays at its remote VTEP.
 			m.logger.Warn("duplicate MAC detected; frozen", "vni", key.vni, "mac", key.mac, "hold", m.config.Mobility.Hold)
 			m.mu.Unlock()
 			return ErrDampeningActive
 		}
-		state.local = &localMAC{mac: cloneMAC(entry.MAC), ips: make(map[netip.Addr]struct{}), seq: seq}
-		resequenced = true
+		state.activeVTEP = netip.Addr{}
+		state.local = &localMAC{mac: cloneMAC(entry.MAC), ips: make(map[netip.Addr]struct{}), seq: seq, displaced: displaced}
 	}
-	_, known := state.local.ips[entry.IP]
-	state.local.ips[entry.IP] = struct{}{}
+	local := state.local
+	undo := advertisement{key: key, state: state, local: local, ip: entry.IP}
+	_, undo.known = local.ips[entry.IP]
+	local.ips[entry.IP] = struct{}{}
 	if entry.IP.IsValid() {
-		m.ipToMAC[ipKey{vni: entry.VNI, ip: entry.IP}] = cloneMAC(entry.MAC)
+		binding := ipKey{vni: entry.VNI, ip: entry.IP}
+		undo.boundTo = m.ipToMAC[binding]
+		m.ipToMAC[binding] = cloneMAC(entry.MAC)
 	}
-	route := m.localRoute(entry.VNI, e, state.local, entry.IP)
+	route := m.localRoute(entry.VNI, e, local, entry.IP)
 	m.mu.Unlock()
 
 	if err := m.speaker.AddPath(ctx, evpnPath(route)); err != nil {
-		m.mu.Lock()
-		if state.local != nil && !known {
-			delete(state.local.ips, entry.IP)
-			delete(m.ipToMAC, ipKey{vni: entry.VNI, ip: entry.IP})
-			if resequenced && len(state.local.ips) == 0 {
-				state.local = nil
-			}
-		}
-		m.mu.Unlock()
+		m.undoAdvertisement(ctx, undo)
 		return ErrRouteAdvertisementFailed{RouteType: EVPNTypeMACIPAdvertisement, Cause: err}
 	}
 	m.mu.Lock()
+	local.displaced = nil
 	delete(m.unwithdrawn, bindingKey{vni: entry.VNI, mac: key.mac, ip: entry.IP})
 	m.mu.Unlock()
 	return nil
+}
+
+// advertisement is one binding AdvertiseMACIP entered in the tables before
+// it asked BGP, and what it takes to undo it.
+type advertisement struct {
+	key   macKey
+	state *macState
+	local *localMAC
+	ip    netip.Addr
+
+	// known is set when the MAC already had the binding here.
+	known bool
+
+	// boundTo is the MAC the IP was bound to before; nil when to none.
+	boundTo net.HardwareAddr
+}
+
+// undoAdvertisement takes back an advertisement BGP refused. A MAC with no
+// local binding left is again where it was before this VTEP took it, or at
+// the VTEP the routes received since name; the handlers are told only of
+// what those routes changed. A MAC that a remote VTEP won, or whose VNI was
+// left, in the meantime is not touched.
+func (m *EVPNManager) undoAdvertisement(ctx context.Context, undo advertisement) {
+	m.notifyMu.Lock()
+	defer m.notifyMu.Unlock()
+	m.mu.Lock()
+	changes := &evpnChanges{}
+	if m.macs[undo.key] == undo.state && undo.state.local == undo.local {
+		m.restoreBinding(undo)
+		if !undo.known {
+			delete(undo.local.ips, undo.ip)
+		}
+		if len(undo.local.ips) == 0 {
+			undo.state.local = nil
+			m.restorePlacement(undo.key, undo.state, undo.local.displaced, changes)
+		}
+		if undo.state.idle(m.clock()) {
+			delete(m.macs, undo.key)
+		}
+	}
+	handlers := slices.Clone(m.handlers)
+	m.mu.Unlock()
+
+	m.apply(ctx, changes, handlers)
+}
+
+// restoreBinding binds the IP of a refused advertisement to the MAC it was
+// bound to before, unless it was bound anew since. Caller holds mu.
+func (m *EVPNManager) restoreBinding(undo advertisement) {
+	binding := ipKey{vni: undo.key.vni, ip: undo.ip}
+	if m.ipToMAC[binding].String() != undo.key.mac {
+		return
+	}
+	switch {
+	case undo.boundTo != nil:
+		m.ipToMAC[binding] = undo.boundTo
+	case !undo.known:
+		delete(m.ipToMAC, binding)
+	}
+}
+
+// restorePlacement puts a MAC this VTEP failed to take back where it was,
+// and brings that up to date with the routes received since. Caller holds
+// mu.
+func (m *EVPNManager) restorePlacement(key macKey, state *macState, was *macPlacement, changes *evpnChanges) {
+	if was == nil {
+		// BGP took a route of the MAC in between, so it did move here.
+		m.promoteRemote(key, state, changes)
+		return
+	}
+	state.location, state.moves = was.location, was.moves
+	best, _ := state.bestRemote()
+	for routeKey, route := range was.routes {
+		if _, ok := state.remotes[routeKey]; ok {
+			continue
+		}
+		binding := ipKey{vni: key.vni, ip: route.MACIP.IP}
+		if m.ipToMAC[binding].String() == key.mac {
+			delete(m.ipToMAC, binding)
+		}
+		if !best.IsValid() || best == was.activeVTEP {
+			gone := route.Clone()
+			gone.IsWithdraw = true
+			changes.notify = append(changes.notify, gone)
+		}
+	}
+	if best != was.activeVTEP {
+		state.activeVTEP = netip.Addr{}
+		m.promoteRemote(key, state, changes)
+		return
+	}
+	state.activeVTEP = best
+	for _, route := range state.routesAt(best) {
+		if was.routes[route.Key()] != route {
+			m.bindIP(key, route)
+			changes.notify = append(changes.notify, route)
+		}
+	}
 }
 
 // WithdrawMACIP withdraws a local MAC, or MAC/IP binding; an invalid ip is

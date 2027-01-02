@@ -47,6 +47,8 @@ type secretsTransport struct {
 	named []secretVerb
 	// prefix lists the names under a prefix; QUIC has no such call.
 	prefix func(ctx context.Context, prefix string) ([]string, codes.Code)
+	// version reads one version's value; only REST sets it.
+	version func(ctx context.Context, id string, version int) ([]byte, codes.Code)
 	// record returns the bytes the transport stores for data; nil stores data
 	// as it is.
 	record func(data string) string

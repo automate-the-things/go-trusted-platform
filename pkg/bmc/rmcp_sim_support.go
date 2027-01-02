@@ -13,7 +13,11 @@
 
 package bmc
 
-import "log/slog"
+import (
+	"log/slog"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc/internal/rmcpwire"
+)
 
 // Exported re-exports of the unexported RMCP+ wire constants so the
 // simulator package (pkg/bmc/rmcpsim) can speak the same
@@ -93,8 +97,7 @@ func IPMIChecksum(data []byte) byte {
 
 // DecryptSessionPayload decrypts an authenticated, AES-CBC-128 encrypted
 // IPMI payload using the supplied K2 key. Returns the plaintext IPMI
-// message bytes. Used by rmcpsim to decrypt client requests after the
-// RAKP handshake completes.
+// message bytes. It checks neither the session nor the integrity of a packet.
 func DecryptSessionPayload(cryptoAlgo uint8, k2, data []byte) ([]byte, error) {
 	s := &rmcpSession{cryptoAlgo: cryptoAlgo, k2: k2}
 	return s.decryptPayload(data)
@@ -103,24 +106,49 @@ func DecryptSessionPayload(cryptoAlgo uint8, k2, data []byte) ([]byte, error) {
 // WrapSessionPayload wraps a raw IPMI response in an RMCP+ session
 // envelope with the negotiated confidentiality + integrity algorithms.
 // The clientSessionID parameter is the BMC's peer session ID -- the
-// value placed in the outgoing session header per IPMI 2.0 Table 13-8
-// (from the BMC's perspective, this is the "Managed System Session ID"
-// of the remote console's session).
-//
-// This is the simulator-side counterpart of the client's wrapPayload
-// and is exported so pkg/bmc/rmcpsim can produce
-// wire-identical frames without duplicating crypto code.
+// value placed in the outgoing session header per IPMI 2.0 Table 13-8.
+// Every packet has session sequence number 1.
 func WrapSessionPayload(cryptoAlgo, integrityAlgo uint8, clientSessionID uint32, k1, k2, ipmiMsg []byte, logger *slog.Logger) ([]byte, error) {
+	return newSimEnvelope(rmcpwire.Params{
+		CryptoAlgo: cryptoAlgo, IntegrityAlgo: integrityAlgo, PeerID: clientSessionID, K1: k1, K2: k2, Logger: logger,
+	}).WrapIPMI(ipmiMsg)
+}
+
+func init() {
+	rmcpwire.Register(func(p rmcpwire.Params) rmcpwire.Envelope { return newSimEnvelope(p) })
+}
+
+// simEnvelope is the rmcpwire.Envelope of the simulator: the code of the
+// client, so that pkg/bmc/rmcpsim speaks the same wire protocol.
+type simEnvelope struct {
+	session *rmcpSession
+}
+
+// newSimEnvelope returns the envelope of one end of a session.
+func newSimEnvelope(p rmcpwire.Params) *simEnvelope {
+	logger := p.Logger
 	if logger == nil {
 		logger = slog.Default()
 	}
-	s := &rmcpSession{
-		cryptoAlgo:    cryptoAlgo,
-		integrityAlgo: integrityAlgo,
-		bmcSessionID:  clientSessionID,
-		k1:            k1,
-		k2:            k2,
-		logger:        logger,
-	}
-	return s.wrapPayload(ipmiMsg)
+	return &simEnvelope{session: &rmcpSession{
+		cryptoAlgo:      p.CryptoAlgo,
+		integrityAlgo:   p.IntegrityAlgo,
+		clientSessionID: p.LocalID,
+		bmcSessionID:    p.PeerID,
+		k1:              p.K1,
+		k2:              p.K2,
+		logger:          logger,
+	}}
+}
+
+func (e *simEnvelope) Open(packet []byte) (payload []byte, payloadType byte, err error) {
+	return e.session.acceptPacket(packet)
+}
+
+func (e *simEnvelope) WrapIPMI(ipmiMsg []byte) ([]byte, error) {
+	return e.session.wrapPayload(ipmiMsg)
+}
+
+func (e *simEnvelope) WrapSOL(solPacket []byte) ([]byte, error) {
+	return e.session.wrapSOLPayload(solPacket)
 }

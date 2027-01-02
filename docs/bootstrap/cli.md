@@ -646,9 +646,11 @@ Resolution order is `--pcrs`, then `seal-pcrs` / `tpm.seal-pcrs` /
 `installer.seal-pcrs` in the first configuration file found.
 
 `secure-wipe-passes` (top level, same files) sets how many overwrite passes
-destroy `installer.luks` when a `TPM-PCR` unlock has proven the seal: 1 (the
-default, NIST SP 800-88: one random pass plus TRIM), 3 (DoD 5220.22-M) or 7
-(DoD ECE). The wipe is done by `platform-initrd boot`
+destroy `installer.luks` when a `TPM-PCR` unlock has proven the seal. The default
+is 1: one random pass, then TRIM. That is the *clear* method of
+[NIST SP 800-88 Rev. 2](../reference/nist/NIST.SP.800-88r2.pdf), which needs no
+second pass. From 3 passes on, the first writes zeros, the second ones, and the
+others random data. The wipe is done by `platform-initrd boot`
 (`pkg/boot/commands/sealconfirm.go`). Firstboot reads the value too, but it never
 wipes: it always preserves the container for that boot to destroy
 (`pkg/firstboot/strategy.go`).

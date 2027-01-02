@@ -180,7 +180,8 @@ func NewClient(ctx context.Context, opts ...Option) (Client, error) {
 }
 
 // Connect attempts to connect to the daemon using available protocols.
-// It tries protocols in priority order: Unix socket > gRPC > REST > QUIC > MCP.
+// It tries protocols in priority order: Unix socket > gRPC > REST > QUIC > MCP > Embedded.
+// Embedded is tried only when EmbeddedServices is set.
 // If OnlyProtocol is set, only that protocol is attempted.
 // If PreferredProtocol is set, that protocol is tried first.
 func Connect(ctx context.Context, opts *Options) (Client, error) {
@@ -237,7 +238,7 @@ func ConnectGRPC(ctx context.Context, opts *Options) (Client, error) {
 
 // buildProtocolOrder builds the list of protocols to try based on options.
 func buildProtocolOrder(opts *Options) []Protocol {
-	// Default order: Unix (if root) > gRPC > REST > QUIC > MCP
+	// Default order: Unix (if root) > gRPC > REST > QUIC > MCP > Embedded
 	var protocols []Protocol
 
 	// If preferred protocol is set, try it first

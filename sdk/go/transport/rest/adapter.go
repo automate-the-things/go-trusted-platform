@@ -44,6 +44,7 @@ import (
 
 	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	bmcsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/transport"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/pollstream"
 )
@@ -449,6 +450,28 @@ func decodeJSONResult(data []byte, result interface{}) error {
 	return json.Unmarshal(data, result)
 }
 
+// restReplyWindows holds the methods whose reply may outlast the adapter's
+// timeout, each with the window the daemon holds that reply open for: a BMC
+// address discovery answers only once the BMC has answered for each of its
+// interfaces (docs/bmc/api.md). Methods absent from this map use the
+// adapter's timeout.
+var restReplyWindows = map[string]time.Duration{
+	platformv1.BMCService_DiscoverMACs_FullMethodName: bmcsvc.DiscoverMACsReplyWindow,
+}
+
+// clientWithin returns the HTTP client for a call whose reply may take up to
+// window: client itself when window does not exceed its timeout, otherwise a
+// copy that shares its transport and has the longer timeout. A deadline on
+// the call's context that comes earlier still wins.
+func clientWithin(client *http.Client, window time.Duration) *http.Client {
+	if client.Timeout == 0 || window <= client.Timeout {
+		return client
+	}
+	longer := *client
+	longer.Timeout = window
+	return &longer
+}
+
 // restClientConn implements grpc.ClientConnInterface for REST transport.
 // This allows using REST as a drop-in replacement for gRPC connections.
 type restClientConn struct {
@@ -487,7 +510,10 @@ func (c *restClientConn) Invoke(ctx context.Context, method string, args interfa
 	// BindFunc completes args with a proof over that connection's
 	// exporter, and the request travels on the same connection. The route
 	// and body are built after the binding so they carry the proof.
-	send := c.adapter.DoRequest
+	window := restReplyWindows[method]
+	send := func(ctx context.Context, method, path string, body, result interface{}) error {
+		return c.adapter.do(ctx, clientWithin(c.adapter.httpClient, window), method, path, body, result)
+	}
 	if bind, bound := transport.ChannelBindingFrom(opts); bound {
 		boundConn, bindErr := c.adapter.bindChannel(ctx, bind)
 		if bindErr != nil {
@@ -495,7 +521,7 @@ func (c *restClientConn) Invoke(ctx context.Context, method string, args interfa
 		}
 		defer func() { err = errors.Join(err, boundConn.release()) }()
 		send = func(ctx context.Context, method, path string, body, result interface{}) error {
-			return c.adapter.do(ctx, boundConn.client, method, path, body, result)
+			return c.adapter.do(ctx, clientWithin(boundConn.client, window), method, path, body, result)
 		}
 	}
 
@@ -1049,6 +1075,7 @@ var templatedRouteTable = map[string]templatedRoute{
 	"/platform.v1.BMCService/VirtualMediaStatus": bmcRoute("/api/v1/bmc/{profileID}/virtual-media", http.MethodGet),
 	"/platform.v1.BMCService/GetSensors":         bmcRoute("/api/v1/bmc/{profileID}/sensors", http.MethodGet),
 	"/platform.v1.BMCService/GetSystemInfo":      bmcRoute("/api/v1/bmc/{profileID}/system-info", http.MethodGet),
+	"/platform.v1.BMCService/DiscoverMACs":       bmcRoute("/api/v1/bmc/{profileID}/macs", http.MethodGet),
 	"/platform.v1.BMCService/Provision":          bmcRoute("/api/v1/bmc/{profileID}/provision", http.MethodPost),
 	"/platform.v1.BMCService/ProvisionStatus":    bmcRoute("/api/v1/bmc/{profileID}/provision", http.MethodGet),
 	"/platform.v1.BMCService/GetWebCertificate":  bmcRoute("/api/v1/bmc/{profileID}/cert", http.MethodGet),
@@ -1935,7 +1962,7 @@ var grpcMethodToRESTMap = map[string]struct {
 
 	// FIDO2 Service — proto: pkg/api/grpc/proto/fido2.proto
 	// WaitDevice and Info name the device or the timeout in the URL and live in
-	// templatedRouteTable (phase35.go).
+	// templatedRouteTable (ceremony_piv_fido2.go).
 	"/platform.v1.FIDO2Service/ListDevices":  {"/api/v1/fido2/devices", http.MethodGet},
 	"/platform.v1.FIDO2Service/Register":     {"/api/v1/fido2/register", http.MethodPost},
 	"/platform.v1.FIDO2Service/Authenticate": {"/api/v1/fido2/authenticate", http.MethodPost},
@@ -2005,7 +2032,7 @@ var grpcMethodToRESTMap = map[string]struct {
 
 	// PIV Service — proto: pkg/api/grpc/proto/piv.proto
 	// Every other PIV method names a slot or a device in the URL and lives in
-	// templatedRouteTable (phase35.go).
+	// templatedRouteTable (ceremony_piv_fido2.go).
 	"/platform.v1.PIVService/ListDevices": {"/api/v1/piv/devices", http.MethodGet},
 
 	// Config Delivery (provisioning) — proto: pkg/api/grpc/proto/configdelivery.proto

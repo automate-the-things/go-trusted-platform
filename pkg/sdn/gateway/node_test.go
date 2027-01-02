@@ -423,7 +423,7 @@ func TestGateway_ActiveServices(t *testing.T) {
 	defer gw.Stop(context.Background())
 
 	services := gw.ActiveServices()
-	if want := []string{ServiceFirewall, ServiceRIB, ServiceTunnels}; !slices.Equal(services, want) {
+	if want := []string{ServiceRIB, ServiceFirewall, ServiceTunnels}; !slices.Equal(services, want) {
 		t.Errorf("services = %v, want %v in declared order", services, want)
 	}
 }

@@ -28,7 +28,10 @@ import (
 	"time"
 
 	trustedca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/acme"
+	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
+	"github.com/jeremyhahn/go-trusted-platform/internal/certpath"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/installer"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning"
 	localcertstore "github.com/jeremyhahn/go-trusted-platform/pkg/store/certstore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util"
 )
@@ -251,6 +254,61 @@ func (app *App) EnrollIdentity(ctx context.Context) (*x509.Certificate, error) {
 	return enrolled.idevid, nil
 }
 
+// storeLocalIdentity stores the IAK and IDevID certificates that platformCA
+// issued, in the CA and in the TPM certificate store, and keeps the CA
+// certificates above the IDevID certificate. The kept chain is replaced only
+// once both certificates are stored.
+func (app *App) storeLocalIdentity(
+	ctx context.Context,
+	platformCA quicbaasca.CACertificateAuthority,
+	iakDER, idevidDER []byte) error {
+
+	iakCert, err := x509.ParseCertificate(iakDER)
+	if err != nil {
+		return err
+	}
+	idevidCert, err := x509.ParseCertificate(idevidDER)
+	if err != nil {
+		return err
+	}
+
+	// Stage the CA certificates above the IDevID certificate
+	// before anything is stored, as on enrollment.
+	caBundle, err := platformCA.CABundle()
+	if err != nil {
+		return &WrappedError{Msg: "failed to read the CA bundle that issued the IDevID certificate", Err: err}
+	}
+	caCerts, err := provisioning.ParseCertificateChain(caBundle)
+	if err != nil {
+		return &WrappedError{Msg: "failed to parse the CA bundle that issued the IDevID certificate", Err: err}
+	}
+	keptChain, err := app.stageIDevIDChainFrom(idevidCert, caCerts)
+	if err != nil {
+		return err
+	}
+	defer keptChain.Discard()
+
+	// Import the IAK certificate
+	if err := platformCA.ImportCertificate(ctx, iakCert); err != nil {
+		return err
+	}
+	// Persist to the TPM certificate store: the daemon's IDevID
+	// API surface reads it from there, and its presence is what
+	// marks the platform identity complete on later boots.
+	if err := app.TPM.ProvisionIAKCert(iakCert); err != nil {
+		return &WrappedError{Msg: "failed to store IAK certificate in the TPM certificate store", Err: err}
+	}
+
+	// Import the IDevID certificate
+	if err := platformCA.ImportCertificate(ctx, idevidCert); err != nil {
+		return err
+	}
+	if err := app.TPM.ProvisionIDevIDCert(idevidCert); err != nil {
+		return &WrappedError{Msg: "failed to store IDevID certificate in the TPM certificate store", Err: err}
+	}
+	return keptChain.Commit()
+}
+
 const (
 	// idevidChainDir is the directory under the platform directory that holds
 	// the kept issuers of the device's IDevID certificate.
@@ -299,14 +357,30 @@ func IDevIDChainPath(platformDir string) string {
 // it is kept like any other certificate: being kept is no statement of trust,
 // and neither is it a check of validity periods.
 func orderIDevIDIssuers(device *x509.Certificate, supplied []*x509.Certificate) ([]*x509.Certificate, error) {
-	rest := make([]*x509.Certificate, 0, len(supplied))
+	path, rest := idevidIssuerPath(device, supplied)
+	if len(rest) > 0 {
+		return nil, ErrForeignChainCertificate{
+			Subject: rest[0].Subject.String(),
+			Serial:  rest[0].SerialNumber.Text(16),
+			Device:  device.Subject.String(),
+		}
+	}
+	return path, nil
+}
+
+// idevidIssuerPath splits the supplied certificates into the ordered path
+// above the device certificate and the ones that are not on it. The path ends
+// at a self-signed certificate or where the next issuer is missing. Every step
+// takes one certificate out of the supplied ones, so it ends for any input,
+// also for certificates that signed each other.
+func idevidIssuerPath(device *x509.Certificate, supplied []*x509.Certificate) (path, rest []*x509.Certificate) {
+	rest = make([]*x509.Certificate, 0, len(supplied))
 	for _, cert := range supplied {
 		if !cert.Equal(device) && !slices.ContainsFunc(rest, cert.Equal) {
 			rest = append(rest, cert)
 		}
 	}
-	var path []*x509.Certificate
-	for current := device; !bytes.Equal(current.RawIssuer, current.RawSubject); {
+	for current := device; !certpath.SelfSigned(current); {
 		next := slices.IndexFunc(rest, func(candidate *x509.Certificate) bool {
 			return bytes.Equal(candidate.RawSubject, current.RawIssuer) &&
 				current.CheckSignatureFrom(candidate) == nil
@@ -318,14 +392,7 @@ func orderIDevIDIssuers(device *x509.Certificate, supplied []*x509.Certificate) 
 		path = append(path, current)
 		rest = slices.Delete(rest, next, next+1)
 	}
-	if len(rest) > 0 {
-		return nil, ErrForeignChainCertificate{
-			Subject: rest[0].Subject.String(),
-			Serial:  rest[0].SerialNumber.Text(16),
-			Device:  device.Subject.String(),
-		}
-	}
-	return path, nil
+	return path, rest
 }
 
 // StagedIDevIDChain is a checked set of issuers, written next to the kept
@@ -368,6 +435,15 @@ func StageIDevIDChain(platformDir string, device *x509.Certificate, supplied []*
 		return nil, &WrappedError{Msg: "failed to write the IDevID certificate chain", Err: err}
 	}
 	return staged, nil
+}
+
+// stageIDevIDChainFrom stages the issuers of the device certificate found among
+// known, the CA certificates at hand where the identity comes from. Unlike the
+// ones a caller supplies with a certificate, those may hold certificates of
+// other chains, which are not kept.
+func (app *App) stageIDevIDChainFrom(device *x509.Certificate, known []*x509.Certificate) (*StagedIDevIDChain, error) {
+	path, _ := idevidIssuerPath(device, known)
+	return StageIDevIDChain(app.PlatformDir, device, path)
 }
 
 // write stores the record, synced, in a temporary file in its directory.

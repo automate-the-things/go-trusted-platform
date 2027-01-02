@@ -22,6 +22,7 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
@@ -91,6 +92,50 @@ func TestTenantMCP_CreateTenant_FlattensQuotasAndDecodes(t *testing.T) {
 	}
 	if tenant.GetUpdatedAt() != nil {
 		t.Errorf("an empty updated_at decoded to %v", tenant.GetUpdatedAt())
+	}
+}
+
+// TestTenantReply_CarriesVRF checks the VRF of a tenant_get and a tenant_list
+// reply; a reply without one reads as no VRF.
+func TestTenantReply_CarriesVRF(t *testing.T) {
+	tests := []struct {
+		name string
+		vrf  map[string]interface{} // nil leaves the field out
+		want *platformv1.TenantVRF
+	}{
+		{"with VRF", map[string]interface{}{"name": "vrf-acme", "l3vni": 50001}, &platformv1.TenantVRF{Name: "vrf-acme", L3Vni: 50001}},
+		{"no VRF", nil, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			wire := tenantWireResult("active")
+			if tt.vrf != nil {
+				wire["vrf"] = tt.vrf
+			}
+			var calls []toolCall
+			conn := provisioningTestServer(t, map[string]interface{}{
+				"tenant_get":  wire,
+				"tenant_list": map[string]interface{}{"tenants": []interface{}{wire}, "total": 1},
+			}, &calls).Connection()
+
+			got := &platformv1.GetTenantResponse{}
+			if err := conn.Invoke(context.Background(), platformv1.TenantService_GetTenant_FullMethodName,
+				&platformv1.GetTenantRequest{TenantId: "t-1"}, got); err != nil {
+				t.Fatalf("GetTenant: %v", err)
+			}
+			if !proto.Equal(got.GetTenant().GetVrf(), tt.want) {
+				t.Errorf("GetTenant VRF = %v, want %v", got.GetTenant().GetVrf(), tt.want)
+			}
+
+			list := &platformv1.ListTenantsResponse{}
+			if err := conn.Invoke(context.Background(), platformv1.TenantService_ListTenants_FullMethodName,
+				&platformv1.ListTenantsRequest{}, list); err != nil {
+				t.Fatalf("ListTenants: %v", err)
+			}
+			if len(list.GetTenants()) != 1 || !proto.Equal(list.GetTenants()[0].GetVrf(), tt.want) {
+				t.Errorf("ListTenants = %v, want one tenant with VRF %v", list.GetTenants(), tt.want)
+			}
+		})
 	}
 }
 

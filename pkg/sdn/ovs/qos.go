@@ -263,7 +263,7 @@ func parseUUIDMapValues(val interface{}) []string {
 		if !ok || len(kv) != 2 {
 			continue
 		}
-		if id, err := UnmarshalUUID(kv[1]); err == nil {
+		if id, ok := uuidElement(kv[1]); ok {
 			uuids = append(uuids, id)
 		}
 	}

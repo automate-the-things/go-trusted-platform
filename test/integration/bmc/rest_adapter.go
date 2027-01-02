@@ -385,6 +385,17 @@ func (r *RESTAdapter) GetSystemInfo(ctx context.Context, profileID uint64) (*bmc
 	}, nil
 }
 
+// DiscoverMACs queries the host MAC addresses via REST.
+func (r *RESTAdapter) DiscoverMACs(ctx context.Context, profileID uint64) ([]string, error) {
+	var resp struct {
+		MACs []string `json:"macs"`
+	}
+	if err := r.doGet(ctx, r.bmcURL(profileID, "macs"), &resp); err != nil {
+		return nil, err
+	}
+	return resp.MACs, nil
+}
+
 // =============================================================================
 // Certificate Operations
 // =============================================================================

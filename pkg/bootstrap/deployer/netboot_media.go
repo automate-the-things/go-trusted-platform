@@ -119,9 +119,6 @@ func stageNetbootMedia(ctx context.Context, host remoteHost, localRoot, remoteRo
 	return paths, nil
 }
 
-// buildFiles lists a build's files and directories, slash-separated and
-// relative to root, with the checksums file last so a partial upload is
-// never mistaken for a complete one.
 // ownedDirs lists the directories a build owns, relative to the data
 // directory. The canonical HTTP boot directory is always one, whether or not
 // this build has HTTP boot files: a build without them must not leave an
@@ -152,6 +149,9 @@ func verifyCommand(remoteRoot string, media *container.NetbootMedia) string {
 		" && l=$(mktemp) && " + listed + " && { " + unlisted + "; r=$?; rm -f \"$l\"; exit $r; }"
 }
 
+// buildFiles lists a build's files and directories, slash-separated,
+// relative to root and sorted, with the checksums file last among the files
+// so a partial upload is never mistaken for a complete one.
 func buildFiles(root string) (files, dirs []string, err error) {
 	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {

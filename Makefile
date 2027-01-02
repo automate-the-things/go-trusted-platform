@@ -999,6 +999,23 @@ platform-initrd-debug:
 platform-initrd-static: platform-initrd
 	@echo "platform-initrd-static target is deprecated. Use 'make platform-initrd' instead (already produces static binaries)."
 
+# platform-login is the login program of the terminals at a node's screen. The
+# installation medium takes it from the directory of platform-initrd, so it is
+# built whenever platform-initrd is, for the same architecture.
+.PHONY: platform-login platform-login-arm64
+platform-initrd platform-initrd-debug: platform-login
+platform-initrd-arm64: platform-login-arm64
+## platform-login: Build platform-login, the hardware-key login at a node's screen
+platform-login:
+	CGO_ENABLED=0 $(GOBIN)/go build -tags "$(INITRD_BUILD_TAGS)" \
+		-ldflags="-s -w ${LDFLAGS}" \
+		-o $(dir $(PLATFORM_INITRD))platform-login ./cmd/platform-login
+## platform-login-arm64: Cross-compile platform-login for linux/arm64 into bin/aarch64
+platform-login-arm64:
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GOBIN)/go build -tags "$(INITRD_BUILD_TAGS)" \
+		-ldflags="-s -w ${LDFLAGS}" \
+		-o $(dir $(PLATFORM_INITRD_ARM64))platform-login ./cmd/platform-login
+
 # Cross-compile ARM 64-bit for initrd: same pure-Go build as `platform-initrd`,
 # written to $(ARM64_BIN_DIR) so it never overwrites the native binary.
 .PHONY: platform-initrd-arm64
@@ -1467,7 +1484,7 @@ test-sdk-go:
 
 # The packages that own public names (publicNamesOwners in
 # pkg/arch/publicnames_test.go).
-PUBLIC_NAMES_PKGS := ./pkg/app/ ./pkg/cli/ ./pkg/sdn/gateway/commands/ ./pkg/api/grpc/ ./pkg/api/quic/ ./pkg/api/mcp/ ./pkg/webservice/v1/response/ ./pkg/sdn/gateway/proxysvc/ ./pkg/metrics/ ./pkg/sdn/gateway/
+PUBLIC_NAMES_PKGS := ./pkg/app/ ./pkg/cli/ ./pkg/sdn/gateway/commands/ ./pkg/api/grpc/ ./pkg/api/quic/ ./pkg/api/mcp/ ./pkg/api/daemon/ ./pkg/webservice/v1/response/ ./pkg/sdn/gateway/proxysvc/ ./pkg/metrics/ ./pkg/sdn/gateway/
 
 .PHONY: update-public-surface
 ## update-public-surface: Rewrite the public-surface golden files from the code; review and commit the diff
@@ -2316,7 +2333,7 @@ TOOLCHAIN_INPUTS := $(DEVCONTAINER_DOCKERFILE) scripts/tool-pins.sh \
 	go.mod go.sum sdk/go/go.mod sdk/go/go.sum \
 	$(wildcard build/tools-src/*/go.mod build/tools-src/*/go.sum)
 TOOLCHAIN_TAG = $(shell cat $(TOOLCHAIN_INPUTS) | sha256sum | cut -c1-16)
-TOOLCHAIN_IMAGE = go-trusted-platform-toolchain:$(TOOLCHAIN_TAG)
+TOOLCHAIN_IMAGE ?= go-trusted-platform-toolchain:$(TOOLCHAIN_TAG)
 
 # The tools image (#3134): trivy and govulncheck alone (the Dockerfile's
 # tools-bin stage), content-addressed by everything that builds it: the pin
@@ -2326,14 +2343,14 @@ TOOLCHAIN_IMAGE = go-trusted-platform-toolchain:$(TOOLCHAIN_TAG)
 # docker-build-toolchain` copies its /out into the build context `tools`, so a
 # toolchain build never downloads either tool.
 TOOLS_TAG = $(shell { cat scripts/tool-pins.sh; sed -n '/^FROM .* AS tools-fetch$$/,/^COPY --from=tools-fetch /p' $(DEVCONTAINER_DOCKERFILE); printf 'GO_IMAGE=%s\n' '$(GO_IMAGE)'; } | sha256sum | cut -c1-16)
-TOOLS_IMAGE = go-trusted-platform-tools:$(TOOLS_TAG)
+TOOLS_IMAGE ?= go-trusted-platform-tools:$(TOOLS_TAG)
 
 # The module cache image (#3134): the Dockerfile's modcache stage, tagged with
 # the key of the CI module cache volume (scripts/in-toolchain-image.sh
 # --modcache-key: a sha256 over the go.sum files), which that script fills a
 # cold volume from instead of a module proxy.
 MODCACHE_KEY = $(shell scripts/in-toolchain-image.sh --modcache-key)
-MODCACHE_IMAGE = go-trusted-platform-modcache:$(MODCACHE_KEY)
+MODCACHE_IMAGE ?= go-trusted-platform-modcache:$(MODCACHE_KEY)
 
 # The integration image and the compose project `make integration-test` uses.
 # CI passes per-run values.
@@ -3059,7 +3076,6 @@ coverage-vtpm:
 # - pkg/sdn/netlink$$: Requires root privileges and netlink
 # - pkg/ipxe$$: Requires network services
 # - pkg/testenv$$: Test helper utilities (not production code)
-# - pkg/api/grpc/proto: Generated protobuf code (DO NOT EDIT)
 # - pkg/dns/dao$$: DAO types; its one test file (types_test.go) runs nowhere (#34)
 # - pkg/initrd$$: Requires TPM, LUKS, block devices, mount
 # - pkg/installer$$: STALE as of 2026-12-07 (#2858) — the package's own tests
@@ -3095,7 +3111,7 @@ coverage-vtpm:
 # - pkg/webservice/v1/webauthn$$: WebAuthn ceremonies need real authenticator
 # - pkg/webservice/v1/rest/platform$$: REST handlers need running gRPC services
 # - pkg/platform/system$$: System info gathering depends on host
-TEST_EXCLUDE := test/integration|sdk/go/gen|pkg/api/grpc/proto|pkg/api/grpc$$|cmd/platformctl$$|cmd/platformd$$|cmd/gatewayd$$|cmd/platform-initrd$$|examples/|pkg/webservice/v1/test$$|pkg/device/dao$$|pkg/dns/dao$$|pkg/platform$$|pkg/compute$$|pkg/qemu$$|pkg/swtpm$$|pkg/vtpm$$|pkg/sdn/netlink$$|pkg/ipxe$$|pkg/testenv$$|pkg/initrd$$|pkg/installer$$|pkg/installer/alpine$$|pkg/firstboot$$|pkg/uefi/firmware$$|pkg/uki$$|pkg/store/datastore$$|pkg/cli/commands$$|pkg/boot/commands$$|pkg/daemon/commands$$|pkg/sdn/gateway/commands$$|pkg/iso$$|pkg/storage/luks$$|pkg/compute/podman$$|pkg/cli$$|pkg/app$$|pkg/webservice$$|pkg/dns$$|pkg/webservice/v1$$|pkg/webservice/v1/webauthn$$|pkg/webservice/v1/rest/platform$$|pkg/platform/system$$
+TEST_EXCLUDE := test/integration|sdk/go/gen|pkg/api/grpc$$|cmd/platformctl$$|cmd/platformd$$|cmd/gatewayd$$|cmd/platform-initrd$$|examples/|pkg/webservice/v1/test$$|pkg/device/dao$$|pkg/dns/dao$$|pkg/platform$$|pkg/compute$$|pkg/qemu$$|pkg/swtpm$$|pkg/vtpm$$|pkg/sdn/netlink$$|pkg/ipxe$$|pkg/testenv$$|pkg/initrd$$|pkg/installer$$|pkg/installer/alpine$$|pkg/firstboot$$|pkg/uefi/firmware$$|pkg/uki$$|pkg/store/datastore$$|pkg/cli/commands$$|pkg/boot/commands$$|pkg/daemon/commands$$|pkg/sdn/gateway/commands$$|pkg/iso$$|pkg/storage/luks$$|pkg/compute/podman$$|pkg/cli$$|pkg/app$$|pkg/webservice$$|pkg/dns$$|pkg/webservice/v1$$|pkg/webservice/v1/webauthn$$|pkg/webservice/v1/rest/platform$$|pkg/platform/system$$
 
 # TEST_UNIT_PKGS: packages that TEST_EXCLUDE drops from discovery but whose
 # _test.go files are self-contained — no platformd, no TPM, no network. They are
@@ -3242,6 +3258,17 @@ test-race:
 	@set -e; \
 	$(RACE_PKGS_DISCOVER); \
 	go test -race -tags "$(BUILD_TAGS)" -skip "$(TEST_SKIP)" -timeout 20m $$pkgs
+	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-compute-providers)
+
+.PHONY: test-compute-providers
+## test-compute-providers: Unit tests of the AWS, GCP and Azure compute providers under the race detector, against fakes (SPEC row release-readiness)
+#
+# The default BUILD_TAGS carry none of awscompute, gcpcompute and azurecompute,
+# so test-race's package list compiles no provider. test-race runs this once, on
+# shard 0. No test here reaches a cloud or reads credentials; test-cloud-compute-aws,
+# test-cloud-compute-gcp and test-cloud-compute-azure are the live suites.
+test-compute-providers:
+	go test -race -count=1 -tags "$(BUILD_TAGS) awscompute gcpcompute azurecompute" -skip "$(TEST_SKIP)" ./pkg/compute/aws/ ./pkg/compute/gcp/ ./pkg/compute/azure/
 
 ## print-race-pkgs: Print test-race's package set on one line (batch.yml race-full and bench read it)
 #
@@ -5058,9 +5085,11 @@ deps-check:
 # when a dependency's licence is unknown or not on docs/licence-allowlist.json.
 # go.mod, sdk/go/go.mod and kubernetes/go.mod are shipped; the tools modules
 # under build/tools-src and the JavaScript SDK's dev packages are build only and
-# fail all the same. Go modules are those that give a package to the build
-# under BUILD_TAGS; their licence files are read from the module cache, so a
-# module not downloaded fails with a `go mod download` hint. Not in any gate.
+# fail all the same. Go modules are the whole build list, a module nothing
+# builds from under BUILD_TAGS included; their licence files are read from the
+# module cache, so a module not downloaded fails with a hint to run
+# `go mod download`, or `go mod download all` for one not in the build (that
+# adds go.sum lines, which `go mod tidy` removes). Not in any gate.
 .PHONY: licence-check
 ## licence-check: Fail when a Go or JavaScript dependency's licence is unknown or not on docs/licence-allowlist.json
 licence-check:

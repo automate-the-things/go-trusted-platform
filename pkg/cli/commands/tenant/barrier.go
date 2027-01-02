@@ -183,10 +183,9 @@ func newBarrierUnsealCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 with key bytes.
 
 Name at most one source: --passphrase-file, whose content is the passphrase
-without one line end at its end; --key-file, whose every byte is the key;
---key-hex; or --key-base64. Both files can be standard input, "-". With no
-source the command asks for the passphrase at the terminal, without echo. An
-empty secret is refused.`,
+without one line end at its end; or --key-file, whose every byte is the key.
+Both files can be standard input, "-". With no source the command asks for the
+passphrase at the terminal, without echo. An empty secret is refused.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runBarrierUnseal(cmd, getFlags(), args[0], secret)
@@ -195,8 +194,6 @@ empty secret is refused.`,
 
 	cmd.Flags().StringVar(&secret.passphraseFile, flagPassphraseFile, "", "File that holds the passphrase, or - for standard input")
 	cmd.Flags().StringVar(&secret.keyFile, flagKeyFile, "", "File whose every byte is the unseal key, or - for standard input")
-	cmd.Flags().StringVar(&secret.keyHex, flagKeyHex, "", "Unseal key as hex-encoded bytes")
-	cmd.Flags().StringVar(&secret.keyBase64, flagKeyBase64, "", "Unseal key as base64-encoded bytes")
 
 	return cmd
 }

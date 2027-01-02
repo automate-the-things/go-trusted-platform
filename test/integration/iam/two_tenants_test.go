@@ -22,10 +22,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 
-	pb "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
 )
 
@@ -100,9 +97,11 @@ func TestIAMTwoTenants_MultiProtocol(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	ensureOtherTenant(t, ctx)
-
-	systemAdmin := setUpCaller(t, ctx, "Unix", NewUnixAdapter())
+	operator := NewUnixAdapter()
+	systemAdmin := setUpCaller(t, ctx, "Unix", operator)
+	if err := helpers.EnsureForeignTenant(ctx, operator.client); err != nil {
+		t.Fatalf("the operator creates tenant %s: %v", helpers.ForeignTenantID, err)
+	}
 	otherAdmin := setUpCaller(t, ctx, "gRPC", newTenantGRPCAdapter())
 
 	directions := []struct {
@@ -132,34 +131,6 @@ func TestIAMTwoTenants_MultiProtocol(t *testing.T) {
 			})
 		}
 	}
-}
-
-// ensureOtherTenant creates the IAM tenant helpers.ForeignTenantID as the local
-// operator. A tenant left by an earlier run is reused; it is deleted again only
-// when this run created it.
-func ensureOtherTenant(t *testing.T, ctx context.Context) {
-	t.Helper()
-
-	operator := NewUnixAdapter()
-	helpers.RequireAdapterSetup(t, "iam", "Unix", operator.Setup(ctx))
-	t.Cleanup(func() { _ = operator.Teardown(context.Background()) })
-
-	_, err := operator.client.CreateTenant(ctx, &pb.CreateIAMTenantRequest{
-		Id: helpers.ForeignTenantID, Name: helpers.ForeignTenantID,
-	})
-	if status.Code(err) == codes.AlreadyExists {
-		return
-	}
-	if err != nil {
-		t.Fatalf("the operator creates tenant %s: %v", helpers.ForeignTenantID, err)
-	}
-	t.Cleanup(func() {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if _, err := operator.client.DeleteTenant(cleanupCtx, &pb.DeleteIAMTenantRequest{TenantId: helpers.ForeignTenantID}); err != nil {
-			t.Errorf("the operator deletes tenant %s: %v", helpers.ForeignTenantID, err)
-		}
-	})
 }
 
 // setUpCaller connects adapter and disconnects it when the test ends.

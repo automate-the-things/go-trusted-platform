@@ -14,11 +14,16 @@
 package registry
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/registry"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 func TestApplyPushAnnotations(t *testing.T) {
@@ -298,4 +303,118 @@ func TestPushResult_JSONTags(t *testing.T) {
 	if result.Timestamp != 1234567890 {
 		t.Errorf("unexpected Timestamp: %d", result.Timestamp)
 	}
+}
+
+// withStdin runs f with os.Stdin reading input.
+func withStdin(t *testing.T, input string, f func()) {
+	t.Helper()
+	orig := os.Stdin
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+	_, err = w.WriteString(input)
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+	os.Stdin = r
+	defer func() {
+		os.Stdin = orig
+		require.NoError(t, r.Close())
+	}()
+	f()
+}
+
+func TestRunPush_StreamsTheFileWithItsAnnotations(t *testing.T) {
+	srv := &fakeRegistryServer{pushResp: &platformv1.PushResponse{
+		Status: &platformv1.Status{Success: true},
+		Artifact: &platformv1.Artifact{
+			Digest: "sha256:abc",
+			Annotations: map[string]string{
+				registry.ManifestAnnotationEncrypted: "true",
+				registry.ManifestAnnotationSigned:    "true",
+			},
+		},
+		BytesReceived: 11,
+		Timestamp:     timestamppb.New(timestamppb.Now().AsTime()),
+	}}
+	newFlags := startRegistryServer(t, srv)
+	input := filepath.Join(t.TempDir(), "image.tar")
+	require.NoError(t, os.WriteFile(input, []byte("image-bytes"), 0o600))
+
+	var err error
+	out := captureRegistryStdout(t, func() {
+		err = runPush(newFlags(cli.OutputFormatJSON), "team/app:v2", true, "kek-1", true, "sig-1", true, input)
+	})
+	require.NoError(t, err)
+
+	got := srv.received()
+	assert.Equal(t, []byte("image-bytes"), got.pushed)
+	require.NotNil(t, got.pushMetadata)
+	assert.Equal(t, "team/app", got.pushMetadata.GetRepository())
+	assert.Equal(t, "v2", got.pushMetadata.GetTag())
+	assert.Equal(t, int64(11), got.pushMetadata.GetTotalSize())
+	annotations := got.pushMetadata.GetAnnotations()
+	assert.Equal(t, "true", annotations[registry.PushAnnotationEncrypt])
+	assert.Equal(t, "kek-1", annotations[registry.PushAnnotationKeyID])
+	assert.Equal(t, "true", annotations[registry.PushAnnotationSign])
+	assert.Equal(t, "sig-1", annotations[registry.PushAnnotationSigningKeyID])
+
+	doc := decodeRegistryJSON(t, out)
+	assert.Equal(t, "team/app:v2", doc["reference"])
+	assert.Equal(t, "sha256:abc", doc["digest"])
+	assert.Equal(t, float64(11), doc["size"])
+	assert.Equal(t, true, doc["encrypted"])
+	assert.Equal(t, true, doc["signed"])
+	assert.Equal(t, "kek-1", doc["key_id"])
+}
+
+func TestRunPush_TableOutputReportsTheDigest(t *testing.T) {
+	srv := &fakeRegistryServer{pushResp: &platformv1.PushResponse{
+		Artifact:      &platformv1.Artifact{Digest: "sha256:tabledigest"},
+		BytesReceived: 3,
+	}}
+	newFlags := startRegistryServer(t, srv)
+	input := filepath.Join(t.TempDir(), "image.tar")
+	require.NoError(t, os.WriteFile(input, []byte("abc"), 0o600))
+
+	var err error
+	out := captureRegistryStdout(t, func() {
+		err = runPush(newFlags(cli.OutputFormatTable), "app:v1", true, "kek-9", false, "", false, input)
+	})
+	require.NoError(t, err)
+	assert.Contains(t, out, "Image pushed successfully: app:v1")
+	assert.Contains(t, out, "sha256:tabledigest")
+	assert.Contains(t, out, "kek-9")
+}
+
+func TestRunPush_Failures(t *testing.T) {
+	srv := &fakeRegistryServer{pushResp: &platformv1.PushResponse{
+		Status: &platformv1.Status{Success: false, Message: "quota exceeded"},
+	}}
+	newFlags := startRegistryServer(t, srv)
+	flags := newFlags(cli.OutputFormatJSON)
+	input := filepath.Join(t.TempDir(), "image.tar")
+	require.NoError(t, os.WriteFile(input, []byte("abc"), 0o600))
+
+	t.Run("encryption without a key", func(t *testing.T) {
+		err := runPush(flags, "app:v1", true, "", false, "", false, input)
+		assert.ErrorAs(t, err, &ErrEncryptionKeyRequired{})
+	})
+	t.Run("invalid reference", func(t *testing.T) {
+		err := runPush(flags, "", false, "", false, "", false, input)
+		assert.Error(t, err)
+		assert.Nil(t, srv.received().pushMetadata)
+	})
+	t.Run("missing input file", func(t *testing.T) {
+		err := runPush(flags, "app:v1", false, "", false, "", false, filepath.Join(t.TempDir(), "absent"))
+		var target ErrPushFailed
+		require.ErrorAs(t, err, &target)
+		assert.ErrorIs(t, err, os.ErrNotExist)
+	})
+	t.Run("daemon reports failure", func(t *testing.T) {
+		err := runPush(flags, "app:v1", false, "", false, "", false, input)
+		var target ErrPushFailed
+		require.ErrorAs(t, err, &target)
+		var msg *MessageError
+		require.ErrorAs(t, err, &msg)
+		assert.Equal(t, "quota exceeded", msg.Error())
+	})
 }

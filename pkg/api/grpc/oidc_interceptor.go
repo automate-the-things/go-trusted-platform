@@ -23,6 +23,8 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/util/streamctx"
 )
 
 // =============================================================================
@@ -393,11 +395,7 @@ func OIDCStreamInterceptor(opts ...OIDCInterceptorOption) grpc.StreamServerInter
 			if err != nil {
 				return status.Error(codes.PermissionDenied, err.Error())
 			}
-			wrapped := &wrappedServerStream{
-				ServerStream: ss,
-				ctx:          ContextWithToken(ctx, token),
-			}
-			return handler(srv, wrapped)
+			return handler(srv, streamctx.WithContext(ContextWithToken(ctx, token), ss))
 		}
 
 		// Validate the token
@@ -418,11 +416,7 @@ func OIDCStreamInterceptor(opts ...OIDCInterceptorOption) grpc.StreamServerInter
 		if err != nil {
 			return err
 		}
-		wrapped := &wrappedServerStream{
-			ServerStream: ss,
-			ctx:          ContextWithToken(ctx, token),
-		}
-		return handler(srv, wrapped)
+		return handler(srv, streamctx.WithContext(ContextWithToken(ctx, token), ss))
 	}
 }
 

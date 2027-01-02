@@ -14,9 +14,11 @@
 package compute
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
 func TestNewDeleteCommand(t *testing.T) {
@@ -123,5 +125,70 @@ func TestRunDelete_EmptyVMID(t *testing.T) {
 
 	if _, ok := err.(ErrInvalidVMConfig); !ok {
 		t.Errorf("expected ErrInvalidVMConfig, got %T: %v", err, err)
+	}
+}
+
+func TestRunDelete_Embedded(t *testing.T) {
+	statuses := map[string]*platformv1.Status{
+		"success": {Success: true},
+		"refused": {Success: false, Message: "in use"},
+		"none":    nil,
+	}
+	for name, st := range statuses {
+		for _, format := range allFormats {
+			t.Run(name+"/"+string(format), func(t *testing.T) {
+				srv := &fakeComputeServer{deleteStatus: st}
+				flags, _ := embeddedFlags(srv, format)
+				err := runDelete(flags, "vm-3", &deleteOptions{deleteDisks: true})
+				if name == "refused" {
+					assertOperationFailed(t, err, "delete")
+				} else if err != nil {
+					t.Fatalf("runDelete: %v", err)
+				}
+				if srv.deleteReq.GetId() != "vm-3" || !srv.deleteReq.GetDeleteDisks() {
+					t.Errorf("server got %+v, want id vm-3 with disks deleted", srv.deleteReq)
+				}
+			})
+		}
+	}
+}
+
+func TestRunDelete_Embedded_Errors(t *testing.T) {
+	flags, _ := embeddedFlags(&fakeComputeServer{fail: true}, cli.OutputFormatJSON)
+	assertOperationFailed(t, runDelete(flags, "vm-3", &deleteOptions{}), "delete")
+
+	flags, _ = embeddedFlags(&fakeComputeServer{deleteStatus: &platformv1.Status{Success: true}}, cli.OutputFormat("xml"))
+	assertInvalidOutputFormat(t, runDelete(flags, "vm-3", &deleteOptions{}))
+}
+
+// TestDeleteCommand_HelpStatesWhatDeleteRemoves: no host reads --force or
+// --delete-disks, so the help names what delete removes on each host and says
+// that the two flags change none of it.
+func TestDeleteCommand_HelpStatesWhatDeleteRemoves(t *testing.T) {
+	cmd := newDeleteCommand(func() *cli.CommonFlags { return &cli.CommonFlags{} })
+	help := strings.Join(strings.Fields(cmd.Long), " ")
+
+	for _, want := range []string{
+		"A running VM is stopped first",
+		"QEMU: the directory of the VM with its boot disk and serial log is removed. Disk images outside that directory are kept.",
+		"Containers: the container and its files are removed. Mounted volumes are kept.",
+		"AWS: the volumes marked to be deleted with the instance are removed. The others are kept.",
+		"GCP: the disks marked to be deleted with the instance are removed. The others are kept.",
+		"Azure: the disks whose delete option is Delete are removed. Those with Detach are kept.",
+		"--force and --delete-disks are accepted and change nothing",
+	} {
+		if !strings.Contains(help, want) {
+			t.Errorf("the help does not say %q:\n%s", want, cmd.Long)
+		}
+	}
+	for _, wrong := range []string{"only stopped VMs", "preserved unless", "myvm --force", "myvm --delete-disks"} {
+		if strings.Contains(help, wrong) {
+			t.Errorf("the help says %q, which no host does", wrong)
+		}
+	}
+	for _, name := range []string{"force", "delete-disks"} {
+		if usage := cmd.Flags().Lookup(name).Usage; !strings.Contains(usage, "no effect") {
+			t.Errorf("the usage of --%s is %q, want it to say that the flag has no effect", name, usage)
+		}
 	}
 }

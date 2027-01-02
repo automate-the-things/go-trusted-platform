@@ -14,12 +14,14 @@
 package bootstrap
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/installer"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/switch/transport"
 )
 
 func writeYAMLFile(t *testing.T, content string) string {
@@ -316,6 +318,31 @@ func TestValidate_MissingEnvironment(t *testing.T) {
 
 	if e, ok := err.(ErrMissingRequiredField); !ok || e.Field != "environment" {
 		t.Errorf("expected ErrMissingRequiredField for environment, got %T: %v", err, err)
+	}
+}
+
+func TestValidate_SwitchTransport(t *testing.T) {
+	config := &BootstrapConfig{
+		Deployer:    DeployerConfig{NetbootMediaDir: fleetMedia, Host: "deploy.example.com"},
+		Environment: testEnvironment(),
+		Platform:    PlatformGlobalConfig{Domain: "example.com"},
+		Switch:      &SwitchConfig{Vendor: "cisco-nexus", Host: "192.0.2.1"},
+		Nodes: []NodeConfig{
+			{Hostname: "cp-0", Role: RoleControlPlane, MACs: []string{"AA:BB:CC:DD:00:01"}},
+		},
+	}
+	for _, name := range []string{"", transport.SSH} {
+		config.Switch.Transport = name
+		if err := config.Validate(); err != nil {
+			t.Fatalf("transport %q: Validate() error = %v", name, err)
+		}
+	}
+
+	config.Switch.Transport = "carrier-pigeon"
+	err := config.Validate()
+	var unknown transport.ErrUnknownTransport
+	if !errors.As(err, &unknown) || unknown.Name != "carrier-pigeon" {
+		t.Fatalf("Validate() error = %T %v, want ErrUnknownTransport", err, err)
 	}
 }
 

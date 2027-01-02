@@ -28,6 +28,7 @@ import (
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -87,12 +88,16 @@ func (o *containerLogOrchestrator) ReadLogs(ctx context.Context, id string, req 
 func newContainerLogService(t *testing.T) (*ComputeGRPCService, *logPodman) {
 	t.Helper()
 	backend := &logPodman{started: time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)}
+	return NewComputeGRPCService(logging.DefaultLogger(), newContainerLogOrchestrator(t, backend)), backend
+}
+
+func newContainerLogOrchestrator(t *testing.T, backend container.PodmanBackend) *containerLogOrchestrator {
+	t.Helper()
 	engine, err := container.NewOrchestrator(container.OrchestratorConfig{Logger: slog.New(slog.DiscardHandler)}, container.WithPodmanBackend(backend))
 	require.NoError(t, err)
 	_, err = engine.Create(t.Context(), &container.OrchestratorContainerSpec{Name: "logs", Image: "alpine:latest"})
 	require.NoError(t, err)
-	orch := &containerLogOrchestrator{grpcMockOrchestrator: newGRPCMockOrchestrator(), engine: engine}
-	return NewComputeGRPCService(logging.DefaultLogger(), orch), backend
+	return &containerLogOrchestrator{grpcMockOrchestrator: newGRPCMockOrchestrator(), engine: engine}
 }
 
 func logMessages(entries []*platformv1.LogEntry) []string {
@@ -132,6 +137,29 @@ func TestReadVMLogs_NotFoundAndMissingID(t *testing.T) {
 			assert.Nil(t, resp)
 			assert.Equal(t, tt.want, status.Code(err), "%v", err)
 			assert.ErrorContains(t, err, tt.text)
+		})
+	}
+}
+
+func TestLogPositionGone_IsInTheErrorDetails(t *testing.T) {
+	gone := fmt.Errorf("read: %w", &compute.LogPositionGoneError{Oldest: "first-place"})
+	for name, toStatus := range map[string]func(error) error{
+		"vm":        vmOpsErrToStatus,
+		"container": containerLogsErrToStatus,
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := status.Convert(toStatus(gone))
+			assert.Equal(t, codes.OutOfRange, st.Code())
+			assert.Equal(t, gone.Error(), st.Message())
+			require.Len(t, st.Details(), 1)
+			info, ok := st.Details()[0].(*errdetails.ErrorInfo)
+			require.True(t, ok)
+			assert.Equal(t, "LOG_POSITION_GONE", info.GetReason())
+			assert.Equal(t, map[string]string{"oldest_position": "first-place"}, info.GetMetadata())
+
+			other := status.Convert(toStatus(fmt.Errorf("%w: %s", compute.ErrInvalidLogRequest, gone.Error())))
+			assert.Equal(t, codes.InvalidArgument, other.Code())
+			assert.Empty(t, other.Details())
 		})
 	}
 }

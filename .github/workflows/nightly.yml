@@ -1,4 +1,8 @@
-# nightly-template: v1.14 (customized) — the known-red and long-horizon jobs, off the push path.
+# nightly-template: v1.15 (customized) — the known-red and long-horizon jobs, off the push path.
+# v1.15: CI_IMAGE_RUN_TAG, as in ci.yml: a job on a self-hosted runner names
+# its images for its own run. The jobs here all run on hosted runners and build
+# neither the toolchain nor the integration image; the called scans.yml sets
+# the variable itself, as a called workflow does not see this file's `env`.
 # nightly-template v1.14 changes taken (2026-12-04, Tenant Agent order 12:40Z,
 # ci-template v1.81): a failed job is never silent. The new `failure-issue`
 # job needs every other job and, on every schedule or dispatch run on main on
@@ -185,6 +189,7 @@ permissions:
   security-events: write
 
 env:
+  CI_IMAGE_RUN_TAG: "1"   # v1.15: as in ci.yml v1.91.2
   GO_VERSION: "1.27.5"
   # Builds never resolve through a workspace: first-party modules come from
   # Gitea tags (conventions/dependency-resolution.md §2).

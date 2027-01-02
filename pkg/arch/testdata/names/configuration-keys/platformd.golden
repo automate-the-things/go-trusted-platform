@@ -929,6 +929,7 @@ sdn.fabric.switches[].ssh-key-path string
 sdn.fabric.switches[].ssh-password secret string
 sdn.fabric.switches[].ssh-port int
 sdn.fabric.switches[].ssh-user string
+sdn.fabric.switches[].transport string
 sdn.fabric.switches[].vendor string
 sdn.gateway.datapath-socket string
 sdn.gateway.enabled bool
@@ -1074,6 +1075,7 @@ switches[].ports[].native_vlan int
 switches[].ports[].port string
 switches[].ports[].vlans list of int
 switches[].ssh_key string
+switches[].transport string
 switches[].user string
 switches[].vendor string
 switches[].vlans[].description string

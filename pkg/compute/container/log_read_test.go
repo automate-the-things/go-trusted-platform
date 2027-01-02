@@ -114,6 +114,25 @@ func TestReadLogs_CursorReadsTheWhole(t *testing.T) {
 	assert.Equal(t, string(whole), strings.Join(got, "\n")+"\n", "the pages and the stream give the same log")
 }
 
+func TestReadLogs_AllIsOnePage(t *testing.T) {
+	orch, backend, id := newLogOrchestrator(t)
+	long := strings.Repeat("x", compute.MaxLogPageBytes)
+	backend.stdout, backend.stderr = numberedLines("out", 6000)+long+"\n", "err 1\nerr"
+
+	req := bothStreams("", 1)
+	req.All = true
+	page := readPage(t, orch, id, req)
+	assert.True(t, page.End)
+	require.Len(t, page.Entries, 6002)
+	assert.Equal(t, []string{"out 5999", long, "err 1"}, pageMessages(page.Entries[5999:]))
+
+	// The cursor has the place after them in each output.
+	backend.stdout += "out 6000\n"
+	backend.stderr += " 2\n"
+	page = readPage(t, orch, id, bothStreams(page.NextCursor, 0))
+	assert.Equal(t, []string{"out 6000", "err 2"}, pageMessages(page.Entries))
+}
+
 func TestReadLogs_LineBetweenPages(t *testing.T) {
 	orch, backend, id := newLogOrchestrator(t)
 	backend.stdout, backend.stderr = "out 1\nout 2\n", "err 1\nerr 2\n"

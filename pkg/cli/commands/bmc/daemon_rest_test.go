@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 
 	"github.com/gorilla/mux"
@@ -31,7 +32,13 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 )
 
-const restTestISO = "https://images.example.com/os.iso"
+const (
+	restTestISO = "https://images.example.com/os.iso"
+
+	// restUnsupportedProfile is the profile whose controller cannot report MAC
+	// addresses.
+	restUnsupportedProfile = "43"
+)
 
 // restBMCService answers the operations the daemon-mode verbs reach. Any other
 // method panics through the nil embedded interface.
@@ -79,6 +86,15 @@ func (restBMCService) GetSystemInfo(context.Context, uint64) (*bmc.SystemInfo, e
 	}, nil
 }
 
+// DiscoverMACs answers two addresses, and refuses restUnsupportedProfile as a
+// controller that cannot report its host's addresses.
+func (restBMCService) DiscoverMACs(_ context.Context, profileID uint64) ([]string, error) {
+	if strconv.FormatUint(profileID, 10) == restUnsupportedProfile {
+		return nil, bmc.ErrMACDiscoveryUnsupported{Protocol: bmc.ProtocolIPMI}
+	}
+	return []string{"00:25:90:aa:bb:01", "00:25:90:aa:bb:02"}, nil
+}
+
 // newBMCRESTServer serves the real platformd BMC handler, so these tests read
 // the bodies the daemon sends rather than bodies the CLI's own types encode.
 func newBMCRESTServer(t *testing.T) *httptest.Server {
@@ -101,6 +117,7 @@ func newBMCRESTServer(t *testing.T) *httptest.Server {
 	api.HandleFunc("/virtual-media", h.UnmountISO).Methods(http.MethodDelete)
 	api.HandleFunc("/virtual-media", h.VirtualMediaStatus).Methods(http.MethodGet)
 	api.HandleFunc("/system-info", h.GetSystemInfo).Methods(http.MethodGet)
+	api.HandleFunc("/macs", h.DiscoverMACs).Methods(http.MethodGet)
 
 	server := httptest.NewServer(router)
 	t.Cleanup(server.Close)

@@ -14,6 +14,8 @@
 package tpmnv
 
 import (
+	"fmt"
+
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -52,4 +54,21 @@ func (ErrTransportUnavailable) Error() string { return "TPM transport not availa
 // GRPCStatus classifies the error as Unavailable.
 func (e ErrTransportUnavailable) GRPCStatus() *status.Status {
 	return status.New(codes.Unavailable, e.Error())
+}
+
+// ErrOffsetPastEnd is returned when an NV read starts at or past the end of
+// its index. It is InvalidArgument on every transport.
+type ErrOffsetPastEnd struct {
+	Offset   uint16
+	DataSize uint16
+}
+
+// Error returns the message.
+func (e ErrOffsetPastEnd) Error() string {
+	return fmt.Sprintf("offset %d is at or past the end of the %d-byte NV index", e.Offset, e.DataSize)
+}
+
+// GRPCStatus classifies the error as InvalidArgument.
+func (e ErrOffsetPastEnd) GRPCStatus() *status.Status {
+	return status.New(codes.InvalidArgument, e.Error())
 }

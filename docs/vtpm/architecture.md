@@ -354,7 +354,9 @@ QEMUOrchestrator.Create(ctx, profile)
      │                          ├─▶ CreateBundle(Mode=PreAssigned,
      │                          │        DeviceProfileID=profile.ID)
      │                          ├─▶ (CA configured) issue + inject EK cert
-     │                          └─▶ (Secure Boot) enroll PK/KEK/DB in NVRAM
+     │                          ├─▶ (Secure Boot) enroll PK/KEK/DB in NVRAM
+     │                          └─▶ (assigner configured) assign the EK identity
+     │                                   to the profile; on failure remove the bundle
      │
      └─▶ swtpm runs on the bundle's tpm/ state dir;
          QEMU attaches the socket + the bundle's OVMF_VARS.fd

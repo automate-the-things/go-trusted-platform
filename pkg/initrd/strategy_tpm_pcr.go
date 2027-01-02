@@ -433,7 +433,7 @@ func (s *TPMPCRStrategy) Install(ctx context.Context, volume *luks.VolumeConfig,
 		Hash:    fips.GetHash(),
 	}
 
-	s.logger.Info("Adding Platform KeyStore key to LUKS", "slot", targetSlot.Index, "fips", fips.IsEnabled(), "kdf", addOpts.KDFType)
+	s.logger.Info("Adding Platform KeyStore key to LUKS", "slot", targetSlot.Index, "fips", fips.KeyslotPolicyActive(), "kdf", addOpts.KDFType)
 	err = s.platform.LUKS.AddKey(ctx, volume.DevicePath, password, key, addOpts)
 	if err != nil {
 		return &WrappedError{Msg: fmt.Sprintf("failed to add key to LUKS slot %d", targetSlot.Index), Err: err}

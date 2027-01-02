@@ -1436,7 +1436,7 @@ func TestCertSPKISHA256_Deterministic(t *testing.T) {
 func TestCertDERSHA256_DifferentFromSPKI(t *testing.T) {
 	cert := testIssuedCertificate()
 	spki := certSPKISHA256(cert)
-	full := certDERSHA256(cert)
+	full := bmc.CertDERSHA256Hex(cert)
 	if spki == full {
 		t.Error("SPKI pin should differ from full DER fingerprint (rarely equal)")
 	}

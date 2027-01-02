@@ -158,7 +158,8 @@ func (m *VTEPManager) Start(ctx context.Context) error {
 }
 
 // ensurePort creates the VXLAN port, adopting an existing one only when
-// its remote and key are flow-based and it uses the configured UDP port.
+// its remote and key are flow-based and it uses the configured UDP port and
+// local address.
 func (m *VTEPManager) ensurePort(ctx context.Context) error {
 	cfg := &ovs.VXLANPortConfig{
 		RemoteFlow: true,
@@ -181,7 +182,8 @@ func (m *VTEPManager) ensurePort(ctx context.Context) error {
 	if dstPort == 0 {
 		dstPort = ovs.DefaultVXLANPort
 	}
-	if !existing.IsFlowRemote || !existing.IsFlowKey || dstPort != m.config.VXLANPort {
+	if !existing.IsFlowRemote || !existing.IsFlowKey || dstPort != m.config.VXLANPort ||
+		existing.LocalIP != m.config.LocalIP {
 		return &ErrPortConflict{Port: m.portName, Options: existing.Options}
 	}
 	return nil

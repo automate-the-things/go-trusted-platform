@@ -18,6 +18,8 @@ import (
 	"slices"
 	"time"
 
+	"google.golang.org/protobuf/types/known/timestamppb"
+
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -183,8 +185,8 @@ func (m *MCPServiceProvider) VMLogsSnapshot(ctx context.Context, vmID string, ta
 		tailLines = allLogEntries
 	}
 	server := m.ComputeServiceServer()
-	page, err := lastLogEntries(tailLines, func(cursor string) (*platformv1.ReadLogsResponse, error) {
-		return server.ReadVMLogs(ctx, &platformv1.ReadVMLogsRequest{Id: vmID, Lines: maxLogLines, Cursor: cursor})
+	page, err := lastLogEntries(tailLines, func(cursor string, until *timestamppb.Timestamp) (*platformv1.ReadLogsResponse, error) {
+		return server.ReadVMLogs(ctx, &platformv1.ReadVMLogsRequest{Id: vmID, Lines: maxLogLines, Cursor: cursor, Until: until})
 	})
 	if err != nil {
 		return nil, err
@@ -216,26 +218,47 @@ const allLogEntries = -1
 // maxLogLines is the most entries a page request may ask for.
 const maxLogLines = 5000
 
-// lastLogEntries reads a log to its end with read, which gives the page at a
-// cursor, and keeps the last tail entries. The answer has the cursor after
-// them.
-func lastLogEntries(tail int, read func(cursor string) (*platformv1.ReadLogsResponse, error)) (*platformv1.ReadLogsResponse, error) {
-	var kept []*platformv1.LogEntry
-	cursor := ""
-	for {
-		page, err := read(cursor)
-		if err != nil {
+// lastLogEntries reads a log with read, which gives the page at a cursor, and
+// keeps the last tail entries. The answer has the cursor after them.
+//
+// The first page fixes the end, so a log that grows does not keep the call
+// running. The reader gives a line its time when it first sees the line, so
+// what stood there at the first page has a time before until, and a time taken
+// ahead of that page could leave out the newest lines. A page with an until
+// says end when nothing up to that time is left, so one more read without it
+// tells whether the log goes on.
+func lastLogEntries(tail int, read func(cursor string, until *timestamppb.Timestamp) (*platformv1.ReadLogsResponse, error)) (*platformv1.ReadLogsResponse, error) {
+	page, err := read("", nil)
+	if err != nil {
+		return nil, err
+	}
+	kept := lastOf(page.GetEntries(), tail)
+	if page.GetEnd() {
+		return &platformv1.ReadLogsResponse{Entries: kept, NextCursor: page.GetNextCursor(), End: true}, nil
+	}
+
+	until := timestamppb.Now()
+	for !page.GetEnd() {
+		if page, err = read(page.GetNextCursor(), until); err != nil {
 			return nil, err
 		}
-		kept = append(kept, page.GetEntries()...)
-		if tail >= 0 && len(kept) > tail {
-			kept = slices.Clone(kept[len(kept)-tail:])
-		}
-		cursor = page.GetNextCursor()
-		if page.GetEnd() {
-			return &platformv1.ReadLogsResponse{Entries: kept, NextCursor: cursor, End: true}, nil
-		}
+		kept = lastOf(append(kept, page.GetEntries()...), tail)
 	}
+	cursor := page.GetNextCursor()
+	rest, err := read(cursor, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &platformv1.ReadLogsResponse{Entries: kept, NextCursor: cursor, End: rest.GetEnd() && len(rest.GetEntries()) == 0}, nil
+}
+
+// lastOf gives the last tail of entries in memory of their own, so that the
+// others can be freed; allLogEntries gives them all.
+func lastOf[E any](entries []E, tail int) []E {
+	if tail < 0 || len(entries) <= tail {
+		return entries
+	}
+	return slices.Clone(entries[len(entries)-tail:])
 }
 
 // VMMigrate migrates a VM to destinationHost. Cold migration is always

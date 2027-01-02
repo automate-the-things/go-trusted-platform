@@ -16,6 +16,7 @@ package tenant
 import (
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"time"
 
@@ -82,6 +83,12 @@ func printTenantDetails(printer *cli.Printer, t *sdktenant.Tenant) {
 	printer.PrintKeyValue("Display Name", t.DisplayName)
 	printer.PrintKeyValue("State", formatState(t.State))
 	printer.PrintKeyValue("Isolation Class", formatIsolationClass(t.IsolationClass))
+	if t.VRF != nil {
+		printer.PrintKeyValue("VRF", t.VRF.Name)
+		printer.PrintKeyValue("L3VNI", strconv.FormatUint(uint64(t.VRF.L3VNI), 10))
+	} else {
+		printer.PrintKeyValue("VRF", "none")
+	}
 
 	fmt.Println()
 	printer.PrintKeyValue("Labels", formatLabels(t.Labels))

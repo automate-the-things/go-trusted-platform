@@ -129,9 +129,6 @@ func TestNewTPMDetectorWithLogger(t *testing.T) {
 	if detector == nil {
 		t.Fatal("expected non-nil detector")
 	}
-	if detector.logger != logger {
-		t.Error("expected logger to be set")
-	}
 }
 
 // errFakeTPM is the failure the fake TPM returns when a test arms it.

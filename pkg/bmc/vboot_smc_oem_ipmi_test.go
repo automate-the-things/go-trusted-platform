@@ -486,7 +486,7 @@ func TestIPMIClient_HardwareIdentity(t *testing.T) {
 		if !closedUnderLock {
 			t.Fatal("closed must be visible under openMu after Close")
 		}
-		if err := c.ensureOpen(); !errors.As(err, new(ErrClientClosed)) {
+		if err := c.ensureOpen(context.Background()); !errors.As(err, new(ErrClientClosed)) {
 			t.Fatalf("ensureOpen after Close = %v, want ErrClientClosed", err)
 		}
 		if err := c.ensureRedfishClient(); !errors.As(err, new(ErrClientClosed)) {
@@ -518,7 +518,7 @@ func TestIPMIClient_HardwareIdentity(t *testing.T) {
 			go func() {
 				defer done.Done()
 				start.Wait()
-				_ = c.ensureOpen()
+				_ = c.ensureOpen(context.Background())
 			}()
 			go func() {
 				defer done.Done()
@@ -726,7 +726,7 @@ func TestIPMIClient_HardwareIdentity(t *testing.T) {
 		c.openSession = func(_ context.Context, _ *Config, _ *slog.Logger) (ipmiSession, error) {
 			return nil, errors.New("rmcp+ handshake refused")
 		}
-		if err := c.ensureOpen(); !errors.As(err, new(ErrConnectionFailed)) {
+		if err := c.ensureOpen(context.Background()); !errors.As(err, new(ErrConnectionFailed)) {
 			t.Fatalf("ensureOpen = %v, want ErrConnectionFailed", err)
 		}
 		if id := c.hardwareIdentity(context.Background()); id != (quirks.Identity{}) || c.identity.Load() != nil {

@@ -69,6 +69,7 @@ each advertised `@odata.id` and fails on a 404.
 | GET    | `/redfish/v1/`                                                              | vendor probe (sets `Vendor` + `Oem`) |
 | GET    | `/redfish/v1/Systems`, `/redfish/v1/Chassis`                                | collections (one member each) |
 | GET    | `/redfish/v1/Systems/1`, `/redfish/v1/Chassis/1`                            | hardware identity: `Manufacturer`, `Model`, `PartNumber`, `SerialNumber`, `SKU` |
+| GET    | `/redfish/v1/Systems/1/EthernetInterfaces`, `.../1`, `.../2`                | host network interfaces with their `MACAddress`, the primary first |
 | GET    | `/redfish/v1/Managers`                                                      | collection |
 | GET    | `/redfish/v1/Managers/1`                                                    | manager resource + reset action |
 | POST   | `/redfish/v1/Managers/1/Actions/Manager.Reset`                              | reset ack |

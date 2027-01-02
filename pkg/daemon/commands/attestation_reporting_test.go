@@ -14,28 +14,33 @@
 package commands
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"log/slog"
 	"math/big"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
-
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/daemon"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/reporting"
+	attestationsvc "github.com/jeremyhahn/go-trusted-platform/pkg/attestation/service"
+	attestationstore "github.com/jeremyhahn/go-trusted-platform/pkg/attestation/store"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/config"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
@@ -347,4 +352,226 @@ func reportingTestEKCertPEM(t *testing.T) string {
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	require.NoError(t, err)
 	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+}
+
+// bufferLogger returns a platform logger whose records land in the returned
+// buffer, so a test can assert which branch a void wiring helper took.
+func bufferLogger() (*logging.Logger, *bytes.Buffer) {
+	var buf bytes.Buffer
+	return logging.NewLogger(logging.LevelTrace, &buf), &buf
+}
+
+// dialerCA is the collector's platform CA: the anchor CA of the reporting
+// tests plus the client certificate the dialer presents.
+type dialerCA struct {
+	collectorAnchorCA
+	leaf    *x509.Certificate
+	certErr error
+}
+
+func (c *dialerCA) TLSCertificate(context.Context, *xkmssdk.KeyAttributes) (tls.Certificate, error) {
+	if c.certErr != nil {
+		return tls.Certificate{}, c.certErr
+	}
+	return tls.Certificate{Certificate: [][]byte{c.leaf.Raw}}, nil
+}
+
+func (c *dialerCA) TrustedIntermediate() (*x509.Certificate, error) { return nil, nil }
+
+// collectorApp is a control plane whose collector identity can be built: a
+// TPM IDevID and a CA for the platform anchor, and a key for "default".
+func collectorApp(t *testing.T, certErr error) *app.App {
+	t.Helper()
+	root, key := controlPlaneTestRoot(t)
+	a := &app.App{
+		TPM: &collectorAnchorTPM{idevid: issueCollectorIdentity(t, root, key, "cp.example.internal")},
+		CA: &dialerCA{
+			collectorAnchorCA: collectorAnchorCA{root: root},
+			leaf:              issueCollectorIdentity(t, root, key, "collector.example.internal"),
+			certErr:           certErr,
+		},
+		WebServiceKeyAttributes: map[string]*xkmssdk.KeyAttributes{"default": {}},
+	}
+	a.AttestationConfig.Reporting = &config.ReportingConfig{Enabled: true}
+	return a
+}
+
+func TestCollectorTLSDialer_BuildsTheClientConfig(t *testing.T) {
+	dial, err := collectorTLSDialer(collectorApp(t, nil), nil, quietLogger())
+	require.NoError(t, err)
+
+	cfg, err := dial(context.Background(), reporting.Endpoint{Address: "192.0.2.5:9443", ServerName: "host-05.example.internal"})
+	require.NoError(t, err)
+	assert.Equal(t, "host-05.example.internal", cfg.ServerName)
+	assert.Equal(t, uint16(tls.VersionTLS13), cfg.MinVersion)
+	assert.NotNil(t, cfg.RootCAs, "the node certificate must be verified against the platform anchor")
+	require.Len(t, cfg.Certificates, 1)
+}
+
+func TestCollectorTLSDialer_FailsClosed(t *testing.T) {
+	t.Run("no key for the identity", func(t *testing.T) {
+		a := collectorApp(t, nil)
+		a.WebServiceKeyAttributes = nil
+		_, err := collectorTLSDialer(a, &config.CollectorConfig{Identity: "collector"}, quietLogger())
+		var ident ErrCollectorIdentity
+		require.ErrorAs(t, err, &ident)
+		assert.Contains(t, ident.Error(), `"collector"`)
+	})
+	t.Run("no anchor source", func(t *testing.T) {
+		a := collectorApp(t, nil)
+		a.TPM = nil
+		_, err := collectorTLSDialer(a, nil, quietLogger())
+		var ident ErrCollectorIdentity
+		require.ErrorAs(t, err, &ident)
+	})
+	t.Run("client certificate unavailable", func(t *testing.T) {
+		dial, err := collectorTLSDialer(collectorApp(t, &MessageError{Msg: "key sealed"}), nil, quietLogger())
+		require.NoError(t, err)
+		_, err = dial(context.Background(), reporting.Endpoint{Address: "192.0.2.5:9443"})
+		var ident ErrCollectorIdentity
+		require.ErrorAs(t, err, &ident)
+		assert.Contains(t, ident.Error(), "key sealed")
+	})
+}
+
+func TestInitReportingCollector_StartsAndStops(t *testing.T) {
+	a := collectorApp(t, nil)
+	// No device is enrolled, so no cycle ever resolves a profile: the profile
+	// service only has to exist for the verifier to be built.
+	cfg := &daemon.Config{
+		DeviceService:        &fakeDevices{byID: map[uint64]*entities.Device{}},
+		DeviceProfileService: struct{ device.DeviceProfileService }{},
+	}
+
+	var logs bytes.Buffer
+	rep := initReportingCollector(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)), a, cfg, nil, nil)
+	require.NotNil(t, rep, "an enabled collector with an identity must start: %s", logs.String())
+	t.Cleanup(rep.Stop)
+	require.NotNil(t, rep.Handles)
+	assert.NotNil(t, rep.Handles.Reports)
+	assert.NotNil(t, rep.Handles.Refresher)
+	require.NotNil(t, rep.Rest)
+	assert.NotNil(t, rep.Rest.Reports)
+	assert.NotNil(t, rep.AttestedPeers)
+
+	// The REST surface keeps the collector's cache and refresher whichever
+	// caller policy it ends up with.
+	out := withCollectorSurface(quietLogger(), nil, rep, nil, nil)
+	assert.Equal(t, rep.Rest.Reports, out.Reports)
+	assert.Equal(t, rep.Rest.Refresher, out.Refresher)
+	assert.Nil(t, out.Policy, "no app and no prior surface: no caller policy")
+
+	prior := initCallerPolicyWithPeers(quietLogger(), &app.App{}, nil, nil)
+	require.NotNil(t, prior)
+	kept := withCollectorSurface(quietLogger(), prior, rep, nil, nil)
+	assert.Equal(t, prior.Clock, kept.Clock, "without an app the prior surface's clock is kept")
+	assert.Equal(t, prior.Policy, kept.Policy)
+
+	rebuilt := withCollectorSurface(quietLogger(), nil, rep, &app.App{}, nil)
+	assert.Equal(t, rep.Rest.Reports, rebuilt.Reports)
+}
+
+func TestInitReportingCollector_NoIdentityNoCollector(t *testing.T) {
+	a := collectorApp(t, nil)
+	a.WebServiceKeyAttributes = map[string]*xkmssdk.KeyAttributes{}
+	cfg := &daemon.Config{DeviceService: &fakeDevices{}, DeviceProfileService: struct{ device.DeviceProfileService }{}}
+	var logs bytes.Buffer
+	assert.Nil(t, initReportingCollector(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)), a, cfg, nil, nil))
+	assert.Contains(t, logs.String(), "collector identity unavailable")
+}
+
+// reportingConfigWithProfiles is the daemon config an enabled collector
+// needs: a device service with no enrolled device, and a profile service.
+func reportingConfigWithProfiles() *daemon.Config {
+	return &daemon.Config{
+		DeviceService:        &fakeDevices{byID: map[uint64]*entities.Device{}},
+		DeviceProfileService: struct{ device.DeviceProfileService }{},
+	}
+}
+
+func TestInitReportingCollector_RefusesToStart(t *testing.T) {
+	tests := []struct {
+		name    string
+		cfg     func() *daemon.Config
+		port    int
+		wantLog []string
+	}{
+		{
+			name:    "no profile service, no verifier",
+			cfg:     func() *daemon.Config { return &daemon.Config{DeviceService: &fakeDevices{}} },
+			wantLog: []string{"verifier unavailable", daemon.ErrServiceNotAvailable{Service: "device_profile"}.Error()},
+		},
+		{
+			name:    "a port outside 1..65535, no address resolver",
+			cfg:     reportingConfigWithProfiles,
+			port:    70000,
+			wantLog: []string{"address resolver unavailable", reporting.ErrInvalidPort{Port: 70000}.Error()},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := collectorApp(t, nil)
+			a.AttestationConfig.Reporting.Collector = &config.CollectorConfig{Port: tt.port}
+			var logs bytes.Buffer
+			rep := initReportingCollector(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)), a, tt.cfg(), nil, nil)
+			assert.Nil(t, rep)
+			for _, want := range tt.wantLog {
+				assert.Contains(t, logs.String(), want)
+			}
+			assert.NotContains(t, logs.String(), "collector started")
+		})
+	}
+}
+
+// fileStoreService builds a real attestation service on a file store rooted
+// at root, and returns its report store.
+func fileStoreService(t *testing.T, root string) (*attestationsvc.Service, reporting.Store) {
+	t.Helper()
+	store, err := attestationstore.NewFileStore(root)
+	require.NoError(t, err)
+	svc := attestationsvc.NewService(store)
+	st, ok := svc.Store().(reporting.Store)
+	require.True(t, ok, "the attestation file store persists reports")
+	return svc, st
+}
+
+func TestInitReportingCollector_ServesPersistedReports(t *testing.T) {
+	svc, st := fileStoreService(t, t.TempDir())
+	at := time.Now().Add(-time.Minute)
+	require.NoError(t, st.PutReport(&reporting.Report{
+		DeviceID: "42", Serial: "SN-42", Verified: true, Status: "verified",
+		AttestedAt: at, CollectedAt: at,
+	}))
+
+	// The control plane's own endpoint rides along: it must not stop the start.
+	self := &controlPlaneSelfDevice{DeviceID: "1", Endpoint: reporting.SelfEndpoint{DeviceID: "1"}}
+	var logs bytes.Buffer
+	rep := initReportingCollector(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)),
+		collectorApp(t, nil), reportingConfigWithProfiles(), &attestationServices{Service: svc}, self)
+	require.NotNil(t, rep, "collector must start: %s", logs.String())
+	t.Cleanup(rep.Stop)
+
+	got, ok := rep.Handles.Reports.Report("42")
+	require.True(t, ok, "the report persisted before startup is served")
+	assert.Equal(t, "SN-42", got.Serial)
+	assert.True(t, got.Verified)
+	assert.Contains(t, logs.String(), "persisted_reports=1")
+}
+
+func TestInitReportingCollector_UnreadableStoreStartsEmpty(t *testing.T) {
+	root := t.TempDir()
+	svc, _ := fileStoreService(t, root)
+	// The reports directory is a regular file, so loading it fails.
+	require.NoError(t, os.WriteFile(filepath.Join(root, "reports"), []byte("x"), 0o600))
+
+	var logs bytes.Buffer
+	rep := initReportingCollector(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)),
+		collectorApp(t, nil), reportingConfigWithProfiles(), &attestationServices{Service: svc}, nil)
+	require.NotNil(t, rep, "an unreadable store must not stop the collector: %s", logs.String())
+	t.Cleanup(rep.Stop)
+
+	assert.Contains(t, logs.String(), "persisted reports unavailable")
+	assert.Contains(t, logs.String(), "could not load persisted reports")
+	assert.Empty(t, rep.Handles.Reports.Reports())
+	assert.Contains(t, logs.String(), "persisted_reports=0")
 }
