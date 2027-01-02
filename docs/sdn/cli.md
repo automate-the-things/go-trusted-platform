@@ -168,7 +168,7 @@ platformctl sdn port stats vnet0 --bridge br-tenant-a --output json
 |---|---|---|
 | `--bridge` | string | Bridge ID (required) |
 | `--id` | string | A label for the flow, recorded in its metadata (required) |
-| `--table` | int | Flow table: `0`, `1`, `2`, `3` or `255` (required). See the mapping below |
+| `--table` | int | Flow table: `0`, `1`, `2` or `3` (required). See the table numbers below |
 | `--priority` | int | Flow priority (required) |
 | `--in-port` | int | Match input port |
 | `--dl-src`, `--dl-dst` | string | Match source / destination MAC |
@@ -177,10 +177,20 @@ platformctl sdn port stats vnet0 --bridge br-tenant-a --output json
 | `--action` | string slice | Action type; repeatable: `output`, `normal`, `flood`, `drop`, `set_vlan`, `strip_vlan`, `set_field`, `goto_table`, `controller` |
 | `--action-port` | int | Output port for the action |
 
-**Table numbers.** The daemon installs `--table 0`, `1`, `2` and `3` in Open
-vSwitch tables 1, 2, 3 and 4, and `255` in table 255. Any other number goes to
-Open vSwitch table 0. `flow list` shows the number given to `flow add`;
-`ovs-ofctl dump-flows` shows the Open vSwitch table.
+**Table numbers.** `--table N` is Open vSwitch table N, for `0` to `3`: `flow
+list` and `ovs-ofctl dump-flows` show the same number. `255` is refused, because
+OpenFlow reads table 255 as every table; use `--action drop` to drop traffic.
+Give no other number: `platformctl` sends it as no table, and the daemon puts
+the flow in table 0.
+
+**If you used the old numbers.** Earlier versions installed `--table 0`, `1`,
+`2` and `3` in Open vSwitch tables 1, 2, 3 and 4. To reach the same switch table
+now, add one to the number you gave: `--table 0` becomes `--table 1`, `1`
+becomes `2`, and `2` becomes `3`. Switch table 4, the old `--table 3`, can no
+longer be named. Traffic enters the switch at table 0, so a flow you meant for
+the first table keeps `--table 0` and needs no extra rule to reach it. A flow
+added by an earlier version stays in the table it was installed in: delete it by
+its ID and add it again.
 
 **Actions.** `output` without `--action-port`, `normal` and `flood` all become
 the Open vSwitch `NORMAL` action. The CLI has no flag for a VLAN ID, a field and

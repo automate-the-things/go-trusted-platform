@@ -188,7 +188,7 @@ Options:
   --bridge       Bridge ID (required)
   --id           Required; kept in the flow's metadata only (the flow's
                  ID is the flow-0x<cookie> the add answers)
-  --table        Flow table: 0, 1, 2, 3 or 255 (required)
+  --table        Flow table: 0, 1, 2 or 3 (required)
   --priority     Flow priority (required)
   --in-port      Match on input port
   --dl-src       Match on source MAC
@@ -207,8 +207,9 @@ Examples:
   platformctl sdn flow add --bridge br0 --id fwd-p1 --table 0 --priority 100 --in-port 1 --action output --action-port 2
 ```
 
-Tables 0 to 3 are installed in Open vSwitch tables 1 to 4, and 255 in table 255
-([cli.md §4](cli.md#4-platformctl-sdn-flow)).
+`--table N` is Open vSwitch table N, for 0 to 3. Table 255 takes no flow and is
+refused. Earlier versions put `--table N` in table N + 1: if you relied on that,
+see what to change in [cli.md §4](cli.md#4-platformctl-sdn-flow).
 
 ### Delete Flow
 
