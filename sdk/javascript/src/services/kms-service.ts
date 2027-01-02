@@ -22,6 +22,8 @@ import type {
   EncryptRequest,
   DecryptRequest,
   RewrapRequest,
+  BatchEncryptRequest,
+  BatchDecryptRequest,
   SignRequest,
   VerifyRequest,
   HashRequest,
@@ -43,6 +45,10 @@ import type {
   EncryptResponse,
   DecryptResponse,
   RewrapResponse,
+  BatchEncryptResult,
+  BatchEncryptResponse,
+  BatchDecryptResult,
+  BatchDecryptResponse,
   SignResponse,
   VerifyResponse,
   HashResponse,
@@ -304,6 +310,42 @@ interface WireRewrapResponse {
   nonce?: string;
   timestamp?: number;
 }
+
+/** The batch answers; the webservice and daemon listeners share their shape. */
+interface WireBatchResponse {
+  key_id?: string;
+  key_version?: number;
+  results?: unknown;
+  timestamp?: number;
+}
+
+/**
+ * batchResults reads the results of a batch answer, one for each item in the
+ * order of the request, or undefined when they cannot be attributed to the
+ * items. An item without an id has none on its result either.
+ */
+function batchResults(
+  data: unknown,
+  items: readonly { itemId?: string }[],
+): Record<string, unknown>[] | undefined {
+  const results: unknown = isRecord(data) ? data.results : undefined;
+  if (!Array.isArray(results) || results.length !== items.length) {
+    return undefined;
+  }
+  const read: Record<string, unknown>[] = [];
+  for (const [i, result] of (results as unknown[]).entries()) {
+    if (!isRecord(result) || (result.item_id ?? '') !== (items[i]?.itemId ?? '')) {
+      return undefined;
+    }
+    if (result.error !== undefined && typeof result.error !== 'string') {
+      return undefined;
+    }
+    read.push(result);
+  }
+  return read;
+}
+
+const MALFORMED_BATCH = 'the server answered no result for each item of the batch';
 
 /** HMAC answers of the webservice listener (pkg/webservice/v1/rest/kms/types.go). */
 interface WireHMACResponse {
@@ -678,6 +720,111 @@ export class KMSService extends BaseService {
       destKeyVersion: w.dest_key_version ?? 0,
       ciphertext: w.ciphertext ?? '',
       ...(w.nonce ? { nonce: w.nonce } : {}),
+      timestamp: receivedAt(w.timestamp),
+    }));
+  }
+
+  /**
+   * Encrypt 1 to 100 items under one key in one request (POST /batch-encrypt)
+   *
+   * An item that fails does not fail the batch: its result carries an error.
+   *
+   * @param request - Key and items
+   * @returns One result for each item, in the order of the request
+   */
+  async batchEncrypt(request: BatchEncryptRequest): Promise<ApiResponse<BatchEncryptResponse>> {
+    const resp = await this.client.post<WireBatchResponse>(this.buildUrl('/batch-encrypt'), {
+      key_id: request.keyId,
+      items: request.items.map((item) => ({
+        ...(item.itemId ? { item_id: item.itemId } : {}),
+        plaintext: item.plaintext,
+        ...(item.context ? { context: item.context } : {}),
+      })),
+    });
+    const results: BatchEncryptResult[] = [];
+    if (resp.success) {
+      const wire = batchResults(resp.data, request.items);
+      if (wire === undefined) {
+        return this.refuse('MALFORMED_BATCH', MALFORMED_BATCH);
+      }
+      // A batch in which every item failed used no key version.
+      if (wire.some((r) => !r.error) && !isKeyVersion(resp.data?.key_version)) {
+        return this.refuse('MALFORMED_KEY_VERSION', 'the server answered no usable key version');
+      }
+      for (const [i, { error, ciphertext, nonce }] of wire.entries()) {
+        const itemId = request.items[i]?.itemId;
+        const id = itemId ? { itemId } : {};
+        if (typeof error === 'string' && error !== '') {
+          results.push({ ...id, error });
+          continue;
+        }
+        if (typeof ciphertext !== 'string' || !isWrappedKey(ciphertext)) {
+          return this.refuse('MALFORMED_CIPHERTEXT', `the server answered no base64 ciphertext for item ${i}`);
+        }
+        // Without a nonce it names, the caller cannot open the ciphertext.
+        if (nonce !== undefined && (typeof nonce !== 'string' || !isWrappedKey(nonce))) {
+          return this.refuse('MALFORMED_NONCE', `the server answered a nonce that is not base64 for item ${i}`);
+        }
+        results.push({ ...id, ciphertext, ...(nonce === undefined ? {} : { nonce }) });
+      }
+    }
+    const failureCount = results.filter((r) => r.error !== undefined).length;
+    return mapAnswer(resp, (w) => ({
+      status: okStatus(),
+      keyId: w.key_id ?? request.keyId,
+      keyVersion: w.key_version ?? 0,
+      results,
+      successCount: results.length - failureCount,
+      failureCount,
+      timestamp: receivedAt(w.timestamp),
+    }));
+  }
+
+  /**
+   * Decrypt 1 to 100 items under one key in one request (POST /batch-decrypt)
+   *
+   * An item that fails does not fail the batch: its result carries an error.
+   *
+   * @param request - Key and items
+   * @returns One result for each item, in the order of the request
+   */
+  async batchDecrypt(request: BatchDecryptRequest): Promise<ApiResponse<BatchDecryptResponse>> {
+    const resp = await this.client.post<WireBatchResponse>(this.buildUrl('/batch-decrypt'), {
+      key_id: request.keyId,
+      items: request.items.map((item) => ({
+        ...(item.itemId ? { item_id: item.itemId } : {}),
+        ciphertext: item.ciphertext,
+        ...(item.context ? { context: item.context } : {}),
+        ...(item.nonce ? { nonce: item.nonce } : {}),
+      })),
+    });
+    const results: BatchDecryptResult[] = [];
+    if (resp.success) {
+      const wire = batchResults(resp.data, request.items);
+      if (wire === undefined) {
+        return this.refuse('MALFORMED_BATCH', MALFORMED_BATCH);
+      }
+      for (const [i, { error, plaintext = '' }] of wire.entries()) {
+        const itemId = request.items[i]?.itemId;
+        const id = itemId ? { itemId } : {};
+        if (typeof error === 'string' && error !== '') {
+          results.push({ ...id, error });
+          continue;
+        }
+        // The server leaves an empty plaintext out of the result.
+        if (typeof plaintext !== 'string' || base64ByteLength(plaintext) === undefined) {
+          return this.refuse('MALFORMED_PLAINTEXT', `the server answered no base64 plaintext for item ${i}`);
+        }
+        results.push({ ...id, plaintext });
+      }
+    }
+    const failureCount = results.filter((r) => r.error !== undefined).length;
+    return mapAnswer(resp, (w) => ({
+      status: okStatus(),
+      keyId: w.key_id ?? request.keyId,
+      results,
+      successCount: results.length - failureCount,
+      failureCount,
       timestamp: receivedAt(w.timestamp),
     }));
   }

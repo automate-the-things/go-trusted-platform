@@ -96,6 +96,8 @@ func NewKMSRouter(
 //	POST   /api/v1/kms/encrypt/{name}           - Encrypt
 //	POST   /api/v1/kms/decrypt/{name}           - Decrypt
 //	POST   /api/v1/kms/rewrap                   - Rewrap (key named in the body)
+//	POST   /api/v1/kms/batch-encrypt            - Encrypt up to 100 items (key named in the body)
+//	POST   /api/v1/kms/batch-decrypt            - Decrypt up to 100 items (key named in the body)
 //	POST   /api/v1/kms/sign/{name}              - Sign
 //	POST   /api/v1/kms/verify/{name}            - Verify
 //	POST   /api/v1/kms/hmac/{name}              - HMAC
@@ -171,6 +173,8 @@ func (r *KMSRouter) RegisterRoutes(parent *mux.Router) {
 	crypto("/encrypt/{name}", h.Encrypt, "POST")
 	crypto("/decrypt/{name}", h.Decrypt, "POST")
 	crypto("/rewrap", h.Rewrap, "POST")
+	crypto("/batch-encrypt", h.BatchEncrypt, "POST")
+	crypto("/batch-decrypt", h.BatchDecrypt, "POST")
 	crypto("/sign/{name}", h.Sign, "POST")
 	crypto("/verify/{name}", h.Verify, "POST")
 	crypto("/hmac/{name}/verify", h.VerifyHMAC, "POST")

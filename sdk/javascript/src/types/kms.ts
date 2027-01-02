@@ -347,6 +347,52 @@ export interface RewrapRequest {
 }
 
 /**
+ * One item of a batch encrypt request. The server chooses the nonce.
+ */
+export interface BatchEncryptItem {
+  /** The caller's name for the item, given back on its result */
+  itemId?: string;
+  /** Plaintext data (base64) */
+  plaintext: string;
+  /** Additional authenticated data (base64) */
+  context?: string;
+}
+
+/**
+ * Batch encrypt request: 1 to 100 items under one key
+ */
+export interface BatchEncryptRequest {
+  /** Key ID */
+  keyId: string;
+  /** Items to encrypt */
+  items: BatchEncryptItem[];
+}
+
+/**
+ * One item of a batch decrypt request. The ciphertext names its key version.
+ */
+export interface BatchDecryptItem {
+  /** The caller's name for the item, given back on its result */
+  itemId?: string;
+  /** Ciphertext data (base64) */
+  ciphertext: string;
+  /** Additional authenticated data (base64) */
+  context?: string;
+  /** Nonce (base64), only when batchEncrypt answered one; the web server refuses it */
+  nonce?: string;
+}
+
+/**
+ * Batch decrypt request: 1 to 100 items under one key
+ */
+export interface BatchDecryptRequest {
+  /** Key ID */
+  keyId: string;
+  /** Items to decrypt */
+  items: BatchDecryptItem[];
+}
+
+/**
  * Sign request
  */
 export interface SignRequest {
@@ -668,6 +714,72 @@ export interface RewrapResponse {
   ciphertext: string;
   /** Nonce of the new ciphertext (base64), when the server answers one */
   nonce?: string;
+  /** Timestamp (unix epoch) */
+  timestamp: number;
+}
+
+/**
+ * The result of one batch encrypt item: a ciphertext, or an error
+ */
+export interface BatchEncryptResult {
+  /** The item's name, when the request gave one */
+  itemId?: string;
+  /** Ciphertext (base64), unless the item failed */
+  ciphertext?: string;
+  /** Nonce (base64), when the server answers one */
+  nonce?: string;
+  /** Why the item failed; unset when it succeeded */
+  error?: string;
+}
+
+/**
+ * Batch encrypt response. A batch with failed items is still an answer: read
+ * failureCount, or error on each result.
+ */
+export interface BatchEncryptResponse {
+  /** Operation status */
+  status: KMSStatus;
+  /** Key ID */
+  keyId: string;
+  /** Key version used; 0 when every item failed */
+  keyVersion: number;
+  /** One result for each item, in the order of the request */
+  results: BatchEncryptResult[];
+  /** Number of items that succeeded */
+  successCount: number;
+  /** Number of items that failed */
+  failureCount: number;
+  /** Timestamp (unix epoch) */
+  timestamp: number;
+}
+
+/**
+ * The result of one batch decrypt item: a plaintext, or an error
+ */
+export interface BatchDecryptResult {
+  /** The item's name, when the request gave one */
+  itemId?: string;
+  /** Plaintext (base64), unless the item failed */
+  plaintext?: string;
+  /** Why the item failed; unset when it succeeded */
+  error?: string;
+}
+
+/**
+ * Batch decrypt response. A batch with failed items is still an answer: read
+ * failureCount, or error on each result.
+ */
+export interface BatchDecryptResponse {
+  /** Operation status */
+  status: KMSStatus;
+  /** Key ID */
+  keyId: string;
+  /** One result for each item, in the order of the request */
+  results: BatchDecryptResult[];
+  /** Number of items that succeeded */
+  successCount: number;
+  /** Number of items that failed */
+  failureCount: number;
   /** Timestamp (unix epoch) */
   timestamp: number;
 }

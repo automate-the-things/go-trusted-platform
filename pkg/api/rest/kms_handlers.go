@@ -113,12 +113,16 @@ func (e ErrInvalidNumBytes) Error() string {
 // Constants
 // =============================================================================
 
+// KMSMaxBatchItems is the most items one batch encrypt or batch decrypt
+// request holds, on the daemon's listener and on the web server.
+const KMSMaxBatchItems = 100
+
 const (
 	kmsDefaultLimit   int32 = 50
 	kmsMaxLimit       int32 = 1000
 	kmsRequestTimeout       = 30 * time.Second
 	kmsMaxRandomBytes int32 = 1048576 // 1MB
-	kmsMaxBatchItems  int   = 100     // Maximum items in a batch operation
+	kmsMaxBatchItems  int   = KMSMaxBatchItems
 )
 
 // =============================================================================
