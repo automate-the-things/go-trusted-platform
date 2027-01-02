@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -1112,11 +1113,19 @@ func (b *PreFetchBuilder) downloadPackage(ctx context.Context, pkg *apkPackageEn
 		return verifyPlatformAPK(destPath, pkg)
 	}
 
-	// Check if already downloaded
-	if _, err := os.Stat(destPath); err == nil {
+	// Check if already downloaded. Only a regular file is a package: anything
+	// else would be left out of the index, and the repository would lack it.
+	info, err := os.Lstat(destPath)
+	if err == nil {
+		if !info.Mode().IsRegular() {
+			return &MessageError{Msg: destPath + " exists and is not a regular file"}
+		}
 		b.logger.Debug("[PREFETCH] Package already exists, skipping",
 			"package", pkg.Name)
 		return nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return err
 	}
 
 	// Try main repository first, then community

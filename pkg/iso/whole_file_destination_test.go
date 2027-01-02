@@ -15,8 +15,11 @@ package iso
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -108,4 +111,44 @@ func TestCopyISO_ThroughALink(t *testing.T) {
 	got, err := os.Readlink(link)
 	require.NoError(t, err)
 	assert.Equal(t, target, got)
+}
+
+// Only a regular file counts as a package an earlier build fetched. Anything
+// else of that name would be left out of the index, so it ends the build.
+func TestDownloadPackage_TakesOnlyARegularFileFromTheCache(t *testing.T) {
+	const file = "busybox-1.0-r0.apk"
+	pkg := &apkPackageEntry{Name: "busybox", Version: "1.0-r0"}
+	elsewhere := filepath.Join(t.TempDir(), "other.apk")
+	require.NoError(t, os.WriteFile(elsewhere, []byte("other package"), 0o644))
+
+	for name, tc := range map[string]struct {
+		place   func(path string) error
+		refused bool
+	}{
+		"regular file": {func(path string) error { return os.WriteFile(path, []byte("cached"), 0o644) }, false},
+		"directory":    {func(path string) error { return os.Mkdir(path, 0o755) }, true},
+		"link":         {func(path string) error { return os.Symlink(elsewhere, path) }, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var requests atomic.Int64
+			mirror := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests.Add(1) }))
+			t.Cleanup(mirror.Close)
+			dir := t.TempDir()
+			require.NoError(t, tc.place(filepath.Join(dir, file)))
+			b := NewPreFetchBuilder(&PreFetchConfig{Mirror: mirror.URL, Version: "3.22", Architecture: "x86_64", WorkDir: t.TempDir()}, logging.DefaultLogger())
+
+			err := b.downloadPackage(context.Background(), pkg, dir)
+
+			assert.Zero(t, requests.Load(), "nothing is fetched")
+			assert.Equal(t, []string{file}, dirEntries(t, dir))
+			if !tc.refused {
+				require.NoError(t, err)
+				requireFile(t, filepath.Join(dir, file), "cached")
+				return
+			}
+			var refused *MessageError
+			require.ErrorAs(t, err, &refused)
+			assert.Contains(t, err.Error(), file)
+		})
+	}
 }
