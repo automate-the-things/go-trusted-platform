@@ -33,6 +33,45 @@ func newAliasNodes(t *testing.T) (*quicbaas.MockStorage, nodeServices, nodeServi
 	return storage, newNodeServices(t, storage, "tenant-a", func() {}), newNodeServices(t, storage, "tenant-b", func() {})
 }
 
+// TestTenantTemplates_ADamagedAliasedRecordIsNoMiss damages the record a
+// tenant reads under another tenant's ID. Every call on that ID reports the
+// failed read, and a save stores no second template beside it.
+func TestTenantTemplates_ADamagedAliasedRecordIsNoMiss(t *testing.T) {
+	ctx := context.Background()
+	storage, a, b := newAliasNodes(t)
+	require.NoError(t, a.templates.Save(ctx, &entities.DeviceTemplate{ID: 7, Name: "of a"}))
+	require.NoError(t, b.templates.Save(ctx, &entities.DeviceTemplate{ID: 7, Name: "of b"}))
+
+	rows, _, err := storage.List(ctx, entityDeviceTemplate, 10, "", 0)
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	for _, row := range rows {
+		if row.ID != 7 {
+			storage.SetData(entityDeviceTemplate, row.ID, []byte(`{"tenant_id":"tenant-b","alias_id":7,"name":{}}`))
+		}
+	}
+
+	template := &entities.DeviceTemplate{ID: 7, Name: "again"}
+	_, getErr := b.templates.Get(ctx, 7)
+	_, profileErr := b.templates.ToProfile(ctx, 7, nil)
+	for call, err := range map[string]error{
+		"get": getErr, "profile": profileErr, "save": b.templates.Save(ctx, template),
+		"update": b.templates.Update(ctx, template), "delete": b.templates.Delete(ctx, template),
+	} {
+		var read ErrTenantRecordRead
+		require.ErrorAs(t, err, &read, call)
+		assert.False(t, recordMissing(err), call)
+	}
+	rows, _, err = storage.List(ctx, entityDeviceTemplate, 10, "", 0)
+	require.NoError(t, err)
+	assert.Len(t, rows, 2, "no second template is stored")
+
+	stored, err := a.templates.Get(ctx, 7)
+	require.NoError(t, err, "the other tenant's template is not concerned")
+	assert.Equal(t, "of a", stored.Name)
+	require.NoError(t, b.templates.Save(ctx, &entities.DeviceTemplate{ID: 8, Name: "another"}), "nor is another ID")
+}
+
 // TestTenantTemplates_APickInUseLeavesNoGapInTheIDs verifies that the IDs the
 // platform hands out before and after a save follow each other, whether or not
 // the picked template ID is another tenant's.

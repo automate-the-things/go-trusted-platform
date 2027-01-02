@@ -40,6 +40,7 @@ type tenantTemplateDAO interface {
 	Delete(ctx context.Context, template *entities.DeviceTemplate) error
 	Exclusive(ctx context.Context, fn func(ctx context.Context) error) error
 	LookupTenant(ctx context.Context, id uint64, tenantIDs ...string) (*entities.DeviceTemplate, TenantLookup, error)
+	LookupAlias(ctx context.Context, aliasID uint64, tenantIDs ...string) (*entities.DeviceTemplate, TenantLookup, error)
 	ListTenant(ctx context.Context, tenantIDs ...string) ([]*entities.DeviceTemplate, error)
 }
 
@@ -160,6 +161,55 @@ func TestLookupTenant_FailedReadIsNoMiss(t *testing.T) {
 		_, _, err = store.dao.LookupTenant(context.Background(), 6, recordsTenantA)
 		require.ErrorIs(t, err, errRecordsStore)
 		require.False(t, errors.As(err, &missing), "%v", err)
+	})
+}
+
+// A record is found by the alias its tenant knows it by. Another tenant's
+// alias, and a damaged record of another tenant, are no answer and no error.
+func TestLookupAlias_FindsTheTenantsRecord(t *testing.T) {
+	eachRecordsStore(t, func(t *testing.T, store recordsStore) {
+		saveRecords(t, store.dao,
+			&entities.DeviceTemplate{ID: 1, TenantID: recordsTenantA, Name: "plain"},
+			&entities.DeviceTemplate{ID: 2, TenantID: recordsTenantA, Name: "aliased", AliasID: 7},
+			&entities.DeviceTemplate{ID: 3, TenantID: recordsTenantB, Name: "foreign", AliasID: 8},
+		)
+		store.put(t, 4, `{"id":4,"tenant_id":"tenant-b","name":7,"alias_id":9}`)
+
+		got, owner, err := store.dao.LookupAlias(context.Background(), 7, recordsTenantA)
+		require.NoError(t, err)
+		require.Equal(t, TenantLookupOwn, owner)
+		assert.Equal(t, uint64(2), got.ID)
+		for _, id := range []uint64{1, 2, 8, 9} {
+			_, owner, err := store.dao.LookupAlias(context.Background(), id, recordsTenantA)
+			require.NoError(t, err, "alias %d", id)
+			assert.Equal(t, TenantLookupMissing, owner, "alias %d", id)
+		}
+	})
+}
+
+// A damaged record stored under an alias, one whose alias cannot be read, and
+// a store that does not answer are errors and not a miss.
+func TestLookupAlias_DamagedRecordIsNoMiss(t *testing.T) {
+	for name, damage := range map[string]string{
+		"record": `{"id":4,"tenant_id":"tenant-a","name":7,"alias_id":9}`,
+		"alias":  `{"id":4,"tenant_id":"tenant-a","name":"own","alias_id":"nine"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			eachRecordsStore(t, func(t *testing.T, store recordsStore) {
+				saveRecords(t, store.dao, &entities.DeviceTemplate{ID: 4, TenantID: recordsTenantA, Name: "own", AliasID: 9})
+				store.put(t, 4, damage)
+				_, _, err := store.dao.LookupAlias(context.Background(), 9, recordsTenantA)
+				require.Error(t, err)
+				var missing ErrNotFound
+				require.False(t, errors.As(err, &missing), "%v", err)
+			})
+		})
+	}
+	eachRecordsStore(t, func(t *testing.T, store recordsStore) {
+		saveRecords(t, store.dao, &entities.DeviceTemplate{ID: 4, TenantID: recordsTenantA, Name: "own", AliasID: 9})
+		store.fail(errRecordsStore)
+		_, _, err := store.dao.LookupAlias(context.Background(), 9, recordsTenantA)
+		require.ErrorIs(t, err, errRecordsStore)
 	})
 }
 

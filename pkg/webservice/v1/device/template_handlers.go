@@ -234,14 +234,12 @@ func (s *tenantTemplateService) lookup(ctx context.Context, caller string, id ui
 	if owner == quicbaas.TenantLookupOwn && stored.AliasID == 0 {
 		return stored, nil
 	}
-	own, err := s.ownStored(ctx, caller)
+	stored, owner, err = s.records.LookupAlias(ctx, id, tenantsOf(s.systemTenantID, caller)...)
 	if err != nil {
-		return nil, err
+		return nil, ErrTenantRecordRead{EntityType: entityDeviceTemplate, Cause: err}
 	}
-	for _, template := range own {
-		if template.AliasID == id {
-			return template, nil
-		}
+	if owner == quicbaas.TenantLookupOwn {
+		return stored, nil
 	}
 	return nil, &device.WrappedError{Msg: msg, Err: quicbaas.ErrNotFound{EntityType: entityDeviceTemplate, ID: id}}
 }
