@@ -35,7 +35,8 @@ type FeedEvent struct {
 	// Removed names a route rib no longer holds for the producer.
 	Removed *RouteKey
 	// PreservedLost names a family that was preserved when the producer
-	// registered and no longer is. It never becomes preserved again.
+	// registered and no longer is. It never becomes preserved again. Each
+	// feed names it, one that is opened after the loss behind its snapshot.
 	PreservedLost Family
 }
 
@@ -92,10 +93,10 @@ func (r *RIB) openFeed(p Producer) (*feed, error) {
 	}
 	f.snapshot = append(f.snapshot, FeedEvent{SnapshotEnd: true})
 	if ev := r.evidence[p]; ev != nil {
-		for _, family := range ev.unsent {
+		// A loss queued to an earlier feed may not have reached the producer.
+		for _, family := range ev.lost {
 			f.changes = append(f.changes, FeedEvent{PreservedLost: family})
 		}
-		ev.unsent = nil
 	}
 	r.feeds[f] = struct{}{}
 	return f, nil

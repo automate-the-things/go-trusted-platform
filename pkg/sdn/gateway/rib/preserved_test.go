@@ -18,6 +18,7 @@ import (
 	"maps"
 	"net"
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 
@@ -465,6 +466,84 @@ func TestPreserved_LossIsSentOnceAndNeverTakenBack(t *testing.T) {
 	feed.snapshotEnd()
 	require.NoError(t, l.WithdrawRoutes(BGP, []RouteKey{destKey()}, nil))
 	assert.NotNil(t, feed.read().Removed)
+}
+
+// events is what a feed opened now has waiting after its snapshot.
+func (l *preservedLife) events(f *feed) []FeedEvent {
+	l.t.Helper()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	require.NoError(l.t, f.ended)
+	require.True(l.t, f.snapshot[len(f.snapshot)-1].SnapshotEnd)
+	return slices.Clone(f.changes)
+}
+
+// TestPreserved_ReopenedFeedRepeatsTheLoss: a message that was queued may never
+// have reached the producer, so each new feed has the losses so far.
+func TestPreserved_ReopenedFeedRepeatsTheLoss(t *testing.T) {
+	behind := routeKey(MainTable, announced)
+	open := func(l *preservedLife) *feed {
+		f, err := l.openFeed(BGP)
+		require.NoError(l.t, err)
+		return f
+	}
+	want := []FeedEvent{{PreservedLost: IPv4}}
+	for name, over := range map[string]func(*preservedLife, *feed){
+		"closed before it was read": func(l *preservedLife, f *feed) { l.closeFeed(f) },
+		"ended as the producer was behind": func(l *preservedLife, f *feed) {
+			l.mu.Lock()
+			l.feedBound = 1
+			l.mu.Unlock()
+			_, err := l.AddRoutes(BGP, []Route{advertised(dest6, "2001:db8::2")}, nil)
+			require.NoError(l.t, err)
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			var behind *ErrFeedBehind
+			require.ErrorAs(l.t, f.ended, &behind)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := inSync(t)
+			l.lose()
+			require.Len(t, l.register().Preserved, 2)
+			first := open(l)
+			assert.Empty(t, l.events(first))
+			l.preservedNow(told(true, behind))
+			require.Equal(t, want, l.events(first))
+			over(l, first)
+			second := open(l)
+			assert.Equal(t, want, l.events(second))
+			l.closeFeed(second)
+			assert.Equal(t, want, l.events(open(l)))
+		})
+	}
+
+	t.Run("lost with no feed open", func(t *testing.T) {
+		l := inSync(t)
+		l.lose()
+		require.Len(t, l.register().Preserved, 2)
+		l.preservedNow(told(true, behind))
+		first := open(l)
+		assert.Equal(t, want, l.events(first))
+		l.closeFeed(first)
+		assert.Equal(t, want, l.events(open(l)))
+	})
+	t.Run("lost before the registration", func(t *testing.T) {
+		l := inSync(t)
+		l.lose()
+		l.preservedNow(told(true, behind))
+		// The answer to the registration said so.
+		require.Equal(t, []Family{IPv6}, l.register().Preserved)
+		assert.Empty(t, l.events(open(l)))
+	})
+	t.Run("in sync again", func(t *testing.T) {
+		l := inSync(t)
+		l.lose()
+		require.Len(t, l.register().Preserved, 2)
+		l.preservedNow(told(true, behind))
+		l.sync(announced)
+		assert.Empty(t, l.events(open(l)))
+	})
 }
 
 // TestPreserved_WithdrawalOfItsOwnIsNoLoss: the producer's requests take

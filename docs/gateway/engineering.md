@@ -2139,8 +2139,9 @@ producer's loss to its registration (`preserved.go`).
 
 `rib` keeps this in memory only and writes none of it to its record. If a
 preserved family changes after the registration, the feed carries
-`preserved_lost` with the family, once. A loss before the feed is open follows
-the snapshot. What the producer sends itself is no loss, and neither is the
+`preserved_lost` with the family, once. Every feed the producer opens until its
+next `EndOfSync` names each such family again, right after the snapshot, because
+a message of an earlier feed may not have reached it. What the producer sends itself is no loss, and neither is the
 withdrawal of a route it had learned: `rib` watches that place until the kernel
 has given the route up. The places behind an originated prefix stay watched
 whatever the producer withdraws, and a withdrawal that changes the kernel's
