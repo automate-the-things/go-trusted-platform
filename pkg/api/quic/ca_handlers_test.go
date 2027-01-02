@@ -65,11 +65,15 @@ func newMockCertStore() *mockCertStore {
 }
 
 func (m *mockCertStore) GetCertificate(cn string) (*x509.Certificate, error) {
-	cert, ok := m.certificates[cn]
-	if !ok {
-		return nil, ErrCACertNotFound{Serial: cn}
+	if cert, ok := m.certificates[cn]; ok {
+		return cert, nil
 	}
-	return cert, nil
+	for _, cert := range m.certificates {
+		if cert.Subject.CommonName == cn {
+			return cert, nil
+		}
+	}
+	return nil, ErrCACertNotFound{Serial: cn}
 }
 
 func (m *mockCertStore) StoreCertificate(cert *x509.Certificate) error {

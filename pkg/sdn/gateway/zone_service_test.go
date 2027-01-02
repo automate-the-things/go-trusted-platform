@@ -456,6 +456,31 @@ func TestZoneService_Delete(t *testing.T) {
 	require.True(t, errors.As(err, &nf))
 }
 
+// TestZoneService_Create_AfterABuiltinWasDeleted: an optional built-in that
+// was deleted is created again with the policy given, and can be deleted
+// once more.
+func TestZoneService_Create_AfterABuiltinWasDeleted(t *testing.T) {
+	svc, _ := newEnvZoneService(t, []zone.ZoneConfig{labZone()})
+	ctx := context.Background()
+	before := svc.ZoneIndex()[zone.ZoneBackup]
+	for range 2 {
+		_, err := svc.Delete(ctx, zone.ZoneBackup)
+		require.NoError(t, err)
+
+		rec, restart, err := svc.Create(ctx, zone.ZoneConfig{Name: zone.ZoneBackup, Isolate: true})
+		require.NoError(t, err)
+		assert.True(t, restart)
+		assert.Equal(t, before.Offset, rec.Config.Offset, "a built-in keeps its offset")
+		assert.True(t, rec.Config.Isolate)
+		require.NotNil(t, rec.Numbering)
+		assert.Contains(t, svc.ZoneIndex(), zone.Zone("lab"), "the other entries stay")
+	}
+
+	_, _, err := svc.Create(ctx, zone.ZoneConfig{Name: zone.ZoneBackup})
+	var exists ErrZoneAlreadyExists
+	require.True(t, errors.As(err, &exists), "got %v", err)
+}
+
 // TestZoneService_List_FilterByLifecycleRole returns only the holder of a
 // lifecycle role.
 func TestZoneService_List_FilterByLifecycleRole(t *testing.T) {

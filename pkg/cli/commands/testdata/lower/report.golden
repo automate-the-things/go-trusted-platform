@@ -1,0 +1,1171 @@
+# What a command of platformctl has and the lower command of its name lacks.
+# Written by TestLowerCompare_ReportsWhatACopyHasAndTheLowerHasNot with -update-lower; review the diff.
+# Not compared: the flags of the program itself, tables and other text, the text of errors, and what a line says.
+# build tags: codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
+# quicbaas: github.com/jeremyhahn/go-quicbaas v0.16.182-alpha
+# xkmsctl: github.com/jeremyhahn/go-xkms v0.70.194-alpha
+# qrdb: github.com/jeremyhahn/go-qrdb v0.59.164-alpha
+
+platformctl acme renew = quicbaas acme renew
+  lacks arguments "" (takes 0+): below "<cert-url>" (takes 1)
+  lacks flag --authz string
+  lacks flag --ca-cert string
+  lacks flag --challenge string
+  lacks flag --cn string
+  lacks flag --country string
+  lacks flag --directory string
+  lacks flag --email string
+  lacks flag --locality string
+  lacks flag --organization string
+  lacks flag --organizational-unit string
+  lacks flag --postal-code string
+  lacks flag --province string
+  lacks flag --sans-dns stringArray
+  lacks flag --sans-email stringArray
+  lacks flag --sans-ip stringArray
+  lacks flag --street-address string
+
+platformctl auth factor add = quicbaas auth factor add
+  lacks flag --reader string
+  lacks output enrolled_at enrollment_id factor_name label revoked_id tenant_id user_id: below prints no JSON or YAML
+
+platformctl auth factor add = xkmsctl auth factor add
+  lacks flag --tenant string
+  lacks output enrolled_at enrollment_id factor_name label revoked_id tenant_id user_id: below prints no JSON or YAML
+
+platformctl auth factor add = qrdb auth factor add
+  lacks flag --tenant string
+  lacks output enrolled_at enrollment_id factor_name revoked_id tenant_id
+
+platformctl auth factor list = quicbaas auth factor list
+  lacks output enrollments[].enrolled_at enrollments[].enrollment_id enrollments[].factor_name enrollments[].metadata{} enrollments[].revoked_at enrollments[].tenant_id enrollments[].user_id total: below prints no JSON or YAML
+
+platformctl auth factor list = xkmsctl auth factor list
+  lacks output enrollments[].enrolled_at enrollments[].enrollment_id enrollments[].factor_name enrollments[].metadata{} enrollments[].revoked_at enrollments[].tenant_id enrollments[].user_id total: below prints no JSON or YAML
+
+platformctl auth factor list = qrdb auth factor list
+  lacks output enrollments[].enrolled_at enrollments[].enrollment_id enrollments[].factor_name enrollments[].metadata{} enrollments[].revoked_at enrollments[].tenant_id enrollments[].user_id
+
+platformctl auth factor relabel = quicbaas auth factor relabel
+  equal
+
+platformctl auth factor relabel = xkmsctl auth factor relabel
+  equal
+
+platformctl auth factor relabel = qrdb auth factor relabel
+  equal
+
+platformctl auth factor remove = quicbaas auth factor remove
+  equal
+
+platformctl auth factor remove = xkmsctl auth factor remove
+  equal
+
+platformctl auth factor remove = qrdb auth factor remove
+  equal
+
+platformctl auth factor rotate = quicbaas auth factor rotate
+  lacks flag --reader string
+  lacks output enrolled_at enrollment_id factor_name label revoked_id tenant_id user_id: below prints no JSON or YAML
+
+platformctl auth factor rotate = xkmsctl auth factor rotate
+  lacks flag --tenant string
+  lacks output enrolled_at enrollment_id factor_name label revoked_id tenant_id user_id: below prints no JSON or YAML
+
+platformctl auth factor rotate = qrdb auth factor rotate
+  lacks flag --tenant string
+  lacks output enrolled_at enrollment_id factor_name revoked_id tenant_id
+
+platformctl auth login = quicbaas auth login
+  lacks flag --reader string
+  lacks flag --rp-id string
+  lacks default "" of --tenant: below "system"
+
+platformctl auth login = xkmsctl auth login
+  lacks flag --client-cert string
+  lacks flag --device string
+  lacks flag --factor string
+  lacks flag --pin string
+  lacks flag --reader string
+  lacks flag --rp-id string
+  lacks flag --save-token bool
+  lacks flag --slot string
+  lacks flag --tenant string
+  lacks flag --token-path string
+  lacks flag --username string
+
+platformctl auth login = qrdb auth login
+  lacks flag --client-cert string
+  lacks flag --device string
+  lacks flag --factor string
+  lacks flag --pin string
+  lacks flag --reader string
+  lacks flag --rp-id string
+  lacks flag --save-token bool
+  lacks flag --slot string
+  lacks flag --tenant string
+  lacks flag --token-path string
+  lacks flag --username string
+
+platformctl barrier init = quicbaas barrier init
+  lacks default "" of --barrier-strategy: below "passphrase"
+  lacks flag --so-pin string
+  lacks flag --user-pin string
+  lacks output ok strategy: below prints no JSON or YAML
+
+platformctl barrier init = qrdb barrier init
+  lacks default "" of --barrier-strategy: below "passphrase"
+  lacks flag --so-pin string
+  lacks flag --user-pin string
+  lacks output ok strategy: below prints no JSON or YAML
+
+platformctl barrier init-shamir = qrdb barrier init-shamir
+  lacks flag --passphrase string
+  lacks flag --so-pin string
+  lacks flag --user-pin string
+  lacks a call without --threshold, which is required below
+  lacks a call without --total, which is required below
+
+platformctl barrier recovery generate = quicbaas barrier recovery generate
+  lacks flag --so-pin string
+
+platformctl barrier recovery generate = qrdb barrier recovery generate
+  lacks flag --so-pin string
+  lacks flag --total int
+  lacks a call without --threshold, which is required below
+
+platformctl barrier recovery recover = quicbaas barrier recovery recover
+  lacks flag --share as stringArray: below stringSlice
+  lacks output ok shares_submitted: below prints no JSON or YAML
+
+platformctl barrier rekey = quicbaas barrier rekey
+  lacks flag --so-pin string
+
+platformctl barrier rekey = qrdb barrier rekey
+  lacks flag --so-pin string
+  lacks flag --total int
+  lacks a call without --threshold, which is required below
+  lacks output share_count threshold total_shares
+
+platformctl barrier seal = quicbaas barrier seal
+  lacks output ok sealed: below prints no JSON or YAML
+
+platformctl barrier seal = qrdb barrier seal
+  lacks output ok sealed: below prints no JSON or YAML
+
+platformctl barrier status = quicbaas barrier status
+  lacks output shamir_threshold shamir_total
+
+platformctl barrier status = qrdb barrier status
+  equal
+
+platformctl barrier unseal = quicbaas barrier unseal
+  lacks output ok: below prints no JSON or YAML
+
+platformctl barrier unseal = qrdb barrier unseal
+  lacks output ok: below prints no JSON or YAML
+
+platformctl barrier unseal-shares = quicbaas barrier unseal-shares
+  lacks flag --share as stringArray: below stringSlice
+  lacks output ok shares_submitted: below prints no JSON or YAML
+
+platformctl bootstrap auto = quicbaas bootstrap auto
+  equal
+
+platformctl bootstrap auto = xkmsctl bootstrap auto
+  equal
+
+platformctl bootstrap auto = qrdb bootstrap auto
+  equal
+
+platformctl bootstrap dane = quicbaas bootstrap dane
+  equal
+
+platformctl bootstrap dane = xkmsctl bootstrap dane
+  lacks the command itself: below it is a group
+
+platformctl bootstrap dane = qrdb bootstrap dane
+  equal
+
+platformctl bootstrap direct = quicbaas bootstrap direct
+  lacks flag --bundle string
+  lacks flag --cert-path string
+  lacks flag --install-to-system-trust bool
+
+platformctl bootstrap direct = xkmsctl bootstrap direct
+  lacks flag --cert-path string
+  lacks flag --install-to-system-trust bool
+
+platformctl bootstrap direct = qrdb bootstrap direct
+  lacks flag --bundle string
+  lacks flag --cert-path string
+  lacks flag --install-to-system-trust bool
+
+platformctl bootstrap noise = quicbaas bootstrap noise
+  equal
+
+platformctl bootstrap noise = xkmsctl bootstrap noise
+  lacks the command itself: below it is a group
+
+platformctl bootstrap noise = qrdb bootstrap noise
+  equal
+
+platformctl bootstrap spki = quicbaas bootstrap spki
+  equal
+
+platformctl bootstrap spki = xkmsctl bootstrap spki
+  lacks the command itself: below it is a group
+
+platformctl bootstrap spki = qrdb bootstrap spki
+  equal
+
+platformctl ca bundle = quicbaas ca bundle
+  lacks flag --intermediates bool
+  lacks flag -o of --output
+  lacks default "" of --output: below "table"
+  lacks output cert_count output success
+
+platformctl ca bundle = xkmsctl ca bundle
+  lacks flag --intermediates bool
+  lacks default "" of --output: below "text"
+  lacks output cert_count output success
+
+platformctl ca bundle = qrdb ca bundle
+  lacks flag --intermediates bool
+  lacks flag -o of --output
+  lacks default "" of --output: below "table"
+  lacks output cert_count output success
+
+platformctl ca certificate = xkmsctl ca certificate
+  lacks flag --der bool
+  lacks flag --pem bool
+  lacks output der fingerprint_sha256 key_algorithm pem sans.dns_names[] sans.email_addresses[] sans.ip_addresses[] serial signature_algorithm subject.common_name subject.organization
+  not compared: meaning of the arguments: here "[serial]", below ""
+
+platformctl ca crl = xkmsctl ca crl
+  lacks flag --entries bool
+  lacks output data last_update next_update revoked_certs[].reason revoked_certs[].revocation_time revoked_certs[].serial revoked_count
+
+platformctl ca export-bundle = quicbaas ca export-bundle
+  lacks arguments "" (takes 0+): below "<path>" (takes 1)
+  lacks flag --intermediates bool
+  lacks flag -o of --output
+  lacks default "" of --output: below "table"
+  lacks output cert_count output success: below prints no JSON or YAML
+
+platformctl ca export-bundle = qrdb ca export-bundle
+  lacks flag --intermediates bool
+  lacks flag -o of --output
+  lacks default "" of --output: below "table"
+  lacks a call without --cert-pem, which is required below
+  lacks a call without --key-pem, which is required below
+  lacks a call without --out, which is required below
+  lacks a call without --passphrase, which is required below
+  lacks output cert_count output success: below prints no JSON or YAML
+
+platformctl ca info = quicbaas ca info
+  lacks output default_algorithm default_validity_days intermediates[].common_name intermediates[].issuer intermediates[].key_algorithm intermediates[].not_after intermediates[].not_before intermediates[].serial intermediates[].status is_initialized is_intermediate key_stores[].available key_stores[].capabilities[] key_stores[].type root_cert.common_name root_cert.issuer root_cert.key_algorithm root_cert.not_after root_cert.not_before root_cert.serial root_cert.status
+
+platformctl ca info = qrdb ca info
+  lacks output common_name default_algorithm default_validity_days intermediates[].common_name intermediates[].issuer intermediates[].key_algorithm intermediates[].not_after intermediates[].not_before intermediates[].serial intermediates[].status is_initialized is_intermediate key_stores[].available key_stores[].capabilities[] key_stores[].type root_cert.common_name root_cert.issuer root_cert.key_algorithm root_cert.not_after root_cert.not_before root_cert.serial root_cert.status
+
+platformctl ca issue = quicbaas ca issue
+  lacks flag --ext-key-usage string
+  lacks flag --key-usage string
+  lacks flag --sans-dns string
+  lacks flag --sans-email string
+  lacks flag --sans-ips string
+  lacks flag --valid-days int
+  lacks output certificate.der certificate.fingerprint_sha256 certificate.is_ca certificate.issuer certificate.key_algorithm certificate.not_after certificate.not_before certificate.pem certificate.sans.dns_names[] certificate.sans.email_addresses[] certificate.sans.ip_addresses[] certificate.serial certificate.signature_algorithm certificate.status certificate.subject.common_name certificate.subject.organization
+  not compared: meaning of the arguments: here "[cn] [store] [algorithm]", below ""
+
+platformctl ca issue = xkmsctl ca issue
+  lacks flag --ext-key-usage string
+  lacks flag --key-size int
+  lacks flag --key-usage string
+  lacks flag --sans-dns string
+  lacks flag --sans-email string
+  lacks flag --sans-ips string
+  lacks flag --valid-days int
+  lacks a call without --cn, which is required below
+  lacks output certificate.der certificate.fingerprint_sha256 certificate.is_ca certificate.issuer certificate.key_algorithm certificate.not_after certificate.not_before certificate.pem certificate.sans.dns_names[] certificate.sans.email_addresses[] certificate.sans.ip_addresses[] certificate.serial certificate.signature_algorithm certificate.status certificate.subject.common_name certificate.subject.organization
+  not compared: meaning of the arguments: here "[cn] [store] [algorithm]", below ""
+
+platformctl ca issue = qrdb ca issue
+  lacks arguments "[cn] [store] [algorithm]" (takes 3): below "" (takes 0)
+  lacks flag --ext-key-usage string
+  lacks flag --key-size int
+  lacks flag --key-usage string
+  lacks flag --sans-dns string
+  lacks flag --sans-email string
+  lacks flag --sans-ips string
+  lacks flag --valid-days int
+  lacks a call without --username, which is required below
+  lacks output certificate.der certificate.fingerprint_sha256 certificate.is_ca certificate.issuer certificate.key_algorithm certificate.not_after certificate.not_before certificate.pem certificate.sans.dns_names[] certificate.sans.email_addresses[] certificate.sans.ip_addresses[] certificate.serial certificate.signature_algorithm certificate.status certificate.subject.common_name certificate.subject.organization
+
+platformctl ca list = quicbaas ca list
+  lacks flag --issuer string
+  lacks flag --page uint32
+  lacks flag --page-size uint32
+  lacks flag --status string
+  lacks output certificates[].key_algorithm certificates[].serial certificates[].status page total_items total_pages
+
+platformctl ca list = qrdb ca list
+  lacks flag --issuer string
+  lacks flag --page uint32
+  lacks flag --page-size uint32
+  lacks flag --status string
+  lacks output certificates[].common_name certificates[].issuer certificates[].key_algorithm certificates[].not_after certificates[].not_before certificates[].serial certificates[].status page total_items total_pages
+
+platformctl ca revoke = quicbaas ca revoke
+  lacks flag --delete-keys bool
+  lacks flag --reason string
+  lacks output message reason revoked_at serial
+  not compared: meaning of the arguments: here "[serial]", below "<serial>"
+
+platformctl ca revoke = xkmsctl ca revoke
+  lacks flag --delete-keys bool
+  lacks flag --reason as string: below int
+  lacks default "unspecified" of --reason: below "0"
+  lacks a call without --serial, which is required below
+  lacks output reason revoked_at serial success
+  not compared: meaning of the arguments: here "[serial]", below ""
+
+platformctl ca revoke = qrdb ca revoke
+  lacks arguments "[serial]" (takes 1): below "" (takes 0)
+  lacks flag --delete-keys bool
+  lacks flag --reason string
+  lacks a call without --serial, which is required below
+  lacks output message reason revoked_at serial success: below prints no JSON or YAML
+
+platformctl ca sign-csr = xkmsctl ca sign-csr
+  lacks flag --out string
+  lacks flag --valid-days int
+  lacks a call without --csr, which is required below
+  lacks output certificate.der certificate.fingerprint_sha256 certificate.is_ca certificate.issuer certificate.key_algorithm certificate.not_after certificate.not_before certificate.pem certificate.sans.dns_names[] certificate.sans.email_addresses[] certificate.sans.ip_addresses[] certificate.serial certificate.signature_algorithm certificate.status certificate.subject.common_name certificate.subject.organization
+  not compared: meaning of the arguments: here "[csr-file]", below ""
+
+platformctl cache clear = quicbaas cache clear
+  lacks flag --all bool
+  lacks flag --entity-type string
+
+platformctl cache config = quicbaas cache config
+  equal
+
+platformctl cache stats = quicbaas cache stats
+  lacks flag --entity-type string
+  lacks output evictions hit_rate hits max_size misses size
+
+platformctl ceremony claim-cert = quicbaas ceremony claim-cert
+  equal
+
+platformctl ceremony claim-share = quicbaas ceremony claim-share
+  equal
+
+platformctl ceremony sign-csr = quicbaas ceremony sign-csr
+  lacks flag --csr-file string
+  lacks output certificate chain: below prints no JSON or YAML
+
+platformctl ceremony sign-csr = qrdb ceremony sign-csr
+  lacks flag --so-pin string
+  lacks a call without --csr-file, which is required below
+  lacks a call without --role, which is required below
+  lacks a call without --username, which is required below
+  lacks output certificate chain
+
+platformctl ceremony status = quicbaas ceremony status
+  lacks output ceremony_id initialized_at officers_enrolled officers_required threshold
+
+platformctl ceremony status = qrdb ceremony status
+  lacks output ceremony_id initialized_at officers_enrolled officers_required threshold
+
+platformctl credential list = quicbaas credential list
+  equal
+
+platformctl credential list = xkmsctl credential list
+  equal
+
+platformctl credential list = qrdb credential list
+  equal
+
+platformctl credential rotate = quicbaas credential rotate
+  lacks arguments "" (takes 0+): below "<name>" (takes 1)
+
+platformctl credential rotate = xkmsctl credential rotate
+  equal
+
+platformctl credential rotate = qrdb credential rotate
+  lacks arguments "" (takes 0+): below "<name>" (takes 1)
+  lacks a call without --value, which is required below
+
+platformctl credential submit = quicbaas credential submit
+  lacks arguments "" (takes 0+): below "<name>" (takes 1)
+
+platformctl credential submit = xkmsctl credential submit
+  equal
+
+platformctl credential submit = qrdb credential submit
+  lacks arguments "" (takes 0+): below "<name>" (takes 1)
+  lacks a call without --value, which is required below
+
+platformctl fido2 authenticate = xkmsctl fido2 authenticate
+  lacks a call without --credential-id, which is required below
+  lacks a call without --salt, which is required below
+  lacks output authenticated counter
+
+platformctl fido2 info = xkmsctl fido2 info
+  lacks output info.aaguid info.device.id info.device.manufacturer info.device.path info.device.product info.device.product_id info.device.vendor_id info.extensions[] info.firmware_version info.max_msg_size info.options{}
+
+platformctl fido2 list-devices = xkmsctl fido2 list-devices
+  lacks output devices[].id devices[].manufacturer devices[].path devices[].product devices[].product_id devices[].vendor_id
+
+platformctl fido2 register = xkmsctl fido2 register
+  lacks arguments "" (takes 0+): below "<username>" (takes 1)
+  lacks flag --require-pin bool
+  lacks flag --require-uv bool
+  lacks flag --role string
+  lacks default "" of --rp-id: below "go-xkms"
+  lacks flag --username string
+  lacks output public_key_pem
+
+platformctl fido2 wait-device = xkmsctl fido2 wait-device
+  lacks flag --timeout as int32: below duration
+  lacks default "0" of --timeout: below "1m0s"
+  lacks output device.id device.manufacturer device.path device.product device.product_id device.vendor_id
+
+platformctl health = qrdb admin health
+  lacks flag --detailed bool
+  lacks output components[].message components[].name components[].status
+
+platformctl iam app delete = quicbaas iam app delete
+  lacks arguments "<tenant-id> <client-id>" (takes 2): below "<client-id>" (takes 1)
+  lacks output message success: below prints no JSON or YAML
+
+platformctl iam app get = quicbaas iam app get
+  lacks arguments "<tenant-id> <client-id>" (takes 2): below "<client-id>" (takes 1)
+
+platformctl iam app list = quicbaas iam app list
+  lacks flag --page uint32
+  lacks flag --page-size uint32
+  lacks default "" of --tenant: below "system"
+  lacks output apps[].client_id apps[].client_secret apps[].created_at apps[].grant_types[] apps[].name apps[].redirect_uris[] apps[].resource_prefix apps[].response_types[] apps[].tenant_id apps[].updated_at total
+
+platformctl iam app register = quicbaas iam app register
+  lacks flag --grant-types string
+  lacks flag --redirect-uris as string: below stringSlice
+  lacks default "" of --redirect-uris: below "[]"
+  lacks flag --response-types string
+  lacks default "" of --tenant: below "system"
+  lacks a call without --name, which is required below
+
+platformctl iam app rotate-secret = quicbaas iam app rotate-secret
+  lacks arguments "<tenant-id> <client-id>" (takes 2): below "<client-id>" (takes 1)
+  lacks output name
+
+platformctl iam app update = quicbaas iam app update
+  lacks arguments "" (takes 0+): below "<client-id>" (takes 1)
+  lacks flag --client-id string
+  lacks flag --grant-types string
+  lacks flag --redirect-uris as string: below stringSlice
+  lacks default "" of --redirect-uris: below "[]"
+  lacks flag --resource-prefix string
+  lacks flag --response-types string
+  lacks default "" of --tenant: below "system"
+
+platformctl iam policy delete = quicbaas iam policy delete
+  lacks arguments "<tenant-id> <policy-name>" (takes 2): below "<name>" (takes 1)
+  lacks output message success: below prints no JSON or YAML
+
+platformctl iam policy get = quicbaas iam policy get
+  lacks arguments "<tenant-id> <policy-name>" (takes 2): below "<name>" (takes 1)
+
+platformctl iam policy list = quicbaas iam policy list
+  lacks flag --page uint32
+  lacks flag --page-size uint32
+  lacks default "" of --tenant: below "system"
+  lacks output policies[].created_at policies[].description policies[].labels{} policies[].name policies[].priority policies[].spec_yaml policies[].tenant_id policies[].updated_at total
+
+platformctl iam policy test = quicbaas iam policy test
+  lacks flag --context string
+  lacks flag --groups string
+  lacks flag --roles string
+  lacks default "" of --tenant: below "system"
+  lacks a call without --action, which is required below
+  lacks a call without --resource, which is required below
+  lacks a call without --subject, which is required below
+  lacks output matched_policy matched_rule
+
+platformctl iam policy update = quicbaas iam policy update
+  lacks flag --description string
+  lacks flag --labels string
+  lacks flag --name string
+  lacks flag --priority int32
+  lacks default "" of --tenant: below "system"
+  lacks a call without --file, which is required below
+
+platformctl iam policy validate = quicbaas iam policy validate
+  lacks default "" of --tenant: below "system"
+  lacks a call without --file, which is required below
+  lacks output errors[] valid: below prints no JSON or YAML
+
+platformctl iam role create = quicbaas iam role create
+  lacks flag -d of --description
+  lacks flag -n of --name
+  lacks flag --permissions stringSlice
+  lacks flag -t of --tenant
+  lacks default "" of --tenant: below "system"
+  lacks a call without --name, which is required below
+  not compared: meaning of the arguments: here "<role-id>", below "<id>"
+
+platformctl iam role delete = quicbaas iam role delete
+  lacks arguments "<tenant-id> <role-id>" (takes 2): below "<id>" (takes 1)
+  lacks output message success: below prints no JSON or YAML
+
+platformctl iam role get = quicbaas iam role get
+  lacks arguments "<tenant-id> <role-id>" (takes 2): below "<id>" (takes 1)
+
+platformctl iam role list = quicbaas iam role list
+  lacks flag --page uint32
+  lacks flag --page-size uint32
+  lacks flag -t of --tenant
+  lacks default "" of --tenant: below "system"
+  lacks output roles[].created_at roles[].description roles[].id roles[].name roles[].permissions[] roles[].tenant_id roles[].updated_at total
+
+platformctl iam role update = quicbaas iam role update
+  lacks flag -d of --description
+  lacks flag -n of --name
+  lacks flag --permissions stringSlice
+  lacks flag -t of --tenant
+  lacks default "" of --tenant: below "system"
+  lacks output created_at description id name permissions[] tenant_id updated_at: below prints no JSON or YAML
+  not compared: meaning of the arguments: here "<role-id>", below "<id>"
+
+platformctl iam tenant create = quicbaas iam tenant create
+  lacks arguments "" (takes 0+): below "<id>" (takes 1)
+  lacks flag --id string
+  lacks flag --max-users as int32: below int
+  lacks a call without --name, which is required below
+  lacks output settings.max_users settings.mfa_required
+
+platformctl iam tenant delete = quicbaas iam tenant delete
+  lacks output message success: below prints no JSON or YAML
+  not compared: meaning of the arguments: here "<tenant-id>", below "<id>"
+
+platformctl iam tenant get = quicbaas iam tenant get
+  lacks output settings.max_users settings.mfa_required
+  not compared: meaning of the arguments: here "<tenant-id>", below "<id>"
+
+platformctl iam tenant list = quicbaas iam tenant list
+  lacks flag --page uint32
+  lacks flag --page-size uint32
+  lacks output tenants[].created_at tenants[].id tenants[].name tenants[].settings.max_users tenants[].settings.mfa_required tenants[].updated_at total
+
+platformctl iam tenant update = quicbaas iam tenant update
+  lacks arguments "" (takes 0+): below "<id>" (takes 1)
+  lacks flag --id string
+  lacks flag --max-users as int32: below int
+  lacks default "0" of --max-users: below "-1"
+  lacks output settings.max_users settings.mfa_required
+
+platformctl iam user create = quicbaas iam user create
+  lacks arguments "" (takes 0+): below "<email>" (takes 1)
+  lacks flag --attributes string
+  lacks flag --email string
+  lacks flag --groups string
+  lacks flag --roles as string: below stringSlice
+  lacks default "" of --roles: below "[]"
+  lacks default "" of --tenant: below "system"
+  lacks a call without --name, which is required below
+  lacks output attributes{} groups[] last_auth mfa_verified name
+
+platformctl iam user delete = quicbaas iam user delete
+  lacks arguments "<tenant-id> <user-id>" (takes 2): below "<user-id>" (takes 1)
+  lacks output message success: below prints no JSON or YAML
+
+platformctl iam user get = quicbaas iam user get
+  lacks arguments "<tenant-id> <user-id>" (takes 2): below "<user-id>" (takes 1)
+  lacks output attributes{} groups[] last_auth mfa_verified name
+
+platformctl iam user list = quicbaas iam user list
+  lacks flag --email string
+  lacks flag --group string
+  lacks flag --page uint32
+  lacks flag --page-size uint32
+  lacks default "" of --tenant: below "system"
+  lacks output total users[].attributes{} users[].created_at users[].email users[].groups[] users[].id users[].last_auth users[].mfa_verified users[].name users[].roles[] users[].tenant_id users[].updated_at
+
+platformctl iam user update = quicbaas iam user update
+  lacks arguments "" (takes 0+): below "<user-id>" (takes 1)
+  lacks flag --attributes string
+  lacks flag --email string
+  lacks flag --groups string
+  lacks flag --roles as string: below stringSlice
+  lacks default "" of --roles: below "[]"
+  lacks default "" of --tenant: below "system"
+  lacks flag --user-id string
+  lacks output attributes{} groups[] last_auth mfa_verified name
+
+platformctl init = quicbaas init
+  lacks the command itself: below it is a group
+
+platformctl init = qrdb init
+  lacks flag --admin-bundle string
+  lacks default "software" of --barrier-strategy: below "passphrase"
+  lacks flag --force bool
+  lacks flag --gate-endpoint string
+  lacks flag --loopback-http bool
+  lacks flag --officer stringArray
+  lacks flag --so-pin string
+  lacks flag --user-pin string
+  not compared: output here: the fields of v are not named in the source
+
+platformctl kms crypto datakey = quicbaas crypto datakey
+  equal
+
+platformctl kms crypto decrypt = quicbaas crypto decrypt
+  lacks arguments "" (takes 0+): below "<key-name>" (takes 1)
+  lacks flag --base64-input bool
+  lacks flag --input string
+  lacks flag --key-id string
+  lacks flag --key-version uint64
+  lacks flag --nonce string
+  lacks flag -o of --output
+  lacks default "" of --output: below "table"
+  lacks a call without --data, which is required below
+
+platformctl kms crypto encrypt = quicbaas crypto encrypt
+  lacks arguments "" (takes 0+): below "<key-name>" (takes 1)
+  lacks default "true" of --base64: below "false"
+  lacks flag --input string
+  lacks flag --key-id string
+  lacks flag --nonce string
+  lacks flag -o of --output
+  lacks default "" of --output: below "table"
+  lacks a call without --data, which is required below
+
+platformctl kms crypto hash = quicbaas crypto hash
+  lacks default "sha256" of --algorithm: below "SHA256"
+  lacks flag --format string
+  lacks flag --input string
+  lacks flag -o of --output
+  lacks default "" of --output: below "table"
+  lacks a call without --data, which is required below
+  lacks output format size_bytes
+
+platformctl kms crypto random = quicbaas crypto random
+  lacks flag --bytes as int32: below int
+  lacks flag -o of --output
+  lacks default "" of --output: below "table"
+  lacks output num_bytes
+
+platformctl kms crypto rewrap = quicbaas crypto rewrap
+  lacks arguments "" (takes 0+): below "<key-name>" (takes 1)
+  lacks flag --base64 bool
+  lacks flag --base64-input bool
+  lacks flag --context string
+  lacks flag --input string
+  lacks flag --key-id string
+  lacks flag --nonce string
+  lacks flag -o of --output
+  lacks default "" of --output: below "table"
+  lacks flag --source-version uint64
+  lacks a call without --data, which is required below
+  lacks output source_version target_version
+
+platformctl kms crypto sign = quicbaas crypto sign
+  lacks arguments "" (takes 0+): below "<key-name>" (takes 1)
+  lacks flag --base64 bool
+  lacks flag --hash string
+  lacks flag --input string
+  lacks flag --key-id string
+  lacks flag -o of --output
+  lacks default "" of --output: below "table"
+  lacks a call without --data, which is required below
+
+platformctl kms crypto verify = quicbaas crypto verify
+  lacks arguments "" (takes 0+): below "<key-name>" (takes 1)
+  lacks flag --hash string
+  lacks flag --input string
+  lacks flag --key-id string
+  lacks flag --key-version uint64
+  lacks flag --signature-file string
+  lacks a call without --data, which is required below
+  lacks a call without --signature, which is required below
+
+platformctl kms dek rotate = qrdb dek rotate
+  lacks arguments "<path>" (takes 1): below "" (takes 0)
+  lacks output new_version old_version path
+
+platformctl kms dek status = qrdb dek status
+  lacks arguments "<path>" (takes 1): below "" (takes 0)
+  lacks output backend_type bytes_used created_at description is_default max_bytes_used max_usage_count path reencryption.error_message reencryption.failed_keys reencryption.in_progress reencryption.percent_complete reencryption.processed_keys reencryption.started_at reencryption.total_keys rotated_at status usage_count version warning_percent
+
+platformctl kms key delete = quicbaas kms key delete
+  lacks flag -f of --force
+  lacks flag --pending-days int32
+  lacks output key_status
+  not compared: meaning of the arguments: here "<key-id>", below "<key-name>"
+
+platformctl kms key export = quicbaas kms key export
+  lacks default "raw" of --format: below ""
+  lacks flag --output-file string
+  lacks flag --version uint64
+  lacks default "aes-kw" of --wrapping-algorithm: below ""
+  not compared: meaning of the arguments: here "<key-id>", below "<key-name>"
+
+platformctl kms key generate = quicbaas kms key generate
+  lacks flag -a of --algorithm
+  lacks default "aes-256" of --algorithm: below "AES-256-GCM"
+  lacks flag --deletion-protection bool
+  lacks flag -d of --description
+  lacks flag -e of --exportable
+  lacks flag --name string
+  lacks flag --owner string
+  lacks flag --purpose string
+  not compared: meaning of the arguments: here "<key-id>", below "<key-name>"
+
+platformctl kms key get = quicbaas kms key get
+  not compared: meaning of the arguments: here "<key-id>", below "<key-name>"
+
+platformctl kms key import = quicbaas kms key import
+  lacks flag -a of --algorithm
+  lacks default "aes-256-gcm" of --algorithm: below "AES-256-GCM"
+  lacks flag --deletion-protection bool
+  lacks flag -d of --description
+  lacks flag -e of --exportable
+  lacks flag --key-file string
+  lacks flag -m of --material
+  lacks flag --name string
+  lacks flag --purpose string
+  lacks flag --wrapping-key string
+  lacks a call without --material, which is required below
+  not compared: meaning of the arguments: here "<key-id>", below "<key-name>"
+
+platformctl kms key list = quicbaas kms key list
+  lacks flag --cursor string
+  lacks flag --limit as int32: below int
+  lacks flag -l of --limit
+  lacks default "50" of --limit: below "100"
+
+platformctl kms key rotate = quicbaas kms key rotate
+  lacks flag --retain-old bool
+  not compared: meaning of the arguments: here "<key-id>", below "<key-name>"
+
+platformctl kms key unwrap = quicbaas kms key unwrap
+  lacks arguments "" (takes 0+): below "<key-name>" (takes 1)
+  lacks flag -a of --algorithm
+  lacks flag --description string
+  lacks flag --input-file string
+  lacks flag --key-id string
+  lacks flag -m of --material
+  lacks flag --name string
+  lacks flag --wrapping-algorithm string
+  lacks a call without --algorithm, which is required below
+  lacks a call without --material, which is required below
+  lacks a call without --wrapping-key, which is required below
+
+platformctl kms key versions = quicbaas kms key versions
+  lacks flag --cursor string
+  lacks flag --limit as int32: below int
+  lacks flag -l of --limit
+  lacks default "50" of --limit: below "0"
+  not compared: meaning of the arguments: here "<key-id>", below "<key-name>"
+
+platformctl kms secrets delete = quicbaas secrets delete
+  lacks output name
+  not compared: meaning of the arguments: here "<name>", below "<path>"
+
+platformctl kms secrets get = quicbaas secrets get
+  lacks flag --version as int: below uint64
+  lacks output created_at created_by description metadata{} name value
+  not compared: meaning of the arguments: here "<name>", below "<path>"
+
+platformctl kms secrets list = quicbaas secrets list
+  lacks output data[].created_at data[].created_by data[].description data[].metadata{} data[].name data[].value data[].version prefix secrets[]
+
+platformctl kms secrets rollback = quicbaas secrets rollback
+  lacks arguments "<name> <version>" (takes 2): below "<path>" (takes 1)
+  lacks a call without --version, which is required below
+  lacks output name
+
+platformctl kms secrets rotate = quicbaas secrets rotate
+  lacks flag --base64 bool
+  lacks flag --value string
+  lacks a call without --data, which is required below
+  lacks output name
+  not compared: meaning of the arguments: here "<name>", below "<path>"
+
+platformctl kms secrets versions = quicbaas secrets versions
+  lacks output name
+  not compared: meaning of the arguments: here "<name>", below "<path>"
+
+platformctl kms secrets watch = quicbaas secrets watch
+  not compared: meaning of the arguments: here "<name>", below "<prefix>"
+
+platformctl messaging dedup-stats = quicbaas msg dedup-stats
+  lacks arguments "" (takes 0): below "<channel>" (takes 1)
+  lacks output cache_size duplicates_detected total_checks unique_messages window_ms
+
+platformctl messaging publish = quicbaas msg publish
+  lacks arguments "CHANNEL PAYLOAD" (takes 2): below "<channel>" (takes 1)
+  lacks flag --codec string
+  lacks flag --dedup-key string
+  lacks flag --message-id string
+  lacks flag --metadata stringToString
+
+platformctl objectstorage copy = quicbaas object copy
+  lacks flag --backend string
+  lacks flag --overwrite bool
+  lacks default "" of --tenant: below "system"
+  lacks output backend checksum created_at_unix_ms object_id
+  not compared: meaning of the arguments: here "SOURCE DESTINATION", below "<source> <dest>"
+
+platformctl objectstorage delete = quicbaas object delete
+  lacks default "" of --tenant: below "system"
+  not compared: meaning of the arguments: here "KEY", below "<bucket>/<key>"
+  not compared: output here: it runs a function that github.com/jeremyhahn/go-trusted-platform/pkg/cli/commands/appsvc.newCommand makes for several commands
+
+platformctl objectstorage get = quicbaas object get
+  lacks flag --metadata bool
+  lacks default "" of --tenant: below "system"
+  lacks output backend created_at_unix_ms modified_at_unix_ms tenant_id value
+  not compared: meaning of the arguments: here "KEY", below "<bucket>/<key>"
+
+platformctl objectstorage head = quicbaas object head
+  lacks default "" of --tenant: below "system"
+  not compared: meaning of the arguments: here "KEY", below "<bucket>/<key>"
+  not compared: output here: it runs a function that github.com/jeremyhahn/go-trusted-platform/pkg/cli/commands/appsvc.newCommand makes for several commands
+
+platformctl objectstorage list = quicbaas object list
+  lacks arguments "" (takes 0): below "<bucket>" (takes 1)
+  lacks default "0" of --limit: below "100"
+  lacks flag --tags bool
+  lacks default "" of --tenant: below "system"
+  lacks output listed_at_unix_ms objects[].created_at_unix_ms objects[].modified_at_unix_ms total_count
+
+platformctl objectstorage list-by-tag = quicbaas object list-by-tag
+  lacks default "0" of --limit: below "100"
+  lacks default "" of --tenant: below "system"
+  lacks a call without --tag, which is required below
+  lacks output listed_at_unix_ms objects[].content_type objects[].created_at_unix_ms objects[].key objects[].modified_at_unix_ms objects[].size objects[].status objects[].tags{} objects[].version total_count
+  not compared: meaning of the arguments: here "TAG VALUE", below ""
+
+platformctl objectstorage put = quicbaas object put
+  lacks arguments "KEY [DATA]" (takes 1-2): below "<bucket>/<key>" (takes 1)
+  lacks flag --archive-after-days int32
+  lacks flag --archive-store string
+  lacks flag --backend string
+  lacks default "" of --content-type: below "application/octet-stream"
+  lacks flag --max-versions int32
+  lacks flag --min-replicas int32
+  lacks flag --replica-store stringSlice
+  lacks flag --replication-mode string
+  lacks flag --retention-days int32
+  lacks flag --shard uint64
+  lacks default "" of --tenant: below "system"
+  lacks output created_at_unix_ms
+
+platformctl piv generate = xkmsctl piv generate
+  lacks arguments "" (takes 0+): below "<slot>" (takes 1)
+  lacks default "" of --algorithm: below "ecdsap256"
+  lacks flag --pin string
+  lacks flag --slot string
+  lacks output public_key_pem
+
+platformctl piv import = xkmsctl piv import
+  lacks arguments "" (takes 0+): below "<slot>" (takes 1)
+  lacks flag --key-file string
+  lacks flag --pin string
+  lacks flag --slot string
+  lacks output imported
+
+platformctl scheduler cancel = quicbaas scheduler job cancel
+  lacks output canceled_at_unix_ms reason
+
+platformctl scheduler create = quicbaas scheduler job create
+  lacks flag --delay as duration: below string
+  lacks default "0s" of --delay: below ""
+  lacks flag --max-retries as int32: below int
+  lacks default "0" of --max-retries: below "3"
+  lacks flag --node-affinity string
+  lacks flag --owner-id string
+  lacks flag --owner-type string
+  lacks flag --tag stringToString
+  lacks flag --timeout as duration: below string
+  lacks default "0s" of --timeout: below "5m"
+  lacks default "" of --type: below "one-shot"
+  lacks a call without --handler, which is required below
+  lacks output job_id next_run_at_unix_ms
+
+platformctl scheduler delete = quicbaas scheduler job delete
+  equal
+
+platformctl scheduler get = quicbaas scheduler job get
+  lacks output job.created_at_unix_ms job.delay_ms job.description job.execution_count job.failure_count job.job_id job.job_type job.last_run_at_unix_ms job.max_retries job.name job.next_run_at_unix_ms job.owner_id job.owner_type job.payload job.retry_count job.schedule job.status job.tags{} job.timeout_ms job.updated_at_unix_ms
+
+platformctl scheduler history = quicbaas scheduler job history
+  lacks flag --limit as int32: below int
+  lacks default "0" of --limit: below "50"
+  lacks flag --offset int32
+  lacks flag --since string
+  lacks flag --status string
+  lacks flag --until string
+  lacks output executions[].completed_at_unix_ms executions[].duration_ms executions[].execution_id executions[].retry_count executions[].started_at_unix_ms total_count
+
+platformctl scheduler list = quicbaas scheduler job list
+  lacks flag --limit as int32: below int
+  lacks default "0" of --limit: below "100"
+  lacks flag --offset int32
+  lacks flag --owner-id string
+  lacks flag --owner-type string
+  lacks flag --tag stringToString
+  lacks flag --type string
+  lacks output jobs[].created_at_unix_ms jobs[].delay_ms jobs[].execution_count jobs[].failure_count jobs[].job_id jobs[].job_type jobs[].last_run_at_unix_ms jobs[].next_run_at_unix_ms jobs[].retry_count jobs[].tags{} jobs[].timeout_ms jobs[].updated_at_unix_ms
+
+platformctl scheduler pause = quicbaas scheduler job pause
+  lacks output paused_at_unix_ms
+
+platformctl scheduler resume = quicbaas scheduler job resume
+  lacks output next_run_at_unix_ms resumed_at_unix_ms
+
+platformctl scheduler status = quicbaas scheduler status
+  lacks output average_latency_ms canceled_jobs completed_jobs executions_today failed_jobs failures_today healthy last_heartbeat_unix_ms paused_jobs pending_jobs queue_depth uptime_ms worker_count
+
+platformctl scheduler trigger = quicbaas scheduler job trigger
+  lacks output execution_id started_at_unix_ms
+
+platformctl status = xkmsctl status
+  lacks output info.build_time info.fips_mode info.git_commit info.hostname info.platform_id info.system_info.arch info.system_info.available_memory_mb info.system_info.kernel_version info.system_info.num_cpus info.system_info.os info.system_info.total_memory_mb info.system_info.uptime_seconds info.tpm_info.fips_mode info.tpm_info.firmware_version info.tpm_info.is_simulator info.tpm_info.manufacturer info.tpm_info.version info.version services[].health services[].name services[].status services[].type services[].uptime_seconds services[].version
+
+platformctl tenant create = xkmsctl tenant create
+  lacks flag --display-name string
+  lacks flag --isolation-class string
+  lacks flag --max-bandwidth-mbps int64
+  lacks flag --max-bridges int64
+  lacks flag --max-containers int64
+  lacks flag --max-memory-gb int64
+  lacks flag --max-ports int64
+  lacks flag --max-snapshots int64
+  lacks flag --max-vcpus int64
+  lacks flag --max-vms int64
+  lacks flag --max-volumes-gb int64
+  lacks output annotations{} display_name labels{} quotas.compute.max_containers quotas.compute.max_memory_mb quotas.compute.max_vcpus quotas.compute.max_vms quotas.network.max_bandwidth_mbps quotas.network.max_bridges quotas.network.max_ports quotas.storage.max_snapshots quotas.storage.max_volumes_gb state
+
+platformctl tenant create = qrdb tenant create
+  lacks flag --display-name string
+  lacks flag --isolation-class string
+  lacks flag --max-bandwidth-mbps int64
+  lacks flag --max-bridges int64
+  lacks flag --max-containers int64
+  lacks flag --max-memory-gb int64
+  lacks flag --max-ports int64
+  lacks flag --max-snapshots int64
+  lacks flag --max-vcpus int64
+  lacks flag --max-vms int64
+  lacks flag --max-volumes-gb int64
+  lacks a call without --admin-username, which is required below
+  lacks a call without --id, which is required below
+  lacks a call without --name, which is required below
+  lacks output annotations{} display_name labels{} quotas.compute.max_containers quotas.compute.max_memory_mb quotas.compute.max_vcpus quotas.compute.max_vms quotas.network.max_bandwidth_mbps quotas.network.max_bridges quotas.network.max_ports quotas.storage.max_snapshots quotas.storage.max_volumes_gb state
+
+platformctl tenant delete = xkmsctl tenant delete
+  lacks flag --force bool
+  lacks output success tenant_id tenant_name
+  not compared: meaning of the arguments: here "<tenant-name>", below ""
+
+platformctl tenant delete = qrdb tenant delete
+  lacks flag --force bool
+  lacks output success tenant_id tenant_name: below prints no JSON or YAML
+  not compared: meaning of the arguments: here "<tenant-name>", below "<id>"
+
+platformctl tenant list = xkmsctl tenant list
+  lacks flag --limit int32
+  lacks flag --offset int32
+  lacks output limit offset
+
+platformctl tenant list = qrdb tenant list
+  lacks flag --limit int32
+  lacks flag --offset int32
+  lacks output limit offset total
+
+platformctl tenant show = xkmsctl tenant show
+  lacks output annotations{} display_name labels{} quotas.compute.max_containers quotas.compute.max_memory_mb quotas.compute.max_vcpus quotas.compute.max_vms quotas.network.max_bandwidth_mbps quotas.network.max_bridges quotas.network.max_ports quotas.storage.max_snapshots quotas.storage.max_volumes_gb state
+  not compared: meaning of the arguments: here "<tenant-name>", below ""
+
+platformctl tenant update = qrdb tenant update
+  lacks flag --annotations stringToString
+  lacks flag --display-name string
+  lacks flag --labels stringToString
+  lacks output annotations{} display_name labels{} quotas.compute.max_containers quotas.compute.max_memory_mb quotas.compute.max_vcpus quotas.compute.max_vms quotas.network.max_bandwidth_mbps quotas.network.max_bridges quotas.network.max_ports quotas.storage.max_snapshots quotas.storage.max_volumes_gb state
+  not compared: meaning of the arguments: here "<tenant-name>", below "<id>"
+
+platformctl tpm policy = xkmsctl tpm policy
+  lacks the command itself: below it is a group
+
+platformctl version = quicbaas version
+  lacks flag --client bool
+  lacks output client client.version client_version server server.build_time server.components{} server.git_commit server.go_version server.version server.wire_version: below prints no JSON or YAML
+
+platformctl version = xkmsctl version
+  lacks flag --client bool
+  lacks output client client.version client_version server server.build_time server.components{} server.git_commit server.go_version server.version server.wire_version
+
+platformctl version = qrdb version
+  lacks flag --client bool
+  lacks output client client.version client_version server server.build_time server.components{} server.git_commit server.go_version server.version server.wire_version: below prints no JSON or YAML
+
+# Commands of a shared group that no lower client has.
+only here: platformctl acme download
+only here: platformctl acme register
+only here: platformctl acme rotate-key
+only here: platformctl admin claim
+only here: platformctl admin claim-status
+only here: platformctl attestation callers
+only here: platformctl attestation manifests delete
+only here: platformctl attestation manifests get
+only here: platformctl attestation manifests list
+only here: platformctl attestation reports get
+only here: platformctl attestation reports list
+only here: platformctl attestation reports refresh
+only here: platformctl attestation verdicts follow
+only here: platformctl bootstrap deploy
+only here: platformctl bootstrap discover
+only here: platformctl bootstrap probe rpi
+only here: platformctl bootstrap probe rpi-http
+only here: platformctl bootstrap resolve
+only here: platformctl bootstrap run
+only here: platformctl bootstrap secrets migrate
+only here: platformctl bootstrap secrets resolve
+only here: platformctl bootstrap secrets status
+only here: platformctl bootstrap secrets verify
+only here: platformctl bootstrap status
+only here: platformctl bootstrap teardown
+only here: platformctl bootstrap trust
+only here: platformctl ca crl export
+only here: platformctl ca init
+only here: platformctl ca install-ca-certificates
+only here: platformctl ca renew
+only here: platformctl ca uninstall-ca-certificates
+only here: platformctl ca verify
+only here: platformctl cache config get
+only here: platformctl cache config set
+only here: platformctl ceremony claim-cert begin
+only here: platformctl ceremony claim-cert complete
+only here: platformctl ceremony claim-share begin
+only here: platformctl ceremony claim-share complete
+only here: platformctl ceremony init
+only here: platformctl iam group add-member
+only here: platformctl iam group create
+only here: platformctl iam group delete
+only here: platformctl iam group get
+only here: platformctl iam group list
+only here: platformctl iam group remove-member
+only here: platformctl iam group update
+only here: platformctl iam permission check
+only here: platformctl iam policy create
+only here: platformctl iam token verify
+only here: platformctl iam user assign-role
+only here: platformctl iam user revoke-role
+only here: platformctl kms crypto batch decrypt
+only here: platformctl kms crypto batch encrypt
+only here: platformctl kms crypto datakey generate
+only here: platformctl kms crypto datakey wrapped
+only here: platformctl kms crypto hmac generate
+only here: platformctl kms crypto hmac verify
+only here: platformctl kms dek clear-safety
+only here: platformctl kms dek create
+only here: platformctl kms dek delete
+only here: platformctl kms dek get
+only here: platformctl kms dek list
+only here: platformctl kms dek set-default
+only here: platformctl kms dek set-safety
+only here: platformctl kms key algorithms
+only here: platformctl kms key backend-test
+only here: platformctl kms key csr
+only here: platformctl kms key metadata get
+only here: platformctl kms key metadata update
+only here: platformctl kms key policy get
+only here: platformctl kms key policy set
+only here: platformctl kms key revoke
+only here: platformctl kms key status disable
+only here: platformctl kms key status enable
+only here: platformctl kms secrets policy get
+only here: platformctl kms secrets policy set
+only here: platformctl kms secrets prefix list
+only here: platformctl kms secrets status disable
+only here: platformctl kms secrets status enable
+only here: platformctl kms secrets store
+only here: platformctl kms secrets version
+only here: platformctl kms status
+only here: platformctl messaging channel create
+only here: platformctl messaging channel delete
+only here: platformctl messaging channel get
+only here: platformctl messaging channel list
+only here: platformctl messaging channel stats
+only here: platformctl messaging stats
+only here: platformctl objectstorage list-tenant
+only here: platformctl piv attest
+only here: platformctl piv info
+only here: platformctl piv list-devices
+only here: platformctl piv list-slots
+only here: platformctl piv reset
+only here: platformctl piv sign
+only here: platformctl registry delete
+only here: platformctl registry inspect
+only here: platformctl registry list
+only here: platformctl registry pull
+only here: platformctl registry push
+only here: platformctl registry status
+only here: platformctl scheduler update
+only here: platformctl tenant barrier init
+only here: platformctl tenant barrier seal
+only here: platformctl tenant barrier status
+only here: platformctl tenant barrier unseal
+only here: platformctl tenant invite-owner
+only here: platformctl tenant quotas check
+only here: platformctl tenant quotas get
+only here: platformctl tenant quotas set
+only here: platformctl tenant resume
+only here: platformctl tenant suspend
+only here: platformctl tenant sync
+only here: platformctl tenant usage
+only here: platformctl tpm certify
+only here: platformctl tpm clear
+only here: platformctl tpm destroy
+only here: platformctl tpm device attributes
+only here: platformctl tpm ek certificate
+only here: platformctl tpm ek create
+only here: platformctl tpm ek delete
+only here: platformctl tpm ek info
+only here: platformctl tpm enroll
+only here: platformctl tpm eventlog
+only here: platformctl tpm extend
+only here: platformctl tpm flush
+only here: platformctl tpm iak certificate
+only here: platformctl tpm iak csr
+only here: platformctl tpm iak delete
+only here: platformctl tpm iak generate
+only here: platformctl tpm iak info
+only here: platformctl tpm iak install
+only here: platformctl tpm idevid certificate
+only here: platformctl tpm idevid chain
+only here: platformctl tpm idevid csr
+only here: platformctl tpm idevid delete
+only here: platformctl tpm idevid generate
+only here: platformctl tpm idevid info
+only here: platformctl tpm idevid install
+only here: platformctl tpm idevid ldevid create
+only here: platformctl tpm info
+only here: platformctl tpm install
+only here: platformctl tpm nvram define
+only here: platformctl tpm nvram delete
+only here: platformctl tpm nvram read
+only here: platformctl tpm nvram write
+only here: platformctl tpm provision
+only here: platformctl tpm seal
+only here: platformctl tpm srk create
+only here: platformctl tpm srk delete
+only here: platformctl tpm srk info
+only here: platformctl tpm status
+only here: platformctl tpm unseal
+only here: platformctl tpm xkms

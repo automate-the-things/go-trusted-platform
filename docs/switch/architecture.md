@@ -61,7 +61,10 @@ device families that happen to speak the same commands.
 transport opens a session to the switch and gives one result for each command.
 It knows nothing of VLANs or vendors. The transports are registered by name in
 `pkg/switch/transport`. An unknown name is refused, and so is a second
-registration of a name. SSH is the first transport, and both drivers use it.
+registration of a name. SSH is the first transport. Both drivers of this package
+use it, and so does the Nexus driver of the fabric
+([sdn/fabric/engineering.md](../sdn/fabric/engineering.md)); no driver opens a
+connection of its own.
 
 **SSH is fail-closed on the host key.** The SSH transport refuses to dial
 without an `ssh_key`, a `known_hosts_path` and a pinned host key for the

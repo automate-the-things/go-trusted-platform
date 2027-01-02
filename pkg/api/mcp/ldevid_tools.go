@@ -15,6 +15,7 @@ package mcp
 
 import (
 	"context"
+	"math"
 
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
 )
@@ -145,11 +146,20 @@ func (r *ToolRegistry) executeLDevIDCreate(ctx context.Context, args map[string]
 		return nil, ErrLDevIDNotSupported
 	}
 
+	handle, err := uintArgUpTo(args, "handle", math.MaxUint32)
+	if err != nil {
+		return nil, err
+	}
+	validityDays, err := uintArgUpTo(args, "validity_days", math.MaxUint32)
+	if err != nil {
+		return nil, err
+	}
+
 	req := &CreateLDevIDMCPRequest{
 		Algorithm:    getString(args, "algorithm"),
-		Handle:       uint32(getInt(args, "handle")),
+		Handle:       uint32(handle),
 		Profile:      getString(args, "profile"),
-		ValidityDays: uint32(getInt(args, "validity_days")),
+		ValidityDays: uint32(validityDays),
 		Overwrite:    getBool(args, "overwrite"),
 	}
 

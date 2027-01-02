@@ -79,10 +79,11 @@ if err != nil {
 
 ```
 Unknown -> Creating -> Stopped -> Starting -> Running -> Stopping -> Stopped
-                                                  |
-                                                  v
-Any State -> Error (terminal)
+Running <-> Suspended
+Suspended -> Stopping
 Stopped -> Deleting (terminal)
+Any state except Error and Deleting -> Error
+Error -> Deleting (the only way out of Error)
 ```
 
 ## Configuration
@@ -183,14 +184,14 @@ never skip. The test that creates a VM against the real binaries lives in
 - [x] Comprehensive unit tests
 - [x] Thread-safe operations
 - [x] Context support
+- [x] Container orchestrator implementation
+- [x] Snapshot management
+- [x] Live migration support
+- [x] Metrics collection
 
 ### Planned
 
-- [ ] Container orchestrator implementation
 - [ ] Resource quota enforcement
-- [ ] Snapshot management
-- [ ] Live migration support
-- [ ] Metrics collection
 - [ ] Health monitoring
 - [ ] Auto-scaling
 - [ ] Storage pool management

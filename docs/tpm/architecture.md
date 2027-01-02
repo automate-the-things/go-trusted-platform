@@ -70,7 +70,7 @@ CLI — nothing more.
 |---|---|---|
 | TPM lifecycle at boot — open, provision, policy restore, recovery | `pkg/app/app.go` (`OpenTPM`, `InitTPM`) | this repo |
 | **TPM target resolution** (hardware / swtpm / simulator) | `pkg/vtpm/target.go` (`ResolveTPMTarget`) | this repo |
-| Hardware TPM auto-detection | `pkg/initrd` (`NewTPMDetector`, `DetectTPMType`) | this repo |
+| Hardware TPM auto-detection | `pkg/tpmdetect` (`TPMDetector`), used by `pkg/initrd` and `pkg/firstboot` (`NewTPMDetector`) | this repo |
 | gRPC `TPMService` implementation | `pkg/api/daemon/tpm_grpc_service.go` | this repo |
 | QUIC TPM2 category handler (`0x99`) | `pkg/api/quic/tpm_handlers.go` | this repo |
 | REST routes under `/api/v1/tpm` | `pkg/webservice/v1/rest/tpm/` | this repo |
@@ -570,7 +570,9 @@ Wire contract:
   `payload = [0x1D] + codec(CreateLDevIDRequest)`.
 - **MCP** arguments mirror the pb field names (`template`, `algorithm`,
   `handle`, `profile`, `validity_days`, `overwrite`); the tool returns the pb
-  response as JSON.
+  response as JSON. A `handle` or `validity_days` that is negative, has a
+  fraction or is above 32 bits is refused with `InvalidArgument`, and the error
+  names the argument.
 
 The `gRPC → transport` routing tables live in the SDK adapters
 (`sdk/go/transport/{rest,quic,mcp}`), so `idevid.Client.CreateLDevID` works

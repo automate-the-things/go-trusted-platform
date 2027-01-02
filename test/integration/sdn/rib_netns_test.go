@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"testing"
@@ -418,6 +419,130 @@ func TestRibNetns_LeftEntriesExpireWithoutAProducer(t *testing.T) {
 	}
 	require.Eventually(t, func() bool { return left()[ribProtoTunnels] == 0 }, ribWithin, ribPoll)
 	assert.Equal(t, 2, left()[unix.RTPROT_STATIC], "the operator's route and rule")
+}
+
+// ribFeed is the producer's stream of installed routes, open until the test ends.
+func ribFeed(t *testing.T, routes ribRoutes) <-chan rib.FeedEvent {
+	t.Helper()
+	events := make(chan rib.FeedEvent, 64)
+	ended := make(chan error, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		ended <- routes.WatchInstalled(ctx, func(event rib.FeedEvent) error {
+			events <- event
+			return nil
+		})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		assert.Equal(t, codes.Canceled, status.Code(<-ended), "the feed ended before the test did")
+	})
+	return events
+}
+
+func nextRIBEvent(t *testing.T, events <-chan rib.FeedEvent) rib.FeedEvent {
+	t.Helper()
+	select {
+	case event := <-events:
+		return event
+	case <-time.After(ribWithin):
+		require.FailNow(t, "the feed is silent")
+		return rib.FeedEvent{}
+	}
+}
+
+// requireRIBSnapshot reads the snapshot, every route of which is installed.
+func requireRIBSnapshot(t *testing.T, events <-chan rib.FeedEvent) map[netip.Prefix]rib.Route {
+	t.Helper()
+	snapshot := map[netip.Prefix]rib.Route{}
+	for {
+		event := nextRIBEvent(t, events)
+		if event.SnapshotEnd {
+			return snapshot
+		}
+		require.NotNil(t, event.Route)
+		require.True(t, event.Route.Installed, event.Route.Reason)
+		snapshot[event.Route.Route.Prefix] = event.Route.Route
+	}
+}
+
+// TestRibNetns_FeedNamesARouteRemovedByHand deletes the uplink's route behind
+// rib's back. The feed names it as not installed, and as installed again once
+// the producer has sent it again.
+func TestRibNetns_FeedNamesARouteRemovedByHand(t *testing.T) {
+	require.Equal(t, 0, os.Geteuid(), "the rib test needs root (NET_ADMIN); run it in the devcontainer")
+	hostNS, _, hh, ph := twoNamespaces(t, "ribf")
+	defer hh.Close()
+	defer ph.Close()
+	dir := ribDir(t)
+	process := startRIB(t, hostNS, dir)
+	t.Cleanup(func() { process.stop(t) })
+	routes := dialRIB(t, dir)
+	uplinks := ensureRIBUplink(t, hostNS, routes)
+	events := ribFeed(t, routes)
+	require.Len(t, requireRIBSnapshot(t, events), 1)
+
+	held, err := hh.RouteListFiltered(netlink.FAMILY_V4, &netlink.Route{Table: tunTable}, netlink.RT_FILTER_TABLE)
+	require.NoError(t, err)
+	require.Len(t, held, 1)
+	require.NoError(t, hh.RouteDel(&held[0]))
+	lost := nextRIBEvent(t, events)
+	require.NotNil(t, lost.Route)
+	assert.False(t, lost.Route.Installed)
+	assert.NotEmpty(t, lost.Route.Reason)
+
+	missing, err := routes.AddRoutes(t.Context(), []rib.Route{lost.Route.Route}, nil)
+	require.NoError(t, err)
+	require.Empty(t, missing)
+	back := nextRIBEvent(t, events)
+	require.NotNil(t, back.Route)
+	assert.True(t, back.Route.Installed, back.Route.Reason)
+	assert.Equal(t, lost.Route.Route.Prefix, back.Route.Route.Prefix)
+	requireUplinkState(t, hh)
+
+	inNS(t, hostNS, func() { require.NoError(t, uplinks.Close(t.Context())) })
+	requireUplinkGone(t, hh)
+}
+
+// TestRibNetns_FeedNamesTheRoutesOfADeletedLink deletes the link under two
+// routes. The kernel takes them without a message for either, and the feed
+// names both.
+func TestRibNetns_FeedNamesTheRoutesOfADeletedLink(t *testing.T) {
+	require.Equal(t, 0, os.Geteuid(), "the rib test needs root (NET_ADMIN); run it in the devcontainer")
+	hostNS, _, hh, ph := twoNamespaces(t, "ribd")
+	defer hh.Close()
+	defer ph.Close()
+	dir := ribDir(t)
+	process := startRIB(t, hostNS, dir)
+	t.Cleanup(func() { process.stop(t) })
+	routes := dialRIB(t, dir)
+	ensureRIBUplink(t, hostNS, routes)
+	missing, err := routes.AddRoutes(t.Context(), []rib.Route{{
+		Table: tunTable, Prefix: netip.MustParsePrefix("192.0.2.0/24"),
+		NextHops: []rib.NextHop{{Gateway: netip.MustParseAddr(tunPeerOuter), Interface: "tun0"}},
+	}}, nil)
+	require.NoError(t, err)
+	require.Empty(t, missing)
+	events := ribFeed(t, routes)
+	snapshot := requireRIBSnapshot(t, events)
+	require.Len(t, snapshot, 2)
+	removed := removedRoutes(t, hostNS)
+
+	link, err := hh.LinkByName("tun0")
+	require.NoError(t, err)
+	require.NoError(t, hh.LinkDel(link))
+	// The uplink's follower may try its route again, which names it again.
+	for len(snapshot) > 0 {
+		lost := nextRIBEvent(t, events)
+		require.NotNil(t, lost.Route)
+		assert.False(t, lost.Route.Installed)
+		delete(snapshot, lost.Route.Route.Prefix)
+	}
+	select {
+	case update := <-removed:
+		assert.Fail(t, "the kernel now sends a message for a route it takes with its link", "%+v", update.Route)
+	case <-time.After(500 * time.Millisecond):
+	}
 }
 
 func requireUplinkGone(t *testing.T, hh *netlink.Handle) {

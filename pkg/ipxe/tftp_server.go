@@ -33,14 +33,15 @@ import (
 const (
 	// iPXE firmware download URLs
 	//
-	// Three architectures are served so PXE clients receive a boot
-	// image their firmware can actually execute. The DHCP server
-	// inspects DHCP option 93 (client system architecture) and
-	// hands back the appropriate filename:
+	// Four builds are served so PXE clients receive a boot image
+	// their firmware can actually execute. The DHCP server inspects
+	// DHCP option 93 (client system architecture) and hands back
+	// the filename DefaultBootFilenameByArch maps it to:
 	//
 	//   arch 0x0000 (legacy BIOS x86)     -> undionly.kpxe
 	//   arch 0x0006 (UEFI IA32)           -> ipxe32.efi
 	//   arch 0x0007 (UEFI x64) / 0x0009   -> ipxe.efi
+	//   arch 0x000b (UEFI arm64) / 0x0016 -> snponly-aarch64.efi
 	//
 	// Serving a UEFI binary to a legacy-BIOS PXE ROM (the historical
 	// behavior) causes the client to silently fail the TFTP load and
@@ -54,7 +55,7 @@ const (
 	ipxeEFIAArch64Path = "/arm64-efi/snponly.efi"
 
 	// FirmwareSNPOnlyAArch64 is the name the arm64 iPXE is served under
-	// (arch 0x000b in DefaultBootFilenameByArch).
+	// (arch 0x000b and 0x0016 in DefaultBootFilenameByArch).
 	FirmwareSNPOnlyAArch64 = "snponly-aarch64.efi"
 
 	// DefaultFirmwareUpstream is the defaults-layer value of

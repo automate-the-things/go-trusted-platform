@@ -107,6 +107,9 @@ Points that bite people:
   it is the owner under which the host-key pin is stored. Renaming a switch
   invalidates its pin.
 - **`port` defaults to `22`.** Set it only when the switch uses another SSH port.
+- **`transport` is `ssh` when you leave it out**, and `ssh` is the only
+  transport that ships. The platform does not start with a name it does not
+  know.
 - **`vlans` and `ports` do not configure a `cisco-nexus` switch.** Nothing
   applies them to the hardware. To create VLANs and set port modes, use the
   bootstrap configuration (Task 2). Only the `memory` vendor reads `ports`.

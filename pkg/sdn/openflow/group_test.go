@@ -134,6 +134,18 @@ func TestGroupMod_LengthLimit(t *testing.T) {
 	}
 }
 
+// TestBucket_LengthLimit verifies that a bucket whose actions do not fit its
+// 16-bit length field is refused.
+func TestBucket_LengthLimit(t *testing.T) {
+	bucket := Bucket{Actions: make([]Action, MaxMessageSize/16+1)}
+	for i := range bucket.Actions {
+		bucket.Actions[i] = NewActionOutput(1, 0)
+	}
+	if _, err := bucket.MarshalBinary(); !errors.Is(err, ErrMessageTooLong) {
+		t.Errorf("expected ErrMessageTooLong, got %v", err)
+	}
+}
+
 // TestParseGroupDesc verifies parsing of an OFPMP_GROUP_DESC reply body
 func TestParseGroupDesc(t *testing.T) {
 	// Group 1: len=0x0028(40 = 8 + 32) type=01(select) pad group=0000002a

@@ -15,8 +15,14 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
+	"strconv"
+	"time"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
 	"google.golang.org/grpc/status"
 )
@@ -152,6 +158,13 @@ var ErrIPAMAllocationFailed = &GatewayError{
 var ErrNetworkZoneNameRequired = &GatewayError{
 	Code:    "NETWORK_ZONE_NAME_REQUIRED",
 	Message: "zone name is required",
+}
+
+// errNetworkZoneOffsetInvalid indicates a zone offset outside an environment
+// block.
+var errNetworkZoneOffsetInvalid = &GatewayError{
+	Code:    "NETWORK_ZONE_OFFSET_INVALID",
+	Message: "zone offset must be between 0 and 99",
 }
 
 // =============================================================================
@@ -829,13 +842,18 @@ func (r *ToolRegistry) executeGatewayIPAMPoolCreate(ctx context.Context, args ma
 		return nil, ErrIPAMPoolCIDRRequired
 	}
 
+	lease, err := gatewayLeaseSeconds(args)
+	if err != nil {
+		return nil, err
+	}
+
 	req := &IPAMPoolCreateRequest{
 		Name:                 name,
 		CIDR:                 cidr,
 		Gateway:              getString(args, "gateway"),
 		Zone:                 getString(args, "zone"),
 		Description:          getString(args, "description"),
-		LeaseDurationSeconds: getInt64(args, "lease_duration_seconds"),
+		LeaseDurationSeconds: lease,
 		Reserved:             getStringSlice(args, "reserved"),
 		RangeStart:           getString(args, "range_start"),
 		RangeEnd:             getString(args, "range_end"),
@@ -854,12 +872,17 @@ func (r *ToolRegistry) executeGatewayIPAMPoolUpdate(ctx context.Context, args ma
 		return nil, ErrIPAMPoolIDRequired
 	}
 
+	lease, err := gatewayLeaseSeconds(args)
+	if err != nil {
+		return nil, err
+	}
+
 	req := &IPAMPoolUpdateRequest{
 		Name:                 getString(args, "name"),
 		Gateway:              getString(args, "gateway"),
 		Zone:                 getString(args, "zone"),
 		Description:          getString(args, "description"),
-		LeaseDurationSeconds: getInt64(args, "lease_duration_seconds"),
+		LeaseDurationSeconds: lease,
 		Reserved:             getStringSlice(args, "reserved"),
 		RangeStart:           getOptionalString(args, "range_start"),
 		RangeEnd:             getOptionalString(args, "range_end"),
@@ -944,16 +967,24 @@ func (r *ToolRegistry) executeGatewayZoneCreate(ctx context.Context, args map[st
 	if name == "" {
 		return nil, ErrNetworkZoneNameRequired
 	}
+	offset, err := getZoneOffset(args)
+	if err != nil {
+		return nil, err
+	}
+	switches, err := getZoneSwitches(args)
+	if err != nil {
+		return nil, err
+	}
 	req := &NetworkZoneCreateRequest{
 		Name:             name,
-		Offset:           uint8(getInt(args, "offset")),
+		Offset:           offset,
 		PortClasses:      getStringSlice(args, "port_classes"),
-		InternetIngress:  getBool(args, "internet_ingress"),
+		InternetIngress:  switches.internetIngress,
 		IsolateFrom:      getStringSlice(args, "isolate_from"),
 		AllowTo:          getZonePaths(args, "allow_to"),
 		Services:         getStringSlice(args, "services"),
-		Isolate:          getBool(args, "isolate"),
-		OOB:              getBool(args, "oob"),
+		Isolate:          switches.isolate,
+		OOB:              switches.oob,
 		LifecycleRole:    getString(args, "lifecycle_role"),
 		PrivilegedAccess: getPrivilegedAccess(args, "privileged_access"),
 	}
@@ -969,15 +1000,23 @@ func (r *ToolRegistry) executeGatewayZoneUpdate(ctx context.Context, args map[st
 	if name == "" {
 		return nil, ErrNetworkZoneNameRequired
 	}
+	offset, err := getZoneOffset(args)
+	if err != nil {
+		return nil, err
+	}
+	switches, err := getZoneSwitches(args)
+	if err != nil {
+		return nil, err
+	}
 	req := &NetworkZoneUpdateRequest{
-		Offset:           uint8(getInt(args, "offset")),
+		Offset:           offset,
 		PortClasses:      getStringSlice(args, "port_classes"),
-		InternetIngress:  getBool(args, "internet_ingress"),
+		InternetIngress:  switches.internetIngress,
 		IsolateFrom:      getStringSlice(args, "isolate_from"),
 		AllowTo:          getZonePaths(args, "allow_to"),
 		Services:         getStringSlice(args, "services"),
-		Isolate:          getBool(args, "isolate"),
-		OOB:              getBool(args, "oob"),
+		Isolate:          switches.isolate,
+		OOB:              switches.oob,
 		LifecycleRole:    getString(args, "lifecycle_role"),
 		PrivilegedAccess: getPrivilegedAccess(args, "privileged_access"),
 	}
@@ -986,6 +1025,52 @@ func (r *ToolRegistry) executeGatewayZoneUpdate(ctx context.Context, args map[st
 		return nil, err
 	}
 	return marshalResult(result)
+}
+
+// getZoneOffset reads the offset argument. A number outside an environment
+// block is refused as given, not cut to the width of an offset.
+func getZoneOffset(args map[string]interface{}) (uint8, error) {
+	n, err := gatewayWholeNumber(args, "offset")
+	if err != nil {
+		return 0, err
+	}
+	if n < 0 || n > int64(zone.MaxOffset) {
+		return 0, errNetworkZoneOffsetInvalid
+	}
+	return uint8(n), nil
+}
+
+// zoneSwitches are the true or false arguments of the zone tools.
+type zoneSwitches struct {
+	internetIngress bool
+	isolate         bool
+	oob             bool
+}
+
+// getZoneSwitches reads the true or false arguments of the zone tools. One
+// that is not given or null is false; a value of another kind is refused as
+// given.
+func getZoneSwitches(args map[string]interface{}) (zoneSwitches, error) {
+	var out zoneSwitches
+	for _, sw := range []struct {
+		key string
+		to  *bool
+	}{
+		{"internet_ingress", &out.internetIngress},
+		{"isolate", &out.isolate},
+		{"oob", &out.oob},
+	} {
+		raw := args[sw.key]
+		if raw == nil {
+			continue
+		}
+		on, ok := raw.(bool)
+		if !ok {
+			return zoneSwitches{}, ErrInvalidArgument{Msg: sw.key + " must be true or false, got " + gatewayArgText(raw)}
+		}
+		*sw.to = on
+	}
+	return out, nil
 }
 
 // getZonePaths reads an allow_to argument: a list of {zone, services}
@@ -1046,4 +1131,80 @@ func getOptionalString(args map[string]interface{}, key string) *string {
 		return nil
 	}
 	return &v
+}
+
+// maxLeaseSeconds is the longest lease time a duration can hold.
+const maxLeaseSeconds = math.MaxInt64 / int64(time.Second)
+
+// gatewayLeaseSeconds reads the lease_duration_seconds argument, 0 when it is
+// not given. A value that is no whole number, is negative or is longer than a
+// duration can hold is refused as given.
+func gatewayLeaseSeconds(args map[string]interface{}) (int64, error) {
+	const key = "lease_duration_seconds"
+	n, err := gatewayWholeNumber(args, key)
+	if err != nil {
+		return 0, err
+	}
+	if n < 0 || n > maxLeaseSeconds {
+		return 0, ErrInvalidArgument{Msg: fmt.Sprintf("%s must be between 0 and %d, got %s",
+			key, maxLeaseSeconds, gatewayArgText(args[key]))}
+	}
+	return n, nil
+}
+
+// gatewayWholeNumber reads a whole number, as a JSON number or a decimal
+// string; 0 when the argument is not given or null. A value of another kind is
+// refused as given. A whole number outside 64 bits is returned as the nearest
+// one inside, for the caller's range to refuse.
+func gatewayWholeNumber(args map[string]interface{}, key string) (int64, error) {
+	refused := ErrInvalidArgument{Msg: key + " must be a whole number, got " + gatewayArgText(args[key])}
+	switch v := args[key].(type) {
+	case nil:
+		return 0, nil
+	case int:
+		return int64(v), nil
+	case int64:
+		return v, nil
+	case uint64:
+		return int64(min(v, math.MaxInt64)), nil
+	case float64:
+		if v != math.Trunc(v) {
+			return 0, refused
+		}
+		if v >= math.MaxInt64 {
+			return math.MaxInt64, nil
+		}
+		if v <= math.MinInt64 {
+			return math.MinInt64, nil
+		}
+		return int64(v), nil
+	case json.Number:
+		n, err := strconv.ParseInt(v.String(), 10, 64)
+		if err != nil && !errors.Is(err, strconv.ErrRange) {
+			return 0, refused
+		}
+		return n, nil
+	case string:
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil && !errors.Is(err, strconv.ErrRange) {
+			return 0, refused
+		}
+		return n, nil
+	default:
+		return 0, refused
+	}
+}
+
+// gatewayArgText renders an argument for an error message: a string quoted, a
+// number without an exponent where it is short enough to read.
+func gatewayArgText(v interface{}) string {
+	switch v := v.(type) {
+	case string:
+		return strconv.Quote(v)
+	case float64:
+		if math.Abs(v) < 1e21 {
+			return strconv.FormatFloat(v, 'f', -1, 64)
+		}
+	}
+	return fmt.Sprint(v)
 }

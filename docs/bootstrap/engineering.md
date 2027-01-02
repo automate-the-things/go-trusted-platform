@@ -1089,7 +1089,7 @@ rather than silently ignored.
 | `deployer.known_hosts_path` | string | — | **Required in practice**: SSH fails closed without it |
 | `deployer.container_runtime` | string | `docker` | Applied by `DeployConfig.ApplyDefaults` |
 | `deployer.container_image` | string | — | Empty means Phase 2 is skipped entirely |
-| `deployer.data_dir` | string | `/tmp/bootstrap` | `DefaultDeployerDataDir` |
+| `deployer.data_dir` | string | `/tmp/bootstrap` | `DefaultDeployerDataDir`. Must be an absolute host path (`deployer.ErrInvalidDeployConfig` at load): the container runtime takes a relative one for a volume name |
 | `deployer.redeploy_mode` | string | `if-stale` | `always`, `if-stale`, `never`; unrecognised values normalise to `if-stale` |
 | `deployer.smb_host` | string | `deployer.host` | The address the BMC uses for the SMB share; also preferred for the install-log base URL |
 | `deployer.bootstrap_interface` | string | container default `eth0` | Sets `BOOTSTRAP_INTERFACE` |
@@ -1112,6 +1112,7 @@ rather than silently ignored.
 | `switch.vendor` | string | **required** with `switch` | `cisco-nexus`, or `noop` or `memory`, which both configure nothing in this phase; anything else fails the switch phase with `switchmgmt.ErrUnsupportedVendor` |
 | `switch.host`, `switch.user`, `switch.ssh_key` | string | — | The switch's SSH address, user and private key; `cisco-nexus` requires all three |
 | `switch.known_hosts_path` | string | — | The pinned SSH host keys. **Required** for `cisco-nexus`: switch SSH fails closed without it |
+| `switch.transport` | string | `ssh` | Name of the transport that reaches the switch. `ssh` is the only one that ships; an unknown name is refused when the configuration is checked (`transport.ErrUnknownTransport`) |
 | `switch.port_assignments[]` | list | — | `{port, class, description}`; `class` is a `zone.PortClass` the plan can realise (`ErrSwitchPortClass` otherwise) |
 | `platform.domain` | string | **required** | |
 | `platform.internal_domain`, `hostmaster`, `tenant_id`, `environment` | string | — | Injected into merged device configs, with `platform.domain`: `hostmaster`, `tenant_id` (as `tenant-id`) and `environment` replace the template's value when set. `internal_domain` joins the DNS search list and becomes `quicbaas.spiffe-trust-domain`, and the seeder creates the `quicbaas:` section when the role template has none: platformd rejects at load an embedded-server config without the key ([daemon configuration](../daemon/configuration.md#required-keys-at-load)) |

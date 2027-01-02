@@ -46,6 +46,17 @@ func (e *ErrNotRegistered) Error() string {
 	return fmt.Sprintf("rib: producer %q has not registered", string(e.Producer))
 }
 
+// ErrFeedBehind ends the feed of a producer that has not read as many changes
+// as rib keeps for it. The producer opens a new one.
+type ErrFeedBehind struct {
+	Producer Producer
+	Bound    int
+}
+
+func (e *ErrFeedBehind) Error() string {
+	return fmt.Sprintf("rib: producer %q has more than %d changes of its feed unread", string(e.Producer), e.Bound)
+}
+
 // ErrInvalidRoute is returned for a malformed route or rule; the request
 // that carries it is refused whole.
 type ErrInvalidRoute struct {

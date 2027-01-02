@@ -561,7 +561,9 @@ profile's networks as:
   `networks` (a template carries none), the three selectors,
   `platformd_config`, `match_rules` (the whole rule set), `ek_serial`,
   `ek_cert`, `ek_first_use`, `mac_address`, `dice_device_id`, `device_class`,
-  `golden_fw_hash` and `config`. An override `config` **replaces** the
+  `golden_fw_hash` and `config`. A valid `ek_cert` prestages the device's EK
+  certificate on the new profile; one that does not parse is a `400` and
+  nothing is stored. An override `config` **replaces** the
   template's config whole. It does **not** apply `event_log`,
   `tls_server_name`, `assigned` or `assigned_at` from overrides; set the
   assignment with `POST /device/profiles/{id}/assign`.
@@ -1333,7 +1335,7 @@ stored entity as JSON (`id`, `serial`, `model`, `ek_cert`, `att_pub`,
 
 | Tool | Arguments (**bold** = required) | Scope |
 |---|---|---|
-| `device_register` | **`serial`**, `model`, `ek_cert`, `attest_pub`, `attest_cert`, `signing_pub`, `hash_algo_id` (integer; outside uint32 is refused), `network_port_id` (refused when set, §2) | `device:write` |
+| `device_register` | **`serial`**, `model`, `ek_cert`, `attest_pub`, `attest_cert`, `signing_pub`, `hash_algo_id` (integer; a fraction, text or a number outside uint32 is refused), `network_port_id` (refused when set, §2) | `device:write` |
 | `device_get` | **`device_id`** | `device:read` |
 | `device_find_by_serial` | **`serial`** | `device:read` |
 | `device_list` | `device_type`, `status` (filters) | `device:read` |

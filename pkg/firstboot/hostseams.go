@@ -1,7 +1,6 @@
 package firstboot
 
 import (
-	"os"
 	"os/exec"
 	"path/filepath"
 	"syscall"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/partition"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tpmdetect"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/uefi/firmware"
 )
 
@@ -60,8 +60,8 @@ var (
 	findESP = partition.FindESP
 
 	// hostIsSocket and hostIsDevice report a path's file type.
-	hostIsSocket = func(path string) bool { return fileModeIs(path, os.ModeSocket) }
-	hostIsDevice = func(path string) bool { return fileModeIs(path, os.ModeDevice) }
+	hostIsSocket = tpmdetect.IsSocket
+	hostIsDevice = tpmdetect.IsDevice
 
 	// firmwareIsAvailable and firmwareSetTrustedPlatform reach the firmware
 	// trusted-platform switch.
@@ -83,15 +83,6 @@ var (
 	openTPM2      = xkmssdk.NewTPM2
 	tpmRetryDelay = 2 * time.Second
 )
-
-// fileModeIs reports whether path exists and has the mode bit set.
-func fileModeIs(path string, bit os.FileMode) bool {
-	info, err := os.Stat(path)
-	if err != nil {
-		return false
-	}
-	return info.Mode()&bit != 0
-}
 
 // The helpers below run a cleanup step through its seam and log a failure as
 // a warning. Callers use them where the step is best effort: a failed cleanup

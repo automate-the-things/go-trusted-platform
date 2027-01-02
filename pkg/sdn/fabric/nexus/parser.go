@@ -61,14 +61,14 @@ func parseShowVLAN(output string, vlanID uint16) (*vlanInfo, bool) {
 }
 
 // parseShowPortChannelSummary checks whether a port-channel exists in
-// "show port-channel summary" output. Returns true if the port-channel
-// number is found.
+// "show port-channel summary" output. Returns true if a field names the
+// port-channel, with or without its status flags ("Po10", "Po10(SU)"). The
+// number is matched whole, so Po10 is not port-channel 1.
 func parseShowPortChannelSummary(output string, portChannelID uint16) bool {
-	lines := strings.Split(output, "\n")
 	pcStr := fmt.Sprintf("Po%d", portChannelID)
 
-	for _, line := range lines {
-		if strings.Contains(line, pcStr) {
+	for _, field := range strings.Fields(output) {
+		if name, _, _ := strings.Cut(field, "("); name == pcStr {
 			return true
 		}
 	}

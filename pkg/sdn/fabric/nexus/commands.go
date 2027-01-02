@@ -44,8 +44,10 @@ func showPortChannelSummaryCommand() string {
 }
 
 // createLAGCommands returns the NX-OS commands to create a port-channel
-// with the given members. It supports vPC (MC-LAG) configuration.
-func createLAGCommands(portChannelID uint16, memberPorts []string, lacpMode string, vpc bool) []string {
+// with the given members. It supports vPC (MC-LAG) configuration. A
+// non-empty lacpRate is set on every member before it joins the group;
+// with an empty one the switch keeps its own rate.
+func createLAGCommands(portChannelID uint16, memberPorts []string, lacpMode, lacpRate string, vpc bool) []string {
 	cmds := []string{"configure terminal"}
 
 	// Create port-channel interface.
@@ -58,6 +60,9 @@ func createLAGCommands(portChannelID uint16, memberPorts []string, lacpMode stri
 	// Add member interfaces.
 	for _, port := range memberPorts {
 		cmds = append(cmds, fmt.Sprintf("interface %s", port))
+		if lacpRate != "" {
+			cmds = append(cmds, "  lacp rate "+lacpRate)
+		}
 		cmds = append(cmds, fmt.Sprintf("  channel-group %d", portChannelID))
 		if lacpMode != "" {
 			cmds[len(cmds)-1] = fmt.Sprintf("  channel-group %d mode %s", portChannelID, lacpMode)

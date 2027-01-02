@@ -30,6 +30,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -102,6 +103,10 @@ type Server struct {
 	planesFailed atomic.Pointer[string]
 	services     atomic.Pointer[Services]
 	routes       routeSessions
+	// serving ends when Stop is called and ends every open feed.
+	serving   context.Context
+	endFeeds  context.CancelFunc
+	openFeeds atomic.Int32
 	// chown is os.Chown; a test replaces it to stand for a process that
 	// holds neither CAP_CHOWN nor membership of the socket group.
 	chown func(name string, uid, gid int) error
@@ -161,6 +166,7 @@ func (c configurationService) RoutingProcess(context.Context, *ipcv1.RoutingProc
 // service yet.
 func newServer(node Node, policy Policy) *Server {
 	s := &Server{node: node, policy: policy, chown: os.Chown, identity: policy.Identity}
+	s.serving, s.endFeeds = context.WithCancel(context.Background())
 	creds := peercred.NewUnixTransportCredentials(peercred.WithRequireCredentials(true))
 	if s.identity != nil {
 		// Registered identity: every connection carries its peer's pidfd
@@ -289,8 +295,21 @@ func (s *Server) Serve() error {
 	return nil
 }
 
-// Stop stops serving and closes the socket.
+// feedStopWait is how long Stop waits for a feed whose producer does not read.
+const feedStopWait = 2 * time.Second
+
+// Stop stops serving and closes the socket. It ends the open feeds and waits
+// for the calls in progress.
 func (s *Server) Stop() {
+	s.endFeeds()
+	// A feed whose producer does not read is held in Send until its
+	// connection closes.
+	force := time.AfterFunc(feedStopWait, func() {
+		if s.openFeeds.Load() > 0 {
+			s.grpc.Stop()
+		}
+	})
+	defer force.Stop()
 	s.grpc.GracefulStop()
 }
 

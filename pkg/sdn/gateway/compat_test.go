@@ -137,6 +137,7 @@ func TestGateway_ActiveModesReflectServices(t *testing.T) {
 	// The firewall service is active too; it maps to no legacy mode.
 	assert.Equal(t, GatewayModeOverlay|GatewayModeEdge, gw.GetActiveModes())
 	assert.Equal(t, uint32(GatewayModeOverlay|GatewayModeEdge), gw.ActiveModeBitmask())
+	assert.Equal(t, gw.GetActiveModes(), gw.GetStatus().ActiveModes, "the status reports the same modes")
 	assert.True(t, gw.HasMode(GatewayModeOverlay))
 	assert.True(t, gw.HasMode(GatewayModeEdge))
 	assert.False(t, gw.HasMode(GatewayModeTransit), "no transit handler registered")

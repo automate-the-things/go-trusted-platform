@@ -18,6 +18,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -240,6 +241,74 @@ func TestStrategyUnlock_InstallerOpenFailure(t *testing.T) {
 	err := f.strategy.Unlock(context.Background(), f.volume)
 	requireWrapped(t, err, "failed to open installer")
 	requireWrapped(t, errors.Unwrap(err), "failed to setup loop device")
+}
+
+// traceForensics records the mount calls and the start of the dump, whose
+// first command is dmesg, in one list.
+func traceForensics(t *testing.T) *[]string {
+	t.Helper()
+	calls := useMounts(t, nil, nil)
+	run := hostCommand
+	swap(t, &hostCommand, func(name string, args ...string) ([]byte, error) {
+		if name == "dmesg" {
+			*calls = append(*calls, "dump")
+		}
+		return run(name, args...)
+	})
+	return calls
+}
+
+// The forensic dump goes into the installer container, so on a failing path it
+// runs once and before the container is unmounted.
+func TestStrategyUnlock_DumpPrecedesInstallerClose(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(f *unlockFixture)
+	}{
+		{"luks open fails", func(f *unlockFixture) { f.handler.openErr = errSeam }},
+		{"invalid key size", func(*unlockFixture) {
+			writeHostFile(t, strategyInstallerMountPoint+"/luks-key.bin", []byte("short"))
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newUnlockFixture(t, nil)
+			calls := traceForensics(t)
+			tt.setup(f)
+
+			if err := f.strategy.Unlock(context.Background(), f.volume); err == nil {
+				t.Fatal("Unlock() succeeded")
+			}
+
+			want := []string{"dump", "umount " + hostPath(strategyInstallerMountPoint)}
+			var got []string
+			for _, call := range *calls {
+				if call == want[0] || call == want[1] {
+					got = append(got, call)
+				}
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("dump and unmount ran as %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// A dump that cannot write anything does not keep the container open.
+func TestStrategyUnlock_FailingDumpStillClosesInstaller(t *testing.T) {
+	f := newUnlockFixture(t, nil)
+	f.handler.openErr = errSeam
+	writeHostFile(t, strategyInstallerMountPoint+"/firstboot-runs", []byte("a file where the dump needs a directory"))
+
+	if err := f.strategy.Unlock(context.Background(), f.volume); !errors.Is(err, errSeam) {
+		t.Fatalf("Unlock() = %v, want the Open error", err)
+	}
+	if !contains(*f.mounts, "umount "+hostPath(strategyInstallerMountPoint)) {
+		t.Errorf("mounts = %v, want the installer unmounted", *f.mounts)
+	}
+	if len(f.luks.locked) == 0 {
+		t.Error("the installer mapping was not locked")
+	}
 }
 
 func TestStrategyUnlock_EFIMountFailure(t *testing.T) {

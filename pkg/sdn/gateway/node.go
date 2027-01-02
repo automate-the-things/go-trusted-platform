@@ -536,10 +536,8 @@ func (g *Gateway) GetStatus() *GatewayStatus {
 	// Copy active service names and populate deprecated ActiveModes
 	for name := range g.node.ActiveServices {
 		status.ActiveServiceNames = append(status.ActiveServiceNames, name)
-		if mode, ok := serviceToMode[name]; ok {
-			status.ActiveModes |= mode
-		}
 	}
+	status.ActiveModes = modesOf(g.node.ActiveServices)
 
 	if state.IsOperational() && !g.startedAt.IsZero() {
 		status.Uptime = time.Since(g.startedAt)
