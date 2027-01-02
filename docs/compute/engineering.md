@@ -311,6 +311,11 @@ different concepts, one key name.
    then lock one instance after the other. `Delete` takes the orchestrator's
    lock only to remove the entries of the instance. So a slow guest or a slow
    port holds up its own instance and no other one.
+14. **A reboot whose caller gives up leaves the instance stopped.** The stop
+   that has begun runs to its end, with the guest's whole power-down window.
+   The instance is then not started on the spent context, and it can be started
+   or deleted. The error says so and wraps the context's error, which gRPC
+   answers as `Canceled` or `DeadlineExceeded`.
 
 ## 6. Streaming operations are transport-limited
 
