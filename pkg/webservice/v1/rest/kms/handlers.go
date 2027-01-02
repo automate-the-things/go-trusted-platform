@@ -142,7 +142,8 @@ func (h *Handlers) fail(w http.ResponseWriter, r *http.Request, err error) {
 		h.respWriter.Error400(w, r, err)
 	case strings.Contains(low, "unauthenticated"), strings.Contains(low, "unauthorized"):
 		h.respWriter.Error401(w, r, err)
-	case strings.Contains(low, "permission denied"), strings.Contains(low, "forbidden"):
+	case strings.Contains(low, "permission denied"), strings.Contains(low, "forbidden"),
+		errclass.Code(err) == codes.PermissionDenied:
 		h.respWriter.Error403(w, r, err, nil)
 	default:
 		h.respWriter.Error500(w, r, err)
@@ -1391,7 +1392,7 @@ func (h *Handlers) GetSecret(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, err)
 		return
 	}
-	value, err := common.DecodeSecretValue(s.Data["value"])
+	value, _, err := secretDataValue(s.Data)
 	if err != nil {
 		h.respWriter.Error500(w, r, err)
 		return
@@ -1538,6 +1539,37 @@ func (h *Handlers) ListSecretVersions(w http.ResponseWriter, r *http.Request) {
 	h.success200(w, r, out)
 }
 
+// secretDataValue returns the value a stored data map holds: under "value", as
+// REST writes it, or under "_raw", as gRPC does. ok is false when the map has
+// neither key.
+func secretDataValue(data map[string]interface{}) (value []byte, ok bool, err error) {
+	for _, key := range []string{"value", "_raw"} {
+		if stored, found := data[key]; found {
+			value, err = common.DecodeSecretValue(stored)
+			return value, true, err
+		}
+	}
+	return nil, false, nil
+}
+
+// secretVersionValue returns the value one stored version holds. A version that
+// is no data map with a value is the value itself: a rotation through gRPC or
+// MCP stores the bytes it is given.
+func secretVersionValue(stored []byte) ([]byte, error) {
+	data, err := common.DecodeSecretData(stored)
+	if err != nil {
+		return stored, nil
+	}
+	value, ok, err := secretDataValue(data)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return stored, nil
+	}
+	return value, nil
+}
+
 // GetSecretVersion handles GET /api/v1/kms/secrets/{name}/versions/{version}.
 func (h *Handlers) GetSecretVersion(w http.ResponseWriter, r *http.Request) {
 	if !h.ensureSecrets(w, r) {
@@ -1559,10 +1591,15 @@ func (h *Handlers) GetSecretVersion(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, err)
 		return
 	}
+	value, err := secretVersionValue(v.Data)
+	if err != nil {
+		h.respWriter.Error500(w, r, err)
+		return
+	}
 	h.success200(w, r, &SecretVersionResponse{
 		Path:      h.name(r),
 		Version:   v.Version,
-		Value:     v.Data,
+		Value:     value,
 		CreatedAt: v.CreatedAt,
 	})
 }

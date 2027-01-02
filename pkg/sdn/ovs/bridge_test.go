@@ -15,6 +15,8 @@ package ovs
 
 import (
 	"context"
+	"encoding/json"
+	"net"
 	"path/filepath"
 	"testing"
 	"time"
@@ -141,6 +143,134 @@ func TestClient_DeleteBridge(t *testing.T) {
 		require.Error(t, err)
 		assert.ErrorIs(t, err, ErrConnectionFailed)
 	})
+}
+
+// deleteBridgeCalls are the calls that delete a bridge.
+var deleteBridgeCalls = map[string]func(*Client, context.Context, string) error{
+	"DeleteBridge":             (*Client).DeleteBridge,
+	"DeleteBridgeIfUnoccupied": (*Client).DeleteBridgeIfUnoccupied,
+}
+
+// serveRefusingDeletes serves the database of server on a second socket, whose
+// path it returns. A transaction that deletes a row fails there as a whole and
+// changes nothing.
+func serveRefusingDeletes(t *testing.T, server *mockOVSDBServer) string {
+	t.Helper()
+	socketPath := filepath.Join(shortSocketDir(t), "db.sock")
+	listener, err := net.Listen("unix", socketPath)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		decoder, encoder := json.NewDecoder(conn), json.NewEncoder(conn)
+		for {
+			var req JSONRPCRequest
+			if err := decoder.Decode(&req); err != nil {
+				return
+			}
+			var resp *JSONRPCResponse
+			if deletesARow(req.Params) {
+				resp = &JSONRPCResponse{ID: req.ID, Result: json.RawMessage(`[{"error":"constraint violation"}]`)}
+			} else {
+				resp = server.handleRequest(&req)
+			}
+			if err := encoder.Encode(resp); err != nil {
+				return
+			}
+		}
+	}()
+	return socketPath
+}
+
+// deletesARow reports whether the parameters of a transact request hold a
+// delete operation.
+func deletesARow(params []interface{}) bool {
+	for _, param := range params {
+		if op, ok := param.(map[string]interface{}); ok && op["op"] == "delete" {
+			return true
+		}
+	}
+	return false
+}
+
+// A deleted bridge takes its OpenFlow client with it, and only its own; a
+// bridge created again under the same name gets a new client.
+func TestDeleteBridge_ClosesItsOpenFlowClient(t *testing.T) {
+	for name, deleteBridge := range deleteBridgeCalls {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			_, client, ofSwitch := startClientWithSwitch(t)
+			for _, bridge := range []string{"br-del", "br-keep"} {
+				_, err := client.CreateBridge(ctx, bridge)
+				require.NoError(t, err)
+				ofSwitch.serve(t, bridge)
+			}
+			deleted, err := client.getOpenFlowClient(ctx, "br-del")
+			require.NoError(t, err)
+			kept, err := client.getOpenFlowClient(ctx, "br-keep")
+			require.NoError(t, err)
+
+			require.NoError(t, deleteBridge(client, ctx, "br-del"))
+
+			assert.Nil(t, cachedOpenFlowClient(client, "br-del"))
+			require.False(t, deleted.IsConnected())
+			assert.Equal(t, "br-del", <-ofSwitch.closed)
+			assert.Same(t, kept, cachedOpenFlowClient(client, "br-keep"))
+			assert.True(t, kept.IsConnected())
+
+			_, err = client.CreateBridge(ctx, "br-del")
+			require.NoError(t, err)
+			again, err := client.getOpenFlowClient(ctx, "br-del")
+			require.NoError(t, err)
+			assert.NotSame(t, deleted, again)
+			assert.True(t, again.IsConnected())
+		})
+	}
+}
+
+// A bridge whose delete fails or is refused is still there, and so is its
+// OpenFlow client.
+func TestDeleteBridge_KeepsTheOpenFlowClientWhenTheDeleteFails(t *testing.T) {
+	failTransaction := func(t *testing.T, server *mockOVSDBServer, client *Client) {
+		require.NoError(t, client.Disconnect())
+		client.socketPath = serveRefusingDeletes(t, server)
+	}
+	attachPort := func(t *testing.T, _ *mockOVSDBServer, client *Client) {
+		_, err := client.AddPort(context.Background(), "br-stay", "vm-tap0")
+		require.NoError(t, err)
+	}
+
+	tests := []struct {
+		name    string
+		call    string
+		arrange func(*testing.T, *mockOVSDBServer, *Client)
+		wantErr string
+	}{
+		{"failed delete", "DeleteBridge", failTransaction, "failed to delete bridge"},
+		{"failed guarded delete", "DeleteBridgeIfUnoccupied", failTransaction, "failed to delete bridge"},
+		{"refused guarded delete", "DeleteBridgeIfUnoccupied", attachPort, "vm-tap0"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			server, client, ofSwitch := startClientWithSwitch(t)
+			server.AddBridge("br-stay", "br-stay-uuid")
+			ofSwitch.serve(t, "br-stay")
+			tt.arrange(t, server, client)
+			ofClient, err := client.getOpenFlowClient(ctx, "br-stay")
+			require.NoError(t, err)
+
+			require.ErrorContains(t, deleteBridgeCalls[tt.call](client, ctx, "br-stay"), tt.wantErr)
+
+			assert.True(t, mockBridgeExists(server, "br-stay-uuid"))
+			assert.Same(t, ofClient, cachedOpenFlowClient(client, "br-stay"))
+			assert.True(t, ofClient.IsConnected())
+		})
+	}
 }
 
 func TestClient_GetBridge(t *testing.T) {
@@ -532,6 +662,26 @@ func TestParseUUIDSet(t *testing.T) {
 				[]interface{}{"uuid", "uuid2"},
 			}},
 			expected: []string{"uuid1", "uuid2"},
+		},
+		{
+			name: "set elements that name no row are left out",
+			input: []interface{}{"set", []interface{}{
+				[]interface{}{"named-uuid", "row1"},
+				"uuid1",
+				[]interface{}{"uuid", 7},
+				[]interface{}{"uuid", "uuid2"},
+			}},
+			expected: []string{"uuid2"},
+		},
+		{
+			name:     "bare string",
+			input:    "uuid1",
+			expected: nil,
+		},
+		{
+			name:     "set without an element list",
+			input:    []interface{}{"set", "uuid1"},
+			expected: nil,
 		},
 		{
 			name:     "empty set",

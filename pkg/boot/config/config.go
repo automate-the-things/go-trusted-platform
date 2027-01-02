@@ -34,6 +34,6 @@ type BootConfig struct {
 	SealPCRs []uint `yaml:"seal-pcrs,omitempty" json:"seal_pcrs,omitempty" mapstructure:"seal-pcrs"`
 
 	// SecureWipePasses specifies the number of secure wipe passes.
-	// Default is 1 (NIST SP 800-88 compliant).
+	// Default is 1: the clear method of NIST SP 800-88 Rev. 2 needs no more.
 	SecureWipePasses int `yaml:"secure-wipe-passes,omitempty" json:"secure_wipe_passes,omitempty" mapstructure:"secure-wipe-passes"`
 }

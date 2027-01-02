@@ -38,7 +38,7 @@ const (
 	mcpClientVersion   = "1.0.0"
 )
 
-// MCP FIDO2 tool names per pkg/api/mcp/phase35_tools.go.
+// MCP FIDO2 tool names per pkg/api/mcp/ceremony_piv_luks_fido2_tools.go.
 const (
 	mcpToolListDevices  = "platform_fido2_list_devices"
 	mcpToolWaitDevice   = "platform_fido2_wait_device"

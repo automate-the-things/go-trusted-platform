@@ -863,6 +863,112 @@ func TestCreateTenant_DefaultRolesFailureRollsBackIAMTenant(t *testing.T) {
 	}
 }
 
+// countingIAMClient counts the calls a creation makes to IAM.
+type countingIAMClient struct {
+	*mockIAMClient
+	calls atomic.Int32
+}
+
+func (c *countingIAMClient) Create(ctx context.Context, req *iam.CreateTenantRequest) (*iam.Tenant, error) {
+	c.calls.Add(1)
+	return c.mockIAMClient.Create(ctx, req)
+}
+
+func (c *countingIAMClient) Get(ctx context.Context, tenantID string) (*iam.Tenant, error) {
+	c.calls.Add(1)
+	return c.mockIAMClient.Get(ctx, tenantID)
+}
+
+func (c *countingIAMClient) List(ctx context.Context, req *iam.ListTenantsRequest) (*iam.ListTenantsResponse, error) {
+	c.calls.Add(1)
+	return c.mockIAMClient.List(ctx, req)
+}
+
+// createClassedTenant asks a new manager for a tenant of the given class and
+// fails the test when the creation reached IAM.
+func createClassedTenant(t *testing.T, class IsolationClass) error {
+	t.Helper()
+
+	manager, iamClient := newTestManager(t)
+	counting := &countingIAMClient{mockIAMClient: iamClient}
+	manager.iamTenantClient = counting
+
+	entity, err := manager.CreateTenant(context.Background(), &CreateTenantRequest{Name: "classed", IsolationClass: class})
+	if entity != nil {
+		t.Errorf("CreateTenant() entity = %+v, want nil", entity)
+	}
+	if calls := counting.calls.Load(); calls != 0 {
+		t.Errorf("refused creation made %d IAM calls, want 0", calls)
+	}
+	if len(iamClient.tenants) != 0 {
+		t.Errorf("refused creation left %d IAM tenants, want 0", len(iamClient.tenants))
+	}
+	return err
+}
+
+func TestManager_CreateTenant_RefusesAnUnknownIsolationClass(t *testing.T) {
+	for _, word := range []IsolationClass{"shared", "Shared-Network", " dedicated-cluster"} {
+		t.Run(string(word), func(t *testing.T) {
+			err := createClassedTenant(t, word)
+			var invalid ErrInvalidIsolationClass
+			if !errors.As(err, &invalid) {
+				t.Fatalf("CreateTenant() error = %v (%T), want ErrInvalidIsolationClass", err, err)
+			}
+			if invalid.Value != string(word) {
+				t.Errorf("Value = %q, want %q", invalid.Value, word)
+			}
+		})
+	}
+}
+
+func TestManager_CreateTenant_RefusesAClassTheDeploymentCannotGive(t *testing.T) {
+	for _, class := range []IsolationClass{IsolationClassSharedNetwork, IsolationClassDedicatedCluster} {
+		t.Run(string(class), func(t *testing.T) {
+			err := createClassedTenant(t, class)
+			var unavailable ErrIsolationClassUnavailable
+			if !errors.As(err, &unavailable) {
+				t.Fatalf("CreateTenant() error = %v (%T), want ErrIsolationClassUnavailable", err, err)
+			}
+			if unavailable.Class != class {
+				t.Errorf("Class = %q, want %q", unavailable.Class, class)
+			}
+		})
+	}
+}
+
+func TestManager_CreateTenant_NoIsolationClassShowsNone(t *testing.T) {
+	manager, _ := newTestManager(t)
+
+	entity, err := manager.CreateTenant(context.Background(), &CreateTenantRequest{Name: "plain"})
+	if err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	if entity.IsolationClass != "" {
+		t.Errorf("IsolationClass = %q, want none", entity.IsolationClass)
+	}
+}
+
+// TestNewManager_RefusesAnIsolationClassItCannotEnforce: no class is enforced
+// yet, so a manager that lists one would create tenants that lack it.
+func TestNewManager_RefusesAnIsolationClassItCannotEnforce(t *testing.T) {
+	iamClient := newMockIAMClient()
+
+	_, err := NewManager(&ManagerConfig{
+		IAMTenantClient:  iamClient,
+		IAMRoleClient:    iamClient,
+		DEKClient:        newMockDEKClient(),
+		IsolationClasses: []IsolationClass{IsolationClassSharedNetwork},
+	})
+
+	var invalid ErrConfigValidation
+	if !errors.As(err, &invalid) {
+		t.Fatalf("NewManager() error = %v (%T), want ErrConfigValidation", err, err)
+	}
+	if invalid.Field != "IsolationClasses" {
+		t.Errorf("Field = %q, want IsolationClasses", invalid.Field)
+	}
+}
+
 // cancellingIAMClient cancels the request while its roles are provisioned
 // and, like a real transport, refuses to delete on an ended context.
 type cancellingIAMClient struct {
@@ -1062,6 +1168,132 @@ func TestCreateTenant_ListAnsweredAfterCreateEnds(t *testing.T) {
 				t.Fatalf("a late List replaced the created tenant: %+v, %v", got, err)
 			}
 		})
+	}
+}
+
+// cancellingNetwork cancels the request once the VRF record is written and,
+// like a real store, refuses to detach on an ended context.
+type cancellingNetwork struct {
+	*fakeNetwork
+	cancel context.CancelFunc
+	// cutOff makes Attach fail although its record is written.
+	cutOff bool
+}
+
+func (c *cancellingNetwork) Attach(ctx context.Context, tenantID string) (VRFInfo, error) {
+	info, err := c.fakeNetwork.Attach(ctx, tenantID)
+	if err != nil {
+		return VRFInfo{}, err
+	}
+	c.cancel()
+	if c.cutOff {
+		return VRFInfo{}, ctx.Err()
+	}
+	return info, nil
+}
+
+func (c *cancellingNetwork) Detach(ctx context.Context, tenantID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return c.fakeNetwork.Detach(ctx, tenantID)
+}
+
+func TestCreateTenant_CancelledRequestStillDetachesVRF(t *testing.T) {
+	assertUndone := func(t *testing.T, network *cancellingNetwork, iamClient *mockIAMClient, dekClient *mockDEKClient) {
+		t.Helper()
+		if network.next != newFakeNetwork().next+1 {
+			t.Fatal("no VRF was attached")
+		}
+		if len(network.vrfs) != 0 {
+			t.Errorf("VRF left behind after a cancelled create: %v", network.vrfs)
+		}
+		if len(iamClient.tenants) != 0 {
+			t.Errorf("IAM tenant left behind: %d tenants", len(iamClient.tenants))
+		}
+		if len(dekClient.deks) != 0 {
+			t.Errorf("DEK left behind: %d DEKs", len(dekClient.deks))
+		}
+	}
+
+	t.Run("attach cut off", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		network := &cancellingNetwork{fakeNetwork: newFakeNetwork(), cancel: cancel, cutOff: true}
+		manager, iamClient, dekClient := newVRFManager(t, network)
+
+		_, err := manager.CreateTenant(ctx, &CreateTenantRequest{Name: "cancelled"})
+
+		var failed ErrVRFOperationFailed
+		if !errors.As(err, &failed) || !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected ErrVRFOperationFailed wrapping context.Canceled, got %T (%v)", err, err)
+		}
+		var storage ErrStorageFailed
+		if errors.As(err, &storage) {
+			t.Fatalf("a VRF failure was reported as an IAM failure: %v", err)
+		}
+		assertUndone(t, network, iamClient, dekClient)
+	})
+
+	t.Run("later step fails", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		network := &cancellingNetwork{fakeNetwork: newFakeNetwork(), cancel: cancel}
+		manager, iamClient, dekClient := newVRFManager(t, network)
+		manager.quotaStore = panickingQuotaStore{}
+		compute := customQuotas().Compute
+
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Error("the create did not reach the quota step")
+				}
+			}()
+			_, _ = manager.CreateTenant(ctx, &CreateTenantRequest{Name: "cancelled", ComputeQuota: &compute})
+		}()
+		assertUndone(t, network, iamClient, dekClient)
+	})
+}
+
+// A create that fails at the VRF attach frees its name, also when a read saw
+// the tenant while the attach ran.
+func TestCreateTenant_VRFAttachFailureFreesName(t *testing.T) {
+	const name = "retried"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	network := &cancellingNetwork{fakeNetwork: newFakeNetwork(), cutOff: true}
+	manager, iamClient, _ := newVRFManager(t, network)
+	network.cancel = func() {
+		if got, err := manager.GetTenantByName(ctx, name); err != nil || got.VRF == nil {
+			t.Errorf("read by name during the attach: %+v, %v", got, err)
+		}
+		if got, _, err := manager.ListTenants(ctx, 10, 0); err != nil || len(got) != 1 {
+			t.Errorf("list during the attach: %d tenants, %v", len(got), err)
+		}
+		cancel()
+	}
+
+	var failed ErrVRFOperationFailed
+	if _, err := manager.CreateTenant(ctx, &CreateTenantRequest{Name: name}); !errors.As(err, &failed) {
+		t.Fatalf("expected ErrVRFOperationFailed, got %T (%v)", err, err)
+	}
+	if len(network.vrfs) != 0 || len(iamClient.tenants) != 0 || manager.GetCacheSize() != 0 {
+		t.Fatalf("left behind: %d VRFs, %d IAM tenants, %d cache entries",
+			len(network.vrfs), len(iamClient.tenants), manager.GetCacheSize())
+	}
+
+	network.cancel, network.cutOff = func() {}, false
+	created, err := manager.CreateTenant(context.Background(), &CreateTenantRequest{Name: name})
+	if err != nil {
+		t.Fatalf("retry of a rolled-back create: %v", err)
+	}
+	got, err := manager.GetTenantByName(context.Background(), name)
+	if err != nil || got.ID != created.ID || got.VRF == nil {
+		t.Fatalf("the retried tenant is not readable: %+v, %v", got, err)
+	}
+	cached, ok := manager.cache.Load(created.ID)
+	if !ok || cached.(*TenantEntity).VRF != nil {
+		t.Errorf("want the tenant cached without its VRF, got %+v", cached)
 	}
 }
 
@@ -2697,6 +2929,22 @@ func TestSync_WithQuotaComponents(t *testing.T) {
 	err := manager.Sync(ctx)
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
+	}
+}
+
+// TestSync_ReportsUsageStoreFailure proves that Sync does not report success
+// when the usage counters were not stored.
+func TestSync_ReportsUsageStoreFailure(t *testing.T) {
+	manager, _, store := newTestManagerWithQuota(t)
+	ctx := context.Background()
+
+	if err := manager.usageTracker.LoadFromStore(ctx, "tenant-a"); err != nil {
+		t.Fatalf("load usage: %v", err)
+	}
+	store.updateUsageErr = errors.New("store unavailable")
+
+	if err := manager.Sync(ctx); !errors.Is(err, store.updateUsageErr) {
+		t.Fatalf("Sync error = %v, want it to carry %v", err, store.updateUsageErr)
 	}
 }
 

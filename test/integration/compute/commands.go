@@ -17,7 +17,11 @@
 // Compute (VM lifecycle) service.
 package compute_test
 
-import "context"
+import (
+	"context"
+
+	computesvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/compute"
+)
 
 // ComputeCommands defines the interface for VM operations across all protocols.
 type ComputeCommands interface {
@@ -93,8 +97,8 @@ type MigrationCommands interface {
 	FinalizeMigration(ctx context.Context, receiverID string, commit bool) error
 }
 
-// AttestCommands defines the VM attestation verbs. Every API transport
-// implements it; the CLI adapter does not.
+// AttestCommands defines the VM attestation verbs. Every API transport and
+// the CLI adapter implement it.
 type AttestCommands interface {
 	// Name returns the adapter name.
 	Name() string
@@ -104,6 +108,17 @@ type AttestCommands interface {
 
 	// VerifyVMAttestation verifies quote evidence against the VM's vTPM.
 	VerifyVMAttestation(ctx context.Context, opts VerifyVMAttestationOptions) (bool, error)
+}
+
+// LogCommands defines the VM log read. Every API transport and the CLI
+// adapter implement it.
+type LogCommands interface {
+	// Name returns the adapter name.
+	Name() string
+
+	// ReadVMLog reads a virtual machine's log from its oldest entry to its
+	// end, page by page.
+	ReadVMLog(ctx context.Context, opts ReadVMLogOptions) ([]computesvc.LogEntry, error)
 }
 
 // =============================================================================
@@ -121,6 +136,14 @@ type CreateVMOptions struct {
 	TPM        bool
 	Start      bool
 	Labels     map[string]string
+}
+
+// ReadVMLogOptions contains parameters for reading a virtual machine's log.
+type ReadVMLogOptions struct {
+	VMID string
+	// PageLines is the most entries an API transport asks for in one page.
+	// platformctl has no flag for it and chooses its own page size.
+	PageLines uint32
 }
 
 // StartVMOptions contains parameters for starting a virtual machine.

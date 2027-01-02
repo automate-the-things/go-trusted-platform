@@ -24,9 +24,6 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// contextKey is a typed key for context values to satisfy SA1029.
-type contextKey string
-
 // =============================================================================
 // Error Type Tests
 // =============================================================================
@@ -183,6 +180,16 @@ func TestExtractBearerToken_Valid(t *testing.T) {
 			expected: "test-token",
 		},
 		{
+			name:     "uppercase bearer",
+			header:   "BEARER test-token",
+			expected: "test-token",
+		},
+		{
+			name:     "mixed case bearer",
+			header:   "bEaReR test-token",
+			expected: "test-token",
+		},
+		{
 			name:     "with whitespace",
 			header:   "Bearer   token-with-spaces  ",
 			expected: "token-with-spaces",
@@ -247,6 +254,14 @@ func TestExtractBearerToken_InvalidFormat(t *testing.T) {
 		{
 			name:   "no prefix",
 			header: "just-a-token",
+		},
+		{
+			name:   "scheme without a separator",
+			header: "BEARER",
+		},
+		{
+			name:   "empty uppercase bearer",
+			header: "BEARER ",
 		},
 		{
 			name:   "empty bearer",
@@ -809,24 +824,6 @@ func TestOIDCStreamInterceptor_BoolOnlyValidatorDeniesClaimsOnlyMethods(t *testi
 				t.Fatal("handler ran for a scoped method the validator cannot authorize")
 			}
 		})
-	}
-}
-
-// =============================================================================
-// Wrapped Server Stream Tests
-// =============================================================================
-
-func TestWrappedServerStream_Context_OIDC(t *testing.T) {
-	originalCtx := context.Background()
-	newCtx := context.WithValue(context.Background(), contextKey("key"), "value")
-
-	wrapped := &wrappedServerStream{
-		ServerStream: &mockOIDCServerStream{ctx: originalCtx},
-		ctx:          newCtx,
-	}
-
-	if got := wrapped.Context(); got != newCtx {
-		t.Error("Context() should return the wrapped context, not the original")
 	}
 }
 

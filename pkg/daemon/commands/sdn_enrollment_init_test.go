@@ -273,3 +273,54 @@ func TestSDNEnrollmentHookWiring_MissingTenantOURefuses(t *testing.T) {
 	_, applied := engine.appliedPolicies["port1"]
 	assert.False(t, applied, "no tenant means no policy on the port")
 }
+
+func TestInitSDNEnrollmentHook_NeedsEveryCollaborator(t *testing.T) {
+	eng, err := policy.NewEngine(policy.Config{
+		Decider:        testPortDecider(t),
+		BridgeName:     "br-fabric",
+		FlowController: nullOVSPort{},
+		PortController: nullOVSPort{},
+		Zones:          zone.Defaults(),
+		Logger:         quietLogger(),
+	})
+	require.NoError(t, err)
+
+	assert.Nil(t, initSDNEnrollmentHook(nil, &fakeDevices{}, &device.ProfileService{}, nil, newTestLogger()), "no policy engine")
+	assert.Nil(t, initSDNEnrollmentHook(eng, nil, &device.ProfileService{}, nil, newTestLogger()), "no device service")
+	assert.Nil(t, initSDNEnrollmentHook(eng, &fakeDevices{}, nil, nil, newTestLogger()), "no profile service")
+}
+
+func TestInitSDNEnrollmentHook_BuildsOrRefuses(t *testing.T) {
+	eng, err := policy.NewEngine(policy.Config{
+		Decider:        testPortDecider(t),
+		BridgeName:     "br-fabric",
+		FlowController: nullOVSPort{},
+		PortController: nullOVSPort{},
+		Zones:          zone.Defaults(),
+		Logger:         quietLogger(),
+	})
+	require.NoError(t, err)
+
+	storage := quicbaas.NewMockStorage()
+	require.NoError(t, storage.Start(context.Background()))
+	ds := device.NewDatastore(storage, logging.NewLogger(logging.LevelTrace, nil))
+	profiles, err := device.NewProfileService(ds)
+	require.NoError(t, err)
+	devices, err := device.NewService(ds)
+	require.NoError(t, err)
+
+	t.Run("a real profile service builds the hook", func(t *testing.T) {
+		logger, logs := bufferLogger()
+		hook := initSDNEnrollmentHook(eng, devices, profiles, zone.Defaults(), logger)
+		require.NotNil(t, hook)
+		assert.Contains(t, logs.String(), "SDN enrollment hook initialized")
+		assert.Contains(t, logs.String(), "resolved_zones")
+		assert.NotContains(t, logs.String(), "failed to construct SDN enrollment hook")
+	})
+	t.Run("a profile service without a DAO is refused", func(t *testing.T) {
+		logger, logs := bufferLogger()
+		assert.Nil(t, initSDNEnrollmentHook(eng, devices, &device.ProfileService{}, zone.Defaults(), logger))
+		assert.Contains(t, logs.String(), "failed to construct SDN enrollment hook")
+		assert.Contains(t, logs.String(), "profile DAO is required")
+	})
+}

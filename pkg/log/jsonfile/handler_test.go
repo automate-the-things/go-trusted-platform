@@ -14,6 +14,7 @@
 package jsonfile
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -346,5 +348,272 @@ func TestHandler_ErrorAttrThatPanics(t *testing.T) {
 		if e.Attrs[key] != want {
 			t.Errorf("attrs.%s = %v, want %q", key, e.Attrs[key], want)
 		}
+	}
+}
+
+// TestHandler_ErrorUnderReservedKey proves an error logged as "service" or
+// "source" stays an attribute: the record keeps its own service and source, so
+// a view filtered to that service still shows the failure.
+func TestHandler_ErrorUnderReservedKey(t *testing.T) {
+	cause := errors.New("disk full")
+	for name, tc := range map[string]struct {
+		with        []any
+		wantService string
+		wantSource  string
+	}{
+		"handler default": {wantService: "errs"},
+		"set by With": {
+			with:        []any{"service", "ca", "source", "ca.go:1"},
+			wantService: "ca",
+			wantSource:  "ca.go:1",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, dir := newTestHandler(t, Options{Service: "errs"})
+			ch, unsub := h.Subscribe()
+			defer unsub()
+
+			slog.New(h).With(tc.with...).Error("write failed",
+				slog.Any("service", cause), slog.Any("source", cause))
+
+			data, err := os.ReadFile(filepath.Join(dir, "errs.jsonl"))
+			if err != nil {
+				t.Fatalf("read: %v", err)
+			}
+			for out, line := range map[string][]byte{"file": data, "subscriber": <-ch} {
+				var e Entry
+				if err := json.Unmarshal(line, &e); err != nil {
+					t.Fatalf("%s: unmarshal: %v\nline: %s", out, err, line)
+				}
+				if e.Service != tc.wantService {
+					t.Errorf("%s: Service = %q, want %q", out, e.Service, tc.wantService)
+				}
+				if e.Source != tc.wantSource {
+					t.Errorf("%s: Source = %q, want %q", out, e.Source, tc.wantSource)
+				}
+				for _, key := range []string{"service", "source"} {
+					if e.Attrs[key] != "disk full" {
+						t.Errorf("%s: attrs.%s = %v, want %q", out, key, e.Attrs[key], "disk full")
+					}
+				}
+			}
+		})
+	}
+}
+
+// readEntries decodes every JSON line of path into a generic map.
+func readEntries(t *testing.T, path string) []map[string]any {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	var out []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		if line == "" {
+			continue
+		}
+		var m map[string]any
+		if err := json.Unmarshal([]byte(line), &m); err != nil {
+			t.Fatalf("decode %q: %v", line, err)
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+func TestNewHandler_IOErrors(t *testing.T) {
+	base := t.TempDir()
+	plain := filepath.Join(base, "plain")
+	writeFile(t, plain, "x", time.Now())
+
+	blocked := filepath.Join(base, "blocked")
+	if err := os.MkdirAll(filepath.Join(blocked, "svc.jsonl"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name string
+		dir  string
+		op   string
+	}{
+		{"dir under a regular file", filepath.Join(plain, "sub"), "mkdir"},
+		{"active path is a directory", blocked, "open"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := NewHandler(Options{Dir: tc.dir, Service: "svc"})
+			var ioErr ErrIO
+			if !errors.As(err, &ioErr) {
+				t.Fatalf("err = %v, want ErrIO", err)
+			}
+			if ioErr.Op != tc.op {
+				t.Fatalf("Op = %q, want %q", ioErr.Op, tc.op)
+			}
+		})
+	}
+}
+
+func TestHandler_WithGroup_PrefixesKeysAndForwardsToInner(t *testing.T) {
+	var inner bytes.Buffer
+	h, dir := newTestHandler(t, Options{Inner: slog.NewJSONHandler(&inner, nil)})
+
+	logger := slog.New(h).WithGroup("outer").WithGroup("mid")
+	logger.Info("grouped", "k", "v", slog.Group("g", slog.String("a", "1")), slog.Any("", "dropped"))
+
+	entries := readEntries(t, filepath.Join(dir, "test.jsonl"))
+	if len(entries) != 1 {
+		t.Fatalf("entries = %d, want 1", len(entries))
+	}
+	attrs, ok := entries[0]["attrs"].(map[string]any)
+	if !ok {
+		t.Fatalf("attrs missing: %v", entries[0])
+	}
+	if attrs["outer.mid.k"] != "v" {
+		t.Fatalf("grouped key missing: %v", attrs)
+	}
+	g, ok := attrs["outer.mid.g"].(map[string]any)
+	if !ok || g["outer.mid.g.a"] != "1" {
+		t.Fatalf("nested group = %v", attrs["outer.mid.g"])
+	}
+	if len(attrs) != 2 {
+		t.Fatalf("empty-key attr was not dropped: %v", attrs)
+	}
+	if !strings.Contains(inner.String(), `"outer":{"mid":{"k":"v"`) {
+		t.Fatalf("inner handler did not receive the group: %s", inner.String())
+	}
+}
+
+func TestHandler_WithAttrs_ForwardsToInner(t *testing.T) {
+	var inner bytes.Buffer
+	h, _ := newTestHandler(t, Options{Inner: slog.NewJSONHandler(&inner, nil)})
+	slog.New(h).With("req", "r1").Info("hello")
+	if !strings.Contains(inner.String(), `"req":"r1"`) {
+		t.Fatalf("inner handler missing attrs: %s", inner.String())
+	}
+}
+
+func TestHandler_ServiceAndSourceAttrsArePromoted(t *testing.T) {
+	h, dir := newTestHandler(t, Options{})
+	slog.New(h).Info("m", "service", "other", "source", "file.go:1")
+
+	e := readEntries(t, filepath.Join(dir, "test.jsonl"))[0]
+	if e["service"] != "other" {
+		t.Fatalf("service = %v, want other", e["service"])
+	}
+	if e["source"] != "file.go:1" {
+		t.Fatalf("source = %v", e["source"])
+	}
+	if _, ok := e["attrs"]; ok {
+		t.Fatalf("promoted attrs left in attrs: %v", e["attrs"])
+	}
+}
+
+func TestHandler_HandleAfterCloseReturnsWriteError(t *testing.T) {
+	h, _ := newTestHandler(t, Options{MaxSize: 1})
+	if err := h.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := h.Close(); err != nil {
+		t.Fatalf("second Close = %v, want nil", err)
+	}
+	err := h.Handle(context.Background(), slog.NewRecord(time.Now(), slog.LevelInfo, "late", 0))
+	var ioErr ErrIO
+	if !errors.As(err, &ioErr) || ioErr.Op != "write" {
+		t.Fatalf("err = %v, want ErrIO write", err)
+	}
+}
+
+func TestHandler_RotateFailsWhenActiveFileVanished(t *testing.T) {
+	h, dir := newTestHandler(t, Options{MaxSize: 150})
+	logger := slog.New(h)
+	logger.Info("first")
+	if err := os.Remove(filepath.Join(dir, "test.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	err := h.Handle(context.Background(), slog.NewRecord(time.Now(), slog.LevelInfo, strings.Repeat("x", 200), 0))
+	var ioErr ErrIO
+	if !errors.As(err, &ioErr) || ioErr.Op != "rotate" {
+		t.Fatalf("err = %v, want ErrIO rotate", err)
+	}
+}
+
+func TestHandler_RotationCullsByMaxAge(t *testing.T) {
+	dir := t.TempDir()
+	old := filepath.Join(dir, "test.jsonl.20000101T000000.000000000Z")
+	recent := filepath.Join(dir, "test.jsonl.20990101T000000.000000000Z")
+	foreign := filepath.Join(dir, "other.jsonl.20000101T000000.000000000Z")
+	writeFile(t, old, "{}\n", time.Now().Add(-2*time.Hour))
+	writeFile(t, recent, "{}\n", time.Now().Add(-time.Minute))
+	writeFile(t, foreign, "{}\n", time.Now().Add(-2*time.Hour))
+	if err := os.Mkdir(filepath.Join(dir, "test.jsonl.dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	h, _ := newTestHandler(t, Options{Dir: dir, MaxSize: 150, MaxAge: time.Hour, MaxFiles: 10})
+	logger := slog.New(h)
+	logger.Info("first")
+	logger.Info(strings.Repeat("y", 200))
+
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Fatalf("file older than MaxAge was kept: %v", err)
+	}
+	for _, p := range []string{recent, foreign, filepath.Join(dir, "test.jsonl.dir")} {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("%s removed: %v", p, err)
+		}
+	}
+	matches, err := filepath.Glob(filepath.Join(dir, "test.jsonl.2*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(matches) != 2 {
+		t.Fatalf("rotated files = %v, want recent plus the new rotation", matches)
+	}
+}
+
+func TestHandler_RotationKeepsTheNewestMaxFiles(t *testing.T) {
+	dir := t.TempDir()
+	var history []string
+	for i := 1; i <= 4; i++ {
+		p := filepath.Join(dir, "test.jsonl.2000010"+strconv.Itoa(i)+"T000000.000000000Z")
+		writeFile(t, p, "{}\n", time.Now().Add(time.Duration(i-5)*time.Hour))
+		history = append(history, p)
+	}
+
+	h, _ := newTestHandler(t, Options{Dir: dir, MaxSize: 150, MaxFiles: 2})
+	logger := slog.New(h)
+	logger.Info("first")
+	logger.Info(strings.Repeat("y", 200))
+
+	for _, p := range history[:3] {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("%s is beyond MaxFiles but was kept: %v", p, err)
+		}
+	}
+	if _, err := os.Stat(history[3]); err != nil {
+		t.Errorf("the newest earlier rotation was removed: %v", err)
+	}
+	matches, err := filepath.Glob(filepath.Join(dir, "test.jsonl.2*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(matches) != 2 {
+		t.Fatalf("rotated files = %v, want the newest earlier rotation plus the new one", matches)
+	}
+}
+
+func TestHandler_RotationWithoutRetentionKeepsEverything(t *testing.T) {
+	dir := t.TempDir()
+	old := filepath.Join(dir, "test.jsonl.20000101T000000.000000000Z")
+	writeFile(t, old, "{}\n", time.Now().Add(-1000*time.Hour))
+
+	h, _ := newTestHandler(t, Options{Dir: dir, MaxSize: 150})
+	logger := slog.New(h)
+	logger.Info("first")
+	logger.Info(strings.Repeat("z", 200))
+
+	if _, err := os.Stat(old); err != nil {
+		t.Fatalf("old file removed without a retention policy: %v", err)
 	}
 }

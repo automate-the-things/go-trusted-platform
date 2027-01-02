@@ -20,6 +20,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gorilla/mux"
@@ -41,6 +42,7 @@ type mockBMCService struct {
 	virtualMediaStatFn  func(ctx context.Context, profileID uint64) (*bmcpkg.VirtualMediaInfo, error)
 	getSensorsFn        func(ctx context.Context, profileID uint64) ([]bmcpkg.SensorReading, error)
 	getSystemInfoFn     func(ctx context.Context, profileID uint64) (*bmcpkg.SystemInfo, error)
+	discoverMACsFn      func(ctx context.Context, profileID uint64) ([]string, error)
 	getWebCertificateFn func(ctx context.Context, profileID uint64) (*bmcpkg.CertificateInfo, error)
 	replaceWebCertFn    func(ctx context.Context, profileID uint64, certPEM, keyPEM []byte) error
 	listUsersFn         func(ctx context.Context, profileID uint64) ([]bmcpkg.User, error)
@@ -140,6 +142,13 @@ func (m *mockBMCService) GetSystemInfo(ctx context.Context, profileID uint64) (*
 		return m.getSystemInfoFn(ctx, profileID)
 	}
 	return &bmcpkg.SystemInfo{Manufacturer: "TestVendor"}, nil
+}
+
+func (m *mockBMCService) DiscoverMACs(ctx context.Context, profileID uint64) ([]string, error) {
+	if m.discoverMACsFn != nil {
+		return m.discoverMACsFn(ctx, profileID)
+	}
+	return []string{"00:25:90:aa:bb:01"}, nil
 }
 
 func (m *mockBMCService) GetWebCertificate(ctx context.Context, profileID uint64) (*bmcpkg.CertificateInfo, error) {
@@ -1051,6 +1060,61 @@ func TestGetSensors(t *testing.T) {
 			t.Errorf("expected status 500, got %d", rw.lastStatus)
 		}
 	})
+}
+
+func TestDiscoverMACs(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		path       string
+		macs       []string
+		err        error
+		wantStatus int
+	}{
+		{name: "success", path: "/bmc/42/macs", macs: []string{"00:25:90:aa:bb:01", "00:25:90:aa:bb:02"}, wantStatus: http.StatusOK},
+		{name: "unsupported_controller", path: "/bmc/42/macs", err: bmcpkg.ErrMACDiscoveryUnsupported{Protocol: bmcpkg.ProtocolIPMI}, wantStatus: http.StatusNotImplemented},
+		{name: "no_mac_found", path: "/bmc/42/macs", err: bmcpkg.ErrMACNotFound{}, wantStatus: http.StatusNotFound},
+		{name: "failed_read", path: "/bmc/42/macs", err: bmcpkg.ErrMACRead{Address: "192.0.2.1", Cause: errors.New("x")}, wantStatus: http.StatusBadGateway},
+		{name: "profile_not_found", path: "/bmc/42/macs", err: bmcpkg.ErrProfileNotFound{ProfileID: 42}, wantStatus: http.StatusNotFound},
+		{name: "invalid_profile_id", path: "/bmc/abc/macs", wantStatus: http.StatusBadRequest},
+		{name: "profile_zero", path: "/bmc/0/macs", wantStatus: http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			called := false
+			rw := &mockResponseWriter{}
+			h, err := NewHandler(HandlerParams{
+				Logger: newTestLogger(),
+				BMCService: &mockBMCService{discoverMACsFn: func(_ context.Context, profileID uint64) ([]string, error) {
+					called = true
+					if profileID != 42 {
+						t.Errorf("profile = %d, want 42", profileID)
+					}
+					return tc.macs, tc.err
+				}},
+				ResponseWriter: rw,
+			})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			router := newTestRouter("GET", "/bmc/{profileID}/macs", h.DiscoverMACs)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest("GET", tc.path, nil))
+
+			if rw.lastStatus != tc.wantStatus {
+				t.Errorf("status = %d, want %d", rw.lastStatus, tc.wantStatus)
+			}
+			if refused := tc.wantStatus == http.StatusBadRequest; called == refused {
+				t.Errorf("service called = %v, want %v", called, !refused)
+			}
+			if tc.wantStatus != http.StatusOK {
+				return
+			}
+			want := `{"macs":["00:25:90:aa:bb:01","00:25:90:aa:bb:02"]}`
+			if got := strings.TrimSpace(rec.Body.String()); got != want {
+				t.Errorf("reply = %s, want %s", got, want)
+			}
+		})
+	}
 }
 
 func TestGetSystemInfo(t *testing.T) {

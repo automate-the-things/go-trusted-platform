@@ -324,6 +324,57 @@ func TestQuicBaaSStore_PutRotateMetadata(t *testing.T) {
 	}
 }
 
+// The current and the pending password are one record, written by one request,
+// and a store that has written credentials owns them.
+func TestQuicBaaSStore_PendingIsOneRecord(t *testing.T) {
+	ctx := context.Background()
+	f := newFakeSecrets()
+	s, err := NewQuicBaaSStore(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put(ctx, "bmc01", bmc.NewCredentialsFromStrings("admin", "current")); err != nil {
+		t.Fatal(err)
+	}
+
+	both := bmc.NewCredentialsFromStrings("admin", "current")
+	both.Pending = bmc.NewSecretFromString("pending")
+	if err := s.Put(ctx, "bmc01", both); err != nil {
+		t.Fatal(err)
+	}
+	if both.IsAlive() || both.Pending.IsAlive() {
+		t.Error("Put left the passwords it took over in memory")
+	}
+	if len(f.entries) != 1 || len(f.entries["bmc/bmc01"].versions) != 2 {
+		t.Fatalf("%d secrets with %d versions, want one secret with one version for each Put",
+			len(f.entries), len(f.entries["bmc/bmc01"].versions))
+	}
+	got, err := s.Get(ctx, "bmc01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer got.Destroy()
+	if string(got.Password.Bytes()) != "current" || got.Pending == nil || string(got.Pending.Bytes()) != "pending" {
+		t.Error("the record does not hold both passwords")
+	}
+	for key, value := range f.entries["bmc/bmc01"].versions[1].metadata {
+		if strings.Contains(value, "pending") || strings.Contains(value, "current") {
+			t.Errorf("metadata %q holds a password", key)
+		}
+	}
+
+	// A write that fails leaves the credentials with the caller.
+	f.rotateErr = errors.New("store down")
+	kept := bmc.NewCredentialsFromStrings("admin", "pending")
+	defer kept.Destroy()
+	if err := s.Put(ctx, "bmc01", kept); err == nil {
+		t.Fatal("Put succeeded on a store that is down")
+	}
+	if !kept.IsAlive() {
+		t.Error("a failed Put destroyed the caller's credentials")
+	}
+}
+
 func TestQuicBaaSStore_Get_NotFound(t *testing.T) {
 	f := newFakeSecrets()
 	s, _ := NewQuicBaaSStore(f)
@@ -415,15 +466,23 @@ func TestQuicBaaSStore_FailedReadIsNotAbsence(t *testing.T) {
 	})
 }
 
-// barrierSecrets wraps fakeSecrets: GetSecret waits until a second
-// reader has arrived or 200 ms have passed, so unserialized readers all
-// see "absent" before any of them writes. It counts StoreSecret calls.
+// barrierWait bounds how long a reader that saw "absent" waits for a
+// second one. Serialized creates never bring a second one, so the first
+// reader spends it once; without the path lock the second arrives at
+// once.
+const barrierWait = time.Second
+
+// barrierSecrets wraps fakeSecrets: GetSecret reads the record first and
+// holds an "absent" answer until a second reader has the same answer or
+// barrierWait has passed. No reader can write before the second one has
+// read, so creates that are not serialized both write. It counts
+// StoreSecret calls.
 type barrierSecrets struct {
 	*fakeSecrets
-	bmu     sync.Mutex
-	readers int
-	stores  int
-	second  chan struct{}
+	bmu    sync.Mutex
+	absent int
+	stores int
+	second chan struct{}
 }
 
 func newBarrierSecrets() *barrierSecrets {
@@ -431,17 +490,21 @@ func newBarrierSecrets() *barrierSecrets {
 }
 
 func (b *barrierSecrets) GetSecret(ctx context.Context, req *baasservice.GetSecretRequest) (*baasservice.GetSecretResponse, error) {
+	resp, err := b.fakeSecrets.GetSecret(ctx, req)
+	if err == nil {
+		return resp, nil
+	}
 	b.bmu.Lock()
-	b.readers++
-	if b.readers == 2 {
+	b.absent++
+	if b.absent == 2 {
 		close(b.second)
 	}
 	b.bmu.Unlock()
 	select {
 	case <-b.second:
-	case <-time.After(200 * time.Millisecond):
+	case <-time.After(barrierWait):
 	}
-	return b.fakeSecrets.GetSecret(ctx, req)
+	return resp, err
 }
 
 func (b *barrierSecrets) StoreSecret(ctx context.Context, req *baasservice.StoreSecretRequest) (*baasservice.StoreSecretResponse, error) {
@@ -526,6 +589,9 @@ func TestQuicBaaSStore_CreateWritesNothingOnAFailedRead(t *testing.T) {
 			f.getErr = embeddedErr("secrets.get", quicbaas.ErrNotFound, quicbaas.ErrInternal)
 		},
 		"plain error": func(f *fakeSecrets) { f.getErr = errors.New("secret does not exist") },
+		"not found joined with a storage failure": func(f *fakeSecrets) {
+			f.getErr = errors.Join(sdkerrors.NewNotFound("secrets.get", "absent"), errors.New("disk failure"))
+		},
 		"empty record": func(f *fakeSecrets) {
 			f.entries["bmc/b1"] = &secretEntry{versions: []versionedData{{version: 1, data: []byte{}}}}
 		},
@@ -855,7 +921,10 @@ func TestIsNotFound(t *testing.T) {
 		{sdkerrors.Wrap(status.Error(codes.Unavailable, "down"), sdkerrors.CodeNotFound, "op", "not found"), false},
 		{status.Error(codes.Internal, "not found"), false},
 		{errors.Join(sdkerrors.NewNotFound("op", "a"), sdkerrors.NewInternal("op", "b")), false},
-		{errors.Join(sdkerrors.NewNotFound("op", "a"), errors.New("plain")), true},
+		{errors.Join(sdkerrors.NewNotFound("op", "a"), errors.New("plain")), false},
+		{errors.Join(errors.New("plain"), sdkerrors.NewNotFound("op", "a")), false},
+		{errors.Join(sdkerrors.NewNotFound("op", "a"), status.Error(codes.NotFound, "b")), true},
+		{sdkerrors.Wrap(errors.Join(sdkerrors.NewNotFound("op", "a"), errors.New("disk failure")), sdkerrors.CodeNotFound, "op", "not found"), false},
 		{errors.New("not found"), false},
 		{errors.New("status: 404"), false},
 		{errors.New("secret does not exist"), false},

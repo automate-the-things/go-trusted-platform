@@ -1,6 +1,6 @@
 # FIPS Mode — Architecture
 
-> **Status: NORMATIVE** · Scope: the `fips` build tag, `GODEBUG=fips140=only`, `pkg/fips/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: the `fips` build tag, `GODEBUG=fips140=only`, `pkg/fips/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -22,23 +22,26 @@ code:
 
 | Switch | When it acts | What it does | Read by |
 |---|---|---|---|
-| `fips` build tag (`make WITH_FIPS=1`) | compile time | Swaps in the FIPS implementation file; MD5, SHA-1 and WireGuard are not linked in | every `//go:build fips` file ([engineering.md §2](engineering.md)) |
-| `GODEBUG=fips140=only` (binary built with `GOFIPS140=v1.26.0`, which `WITH_FIPS=1` sets) | process start | Go's cryptographic module refuses non-approved algorithms, often by panicking; platform code checks `crypto/fips140.Enabled()` so that it refuses first, with a typed error | `rmcpValidateSessionSecret` (`pkg/bmc/rmcp_fips_keys.go`), `DNSSECConfig.Validate` (`pkg/dns/config.go`) and the daemon's LUKS backends (`luksFIPSActive`, `resolveLUKSKeyslotPolicy` in `pkg/app/backends/luks_fips.go`) |
-| Kernel indicator `/proc/sys/crypto/fips_enabled` | each call | Restricts LUKS2 keyslots to PBKDF2 and refuses SHA-1 | `DetectActivation` and `IsEnabled` (`pkg/fips/detect.go`). The installer applies the same restriction when it is given `--fips` (`resolveLUKSAlgorithms` in `pkg/installer/luks_algorithms.go`) |
+| `fips` build tag (`make WITH_FIPS=1`) | compile time | Swaps in the FIPS implementation file; the MD5, SHA-1 and WireGuard code of the packages that have one is left out | every `//go:build fips` file ([engineering.md §2](engineering.md)) |
+| `GODEBUG=fips140=only` (binary built with `GOFIPS140=v1.26.0`, which `WITH_FIPS=1` sets) | process start | Go's cryptographic module refuses non-approved algorithms, often by panicking; platform code checks `crypto/fips140.Enabled()` so that it refuses first, with a typed error. It also turns on the LUKS2 keyslot policy, as `fips140=on` does | `rmcpValidateSessionSecret` (`pkg/bmc/rmcp_fips_keys.go`), `DNSSECConfig.Validate` (`pkg/dns/config.go`) and `KeyslotPolicyActive` (`pkg/fips/detect.go`) |
+| Kernel indicator `/proc/sys/crypto/fips_enabled` | each call | Turns on the LUKS2 keyslot policy: new keyslots use PBKDF2, and Argon2 and SHA-1 are refused | `DetectActivation`, `IsEnabled` and `KeyslotPolicyActive` (`pkg/fips/detect.go`). The installer applies the same restriction when it is given `--fips` (`resolveLUKSAlgorithms` in `pkg/installer/luks_algorithms.go`) |
 
 How they relate:
 
 - **The switches are not linked.** Nothing sets `GODEBUG=fips140=only` from the
   kernel indicator. No init script, unit or Go code sets `GODEBUG`. One
-  path reads both: the daemon's LUKS backends (`pkg/app/backends`,
-  `resolveLUKSKeyslotPolicy`) select PBKDF2 for an unset KDF when
-  `fips140.Enabled()` is true, because the Go module refuses Argon2 and the
-  enrolment would otherwise fail, and then apply the kernel-indicator policy.
-  So a daemon under `GODEBUG=fips140=only` (or `on`) creates PBKDF2 keyslots
-  there even on a kernel without the indicator; an explicit KDF or hash is
-  still judged by the kernel indicator alone. Changing the passphrase of an
-  existing keyslot is refused when either switch is on and the slot's KDF or
-  hash is not approved (`checkLUKSRotationKDF`).
+  policy reads both: `KeyslotPolicyActive` is true when the kernel indicator is
+  set or `fips140.Enabled()` is true, because the Go module refuses Argon2 under
+  `only` whatever the kernel says. Every place that formats a LUKS2 volume or
+  adds a keyslot follows it: the daemon, `pkg/storage/luks`, the initrd and the
+  installer. When it is active an unset KDF becomes PBKDF2, and an explicit KDF
+  or hash that is not approved is refused with a typed error; the installer
+  alone replaces a configured Argon2 KDF with PBKDF2. Changing the
+  passphrase of an existing keyslot through the daemon is refused when the
+  policy is active and the slot's KDF or hash is not approved
+  (`checkLUKSRotationKDF`). The policy does not govern
+  opening a keyslot, but go-luks2 cannot open an Argon2 one while the Go module
+  is in FIPS 140-3 mode.
 - **Only the FIPS tests build with the tag** (`make test-fips`,
   `make test-fips-touched`). Release binaries carry neither the
   `fips` tag nor `GOFIPS140`, and `scripts/release-assets.sh check` refuses one
@@ -73,6 +76,9 @@ is on. Until it is built, an operator sets `GODEBUG` by hand
   lists every one.
 - **The upstream stack owns the cryptography.** That is Go's module and the
   go-xkms primitives reached through the go-quicbaas SDK re-exports.
+  - What a FIPS build says of itself is one sentence: Built on the Go
+    Cryptographic Module v1.26.0, NIST certificate 5581, run in its approved
+    mode.
   - The Noise bootstrap listener refuses to start in a FIPS build because the
     upstream key generation refuses Curve25519. The platform adds no check of
     its own (`TestNewServer_FIPSRefusesCurve25519` in

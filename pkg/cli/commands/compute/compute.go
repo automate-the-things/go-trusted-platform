@@ -29,7 +29,7 @@ func NewCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 The compute subsystem provides comprehensive VM lifecycle management including:
   - Create and configure VMs with security policies
   - Start, stop, reboot, suspend, resume, and delete virtual machines
-  - View VM details and resource usage
+  - View VM details, resource usage and logs
   - Enable vTPM and Secure Boot for hardware-rooted trust
   - Manage VM networking, storage, and firmware configuration
 
@@ -63,7 +63,10 @@ Examples:
 	cmd.AddCommand(newDeleteCommand(getFlags))
 	cmd.AddCommand(newGetCommand(getFlags))
 	cmd.AddCommand(newListCommand(getFlags))
+	cmd.AddCommand(newLogsCommand(getFlags))
 	cmd.AddCommand(newMigrateCommand(getFlags))
+	cmd.AddCommand(newAttestCommand(getFlags))
+	cmd.AddCommand(newVerifyAttestationCommand(getFlags))
 
 	return cmd
 }

@@ -23,6 +23,8 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/util/streamctx"
 )
 
 // =============================================================================
@@ -387,11 +389,7 @@ func OIDCStreamInterceptor(opts ...OIDCInterceptorOption) grpc.StreamServerInter
 			if aerr != nil {
 				return mapClaimsAuthError(info.FullMethod, scope, aerr)
 			}
-			wrapped := &wrappedServerStream{
-				ServerStream: ss,
-				ctx:          ContextWithToken(ContextWithAuthorizedContext(ctx, authCtx), token),
-			}
-			return handler(srv, wrapped)
+			return handler(srv, streamctx.WithContext(ContextWithToken(ContextWithAuthorizedContext(ctx, authCtx), token), ss))
 		}
 
 		// Validate the token
@@ -412,11 +410,7 @@ func OIDCStreamInterceptor(opts ...OIDCInterceptorOption) grpc.StreamServerInter
 		if err != nil {
 			return err
 		}
-		wrapped := &wrappedServerStream{
-			ServerStream: ss,
-			ctx:          ContextWithToken(ctx, token),
-		}
-		return handler(srv, wrapped)
+		return handler(srv, streamctx.WithContext(ContextWithToken(ctx, token), ss))
 	}
 }
 
@@ -506,15 +500,13 @@ func extractBearerToken(ctx context.Context) (string, error) {
 		return "", ErrMissingAuthorizationHeader{}
 	}
 
-	authHeader := authHeaders[0]
-	if !strings.HasPrefix(strings.ToLower(authHeader), "bearer ") {
+	// The scheme name is case-insensitive (RFC 9110 section 11.1).
+	scheme, token, found := strings.Cut(authHeaders[0], " ")
+	if !found || !strings.EqualFold(scheme, "bearer") {
 		return "", ErrInvalidAuthorizationHeader{}
 	}
 
-	token := strings.TrimPrefix(authHeader, "Bearer ")
-	token = strings.TrimPrefix(token, "bearer ")
 	token = strings.TrimSpace(token)
-
 	if token == "" {
 		return "", ErrInvalidAuthorizationHeader{}
 	}

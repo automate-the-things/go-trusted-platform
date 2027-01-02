@@ -1,6 +1,6 @@
 # Managed Switch Provisioning — Using It
 
-> **Status: NORMATIVE** · Scope: operator tasks for physical switches · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: operator tasks for physical switches · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -107,6 +107,9 @@ Points that bite people:
   it is the owner under which the host-key pin is stored. Renaming a switch
   invalidates its pin.
 - **`port` defaults to `22`.** Set it only when the switch uses another SSH port.
+- **`transport` is `ssh` when you leave it out**, and `ssh` is the only
+  transport that ships. The platform does not start with a name it does not
+  know.
 - **`vlans` and `ports` do not configure a `cisco-nexus` switch.** Nothing
   applies them to the hardware. To create VLANs and set port modes, use the
   bootstrap configuration (Task 2). Only the `memory` vendor reads `ports`.
@@ -204,8 +207,9 @@ platformctl switch port-status \
     --server-url https://platform.example.com:8443 --switch core-01 --port Eth1/3
 ```
 
-Both report mode, VLANs, whether the port is enabled, and its link state. Only
-`list-ports` reports the description.
+Both report mode, access VLAN, whether the port is enabled, and its link state.
+Only `list-ports` reports the description. Only `port-status` reports a trunk's
+VLANs, and it leaves out ranges such as `10-20`: read those on the switch.
 
 `port-status` for a port the switch does not have fails with a parse error
 ("not in interface status"), which REST returns as a 500. Use `list-ports` to

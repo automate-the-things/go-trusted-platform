@@ -38,16 +38,16 @@ const bootAcceptStampTTL = 5 * time.Minute
 // costs one sweep, not one per connection.
 const bootAcceptPruneEvery = 10 * time.Second
 
-// bootConnStats records each gRPC TLS connection for boot delivery (owner
-// ruling 369 d). Every stream context on a connection derives from the
-// context TagConn returns, so BootDelivery can claim the connection once.
+// bootConnStats records each gRPC TLS connection for boot delivery: a
+// connection carries at most one delivery, because the delivery's fresh nonce
+// comes from the connection itself. Every stream context on a connection
+// derives from the context TagConn returns, so BootDelivery can claim the
+// connection once.
 //
-// grpc-go calls TagConn only after the HTTP/2 transport is built (client
-// preface and SETTINGS read), so a client that finished TLS, took the
-// exporter and then held back its preface would get a fresh window if
-// TagConn started it. The window therefore starts at TCP accept: the
-// listener returned by wrap stamps each accepted connection, and TagConn
-// starts the window from that stamp (Codex round 4 P1).
+// grpc-go calls TagConn only after the HTTP/2 transport is built, which can
+// be long after the handshake. The window therefore starts at TCP accept, so
+// the client cannot extend it: the listener returned by wrap stamps each
+// accepted connection, and TagConn starts the window from that stamp.
 type bootConnStats struct {
 	accepted  sync.Map // local and remote address -> time.Time of accept
 	lastPrune atomic.Int64
@@ -90,8 +90,8 @@ func (b *bootConnStats) stamp(conn net.Conn) {
 
 // bootAcceptKey is the stamp key of a connection: its local and remote
 // address together, since a wildcard listener reachable through two local
-// addresses can accept two connections from the same client endpoint
-// (Codex round 7 P1). It reports false when either address is nil.
+// addresses can accept two connections from the same client endpoint. It
+// reports false when either address is nil.
 func bootAcceptKey(local, remote net.Addr) (string, bool) {
 	if local == nil || remote == nil {
 		return "", false

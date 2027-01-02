@@ -259,7 +259,7 @@ func readCIMemoryWorkflow(t *testing.T) ciMemoryWorkflow {
 func runToolchainScript(t *testing.T, env ...string) (string, []string, error) {
 	t.Helper()
 	bin, state, work := t.TempDir(), t.TempDir(), t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "docker"), []byte(fakeToolchainDocker), 0o755))
+	require.NoError(t, writeExecutable(filepath.Join(bin, "docker"), []byte(fakeToolchainDocker), 0o755))
 	calls := filepath.Join(state, "calls")
 
 	cmd := exec.CommandContext(t.Context(), filepath.Join(repoRoot(t), toolchainScript), "toolchain:test", "make", "test")
@@ -290,6 +290,23 @@ func dockerCreateCall(t *testing.T, calls []string) string {
 	}
 	require.Failf(t, "no docker create", "calls: %q", calls)
 	return ""
+}
+
+// TestToolchainScriptRunsAsTheCallersUID: IN_IMAGE_UID gives one leg of the
+// double build (#3451) another user; the default is the image's own, and root
+// and the system users are refused.
+func TestToolchainScriptRunsAsTheCallersUID(t *testing.T) {
+	for uid, want := range map[string]string{"": "10001:10001", "10002": "10002:10002"} {
+		_, calls, err := runToolchainScript(t, "IN_IMAGE_UID="+uid)
+		require.NoError(t, err)
+		require.Contains(t, dockerCreateCall(t, calls), "--user "+want+" ")
+	}
+	for _, uid := range []string{"0", "00", "999", "-1", "10001:0", "root"} {
+		out, calls, err := runToolchainScript(t, "IN_IMAGE_UID="+uid)
+		require.Error(t, err, uid)
+		require.Contains(t, out, "IN_IMAGE_UID must be a uid of 1000 or more")
+		require.Empty(t, calls, "no container starts as %s", uid)
+	}
 }
 
 func TestCIContainersHaveAMemoryLimit(t *testing.T) {
@@ -467,8 +484,34 @@ func TestToolchainScriptAppliesTheDefaultLimits(t *testing.T) {
 	require.NoError(t, err, out)
 	create := dockerCreateCall(t, calls)
 	require.Contains(t, create, "--memory 8g --memory-swap 8g")
-	require.Contains(t, create, "--env GOMAXPROCS=16")
+	require.Regexp(t, `--cpus [1-8] `, create, "a stage takes at most 8 CPUs on any host")
+	require.Regexp(t, `--env GOMAXPROCS=[1-8] `, create)
 	require.Contains(t, create, "--cgroup-parent ci.slice")
+}
+
+func TestToolchainScriptCapsTheCPUs(t *testing.T) {
+	t.Parallel()
+	cases := map[string]struct {
+		env        []string
+		cpus       string
+		gomaxprocs string
+	}{
+		"above the default cap":       {env: []string{"IN_IMAGE_CPUS=32"}, cpus: "8", gomaxprocs: "8"},
+		"below the default cap":       {env: []string{"IN_IMAGE_CPUS=4"}, cpus: "4", gomaxprocs: "4"},
+		"raised cap":                  {env: []string{"IN_IMAGE_CPUS=64", "IN_IMAGE_CPUS_MAX=16"}, cpus: "16", gomaxprocs: "16"},
+		"lowered cap":                 {env: []string{"IN_IMAGE_CPUS=64", "IN_IMAGE_CPUS_MAX=2"}, cpus: "2", gomaxprocs: "2"},
+		"GOMAXPROCS below the CPUs":   {env: []string{"IN_IMAGE_CPUS=8", "IN_IMAGE_GOMAXPROCS=3"}, cpus: "8", gomaxprocs: "3"},
+		"GOMAXPROCS held to the CPUs": {env: []string{"IN_IMAGE_CPUS=4", "IN_IMAGE_GOMAXPROCS=16"}, cpus: "4", gomaxprocs: "4"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			out, calls, err := runToolchainScript(t, tc.env...)
+			require.NoError(t, err, out)
+			create := dockerCreateCall(t, calls)
+			require.Contains(t, create, "--cpus "+tc.cpus+" ")
+			require.Contains(t, create, "--env GOMAXPROCS="+tc.gomaxprocs+" ")
+		})
+	}
 }
 
 func TestToolchainScriptTakesTheCgroupParent(t *testing.T) {
@@ -483,7 +526,7 @@ func TestToolchainScriptTakesTheCgroupParent(t *testing.T) {
 }
 
 func TestToolchainScriptTakesTheStepsLimits(t *testing.T) {
-	out, calls, err := runToolchainScript(t, "IN_IMAGE_MEMORY=16g", "IN_IMAGE_GOMAXPROCS=8")
+	out, calls, err := runToolchainScript(t, "IN_IMAGE_MEMORY=16g", "IN_IMAGE_CPUS=8", "IN_IMAGE_GOMAXPROCS=8")
 	require.NoError(t, err, out)
 	create := dockerCreateCall(t, calls)
 	require.Contains(t, create, "--memory 16g --memory-swap 16g")
@@ -527,6 +570,10 @@ func TestToolchainScriptRejectsABadLimit(t *testing.T) {
 		"zero memory":                {env: "IN_IMAGE_MEMORY=0g", reason: "IN_IMAGE_MEMORY must be a size"},
 		"zero GOMAXPROCS":            {env: "IN_IMAGE_GOMAXPROCS=0", reason: "IN_IMAGE_GOMAXPROCS must be a positive integer"},
 		"word GOMAXPROCS":            {env: "IN_IMAGE_GOMAXPROCS=all", reason: "IN_IMAGE_GOMAXPROCS must be a positive integer"},
+		"zero CPUs":                  {env: "IN_IMAGE_CPUS=0", reason: "IN_IMAGE_CPUS must be a positive integer"},
+		"CPUs with a leading zero":   {env: "IN_IMAGE_CPUS=08", reason: "IN_IMAGE_CPUS must be a positive integer"},
+		"zero CPU cap":               {env: "IN_IMAGE_CPUS_MAX=0", reason: "IN_IMAGE_CPUS_MAX must be a positive integer"},
+		"word CPU cap":               {env: "IN_IMAGE_CPUS_MAX=x", reason: "IN_IMAGE_CPUS_MAX must be a positive integer"},
 		"GOMEMLIMIT without a unit":  {env: "IN_IMAGE_GOMEMLIMIT=18", reason: "IN_IMAGE_GOMEMLIMIT must be a Go memory limit"},
 		"GOMEMLIMIT in docker units": {env: "IN_IMAGE_GOMEMLIMIT=18g", reason: "IN_IMAGE_GOMEMLIMIT must be a Go memory limit"},
 		"GOMEMLIMIT as an option":    {env: "IN_IMAGE_GOMEMLIMIT=--privileged", reason: "IN_IMAGE_GOMEMLIMIT must be a Go memory limit"},

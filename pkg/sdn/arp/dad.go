@@ -20,6 +20,8 @@ import (
 	"errors"
 	"net"
 	"time"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/util"
 )
 
 // ARP-over-Ethernet wire constants (RFC 826).
@@ -280,7 +282,7 @@ func (s *connSession) Receive(deadline time.Time) (*Packet, error) {
 	for {
 		n, _, err := s.conn.ReadFrom(buf)
 		if err != nil {
-			if isTimeout(err) {
+			if util.IsTimeout(err) {
 				return nil, ErrProbeTimeout
 			}
 			return nil, &SentinelCauseError{Sentinel: ErrProbeReceive, Cause: err}
@@ -298,15 +300,6 @@ func (s *connSession) Receive(deadline time.Time) (*Packet, error) {
 
 // Close releases the underlying socket.
 func (s *connSession) Close() error { return s.conn.Close() }
-
-// isTimeout reports whether err is a read deadline expiry.
-func isTimeout(err error) bool {
-	var netErr net.Error
-	if errors.As(err, &netErr) {
-		return netErr.Timeout()
-	}
-	return false
-}
 
 // DuplicateAddressDetector probes a segment for an address before the
 // platform assigns it, in the style of RFC 5227.
@@ -453,6 +446,11 @@ func (d *DuplicateAddressDetector) listen(
 		if d.isSharedResponder(ip, packet.SenderHardwareAddr) {
 			continue
 		}
+		if isProbe(packet) && d.isShared(ip) {
+			// Another member of the redundancy group checks the address
+			// from its own MAC before it joins: it does not claim it.
+			continue
+		}
 		return &ConflictError{
 			Interface:             iface,
 			Address:               ip,
@@ -472,24 +470,40 @@ func (d *DuplicateAddressDetector) isSharedResponder(ip net.IP, mac net.Hardware
 	return ok && bytes.Equal(want, mac)
 }
 
+// isShared reports whether ip was declared with WithSharedAddress.
+func (d *DuplicateAddressDetector) isShared(ip net.IP) bool {
+	_, ok := d.shared[ip.String()]
+	return ok
+}
+
+// isProbe reports whether packet is an RFC 5227 ARP probe: a request whose
+// sender protocol address is unspecified, because its sender does not use the
+// address yet.
+func isProbe(packet *Packet) bool {
+	return packet.Operation == OperationRequest && packet.SenderProtocolAddr.Equal(net.IPv4zero)
+}
+
 // defends reports whether packet is another station claiming ip.
 //
-// RFC 5227 §2.1.1 counts two answers as a conflict: an ARP reply whose
-// sender protocol address is the probed address, and an ARP request from a
-// host probing the same address. Both are recognised here. A packet whose
-// sender MAC is our own is our own probe looped back on the socket, not a
-// defence.
+// RFC 5227 §2.1.1 counts two packets as a conflict: any ARP packet whose
+// sender protocol address is the probed address, and an ARP probe from
+// another host for the same address, so that of two hosts probing at once
+// neither takes it unnoticed. A packet whose sender MAC is our own is our own
+// probe looped back on the socket, not a defence.
 func defends(packet *Packet, ip net.IP, local net.HardwareAddr) bool {
 	if packet == nil {
-		return false
-	}
-	if !packet.SenderProtocolAddr.Equal(ip) {
 		return false
 	}
 	if len(packet.SenderHardwareAddr) == 0 {
 		return false
 	}
 	if bytes.Equal(packet.SenderHardwareAddr, local) {
+		return false
+	}
+	if isProbe(packet) {
+		return packet.TargetProtocolAddr.Equal(ip)
+	}
+	if !packet.SenderProtocolAddr.Equal(ip) {
 		return false
 	}
 	return packet.Operation == OperationReply || packet.Operation == OperationRequest

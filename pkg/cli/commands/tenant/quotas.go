@@ -97,7 +97,7 @@ func runQuotasGet(flags *cli.CommonFlags, tenantName string) error {
 	// Get the tenant by name using domain-typed method
 	t, err := tenantClient.GetByNameDomain(ctx, tenantName)
 	if err != nil {
-		return ErrTenantNotFound{Name: tenantName}
+		return lookupError("quotas get", tenantName, err)
 	}
 
 	printer := base.Printer()
@@ -261,7 +261,7 @@ func runQuotasSet(flags *cli.CommonFlags, tenantName string, opts *quotasSetOpti
 	// First get the tenant by name using domain-typed method
 	t, err := tenantClient.GetByNameDomain(ctx, tenantName)
 	if err != nil {
-		return ErrTenantNotFound{Name: tenantName}
+		return lookupError("quotas set", tenantName, err)
 	}
 
 	// Build the update quotas params
@@ -453,7 +453,7 @@ func runQuotasCheck(flags *cli.CommonFlags, tenantName, resource string, amount 
 
 	t, err := tenantClient.GetByNameDomain(ctx, tenantName)
 	if err != nil {
-		return ErrTenantNotFound{Name: tenantName}
+		return lookupError("quotas check", tenantName, err)
 	}
 
 	resp, err := tenantClient.CheckQuota(ctx, t.ID, resource, amount)

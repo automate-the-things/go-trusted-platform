@@ -644,11 +644,6 @@ func isDir(path string) bool {
 	return err == nil && info.IsDir()
 }
 
-func fileExists(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
-}
-
 // statOptional examines an input that may be absent. present is false only
 // when path itself does not exist; a path that exists but cannot be examined
 // (a dangling link, a link loop, no permission) is an error. The path is

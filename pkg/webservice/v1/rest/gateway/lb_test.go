@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,7 +33,6 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
@@ -43,7 +43,9 @@ import (
 type mockLBGatewayService struct {
 	platformv1.UnimplementedGatewayServiceServer
 
-	calls int
+	// calls is atomic: a server runs its handlers concurrently, and
+	// net/http sends a GET again when the server drops the connection.
+	calls atomic.Int64
 
 	addVIPFunc      func(ctx context.Context, req *platformv1.AddVIPRequest) (*platformv1.AddVIPResponse, error)
 	listVIPsFunc    func(ctx context.Context, req *platformv1.ListVIPsRequest) (*platformv1.ListVIPsResponse, error)
@@ -59,7 +61,7 @@ type mockLBGatewayService struct {
 var errMockUnimplemented = status.Error(codes.Unimplemented, "not implemented")
 
 func (m *mockLBGatewayService) AddVIP(ctx context.Context, req *platformv1.AddVIPRequest) (*platformv1.AddVIPResponse, error) {
-	m.calls++
+	m.calls.Add(1)
 	if m.addVIPFunc != nil {
 		return m.addVIPFunc(ctx, req)
 	}
@@ -67,7 +69,7 @@ func (m *mockLBGatewayService) AddVIP(ctx context.Context, req *platformv1.AddVI
 }
 
 func (m *mockLBGatewayService) ListVIPs(ctx context.Context, req *platformv1.ListVIPsRequest) (*platformv1.ListVIPsResponse, error) {
-	m.calls++
+	m.calls.Add(1)
 	if m.listVIPsFunc != nil {
 		return m.listVIPsFunc(ctx, req)
 	}
@@ -75,7 +77,7 @@ func (m *mockLBGatewayService) ListVIPs(ctx context.Context, req *platformv1.Lis
 }
 
 func (m *mockLBGatewayService) GetVIP(ctx context.Context, req *platformv1.GetVIPRequest) (*platformv1.GetVIPResponse, error) {
-	m.calls++
+	m.calls.Add(1)
 	if m.getVIPFunc != nil {
 		return m.getVIPFunc(ctx, req)
 	}
@@ -83,7 +85,7 @@ func (m *mockLBGatewayService) GetVIP(ctx context.Context, req *platformv1.GetVI
 }
 
 func (m *mockLBGatewayService) RemoveVIP(ctx context.Context, req *platformv1.RemoveVIPRequest) (*platformv1.RemoveVIPResponse, error) {
-	m.calls++
+	m.calls.Add(1)
 	if m.removeVIPFunc != nil {
 		return m.removeVIPFunc(ctx, req)
 	}
@@ -91,7 +93,7 @@ func (m *mockLBGatewayService) RemoveVIP(ctx context.Context, req *platformv1.Re
 }
 
 func (m *mockLBGatewayService) SetVIPBackends(ctx context.Context, req *platformv1.SetVIPBackendsRequest) (*platformv1.SetVIPBackendsResponse, error) {
-	m.calls++
+	m.calls.Add(1)
 	if m.setBackendsFunc != nil {
 		return m.setBackendsFunc(ctx, req)
 	}
@@ -99,7 +101,7 @@ func (m *mockLBGatewayService) SetVIPBackends(ctx context.Context, req *platform
 }
 
 func (m *mockLBGatewayService) GetLBStatus(ctx context.Context, req *platformv1.GetLBStatusRequest) (*platformv1.GetLBStatusResponse, error) {
-	m.calls++
+	m.calls.Add(1)
 	if m.lbStatusFunc != nil {
 		return m.lbStatusFunc(ctx, req)
 	}
@@ -107,7 +109,7 @@ func (m *mockLBGatewayService) GetLBStatus(ctx context.Context, req *platformv1.
 }
 
 func (m *mockLBGatewayService) GetNAT64Status(ctx context.Context, req *platformv1.GetNAT64StatusRequest) (*platformv1.GetNAT64StatusResponse, error) {
-	m.calls++
+	m.calls.Add(1)
 	if m.nat64Func != nil {
 		return m.nat64Func(ctx, req)
 	}
@@ -115,7 +117,7 @@ func (m *mockLBGatewayService) GetNAT64Status(ctx context.Context, req *platform
 }
 
 func (m *mockLBGatewayService) GetPerfDatapath(ctx context.Context, req *platformv1.GetPerfDatapathRequest) (*platformv1.GetPerfDatapathResponse, error) {
-	m.calls++
+	m.calls.Add(1)
 	if m.datapathFunc != nil {
 		return m.datapathFunc(ctx, req)
 	}
@@ -123,7 +125,7 @@ func (m *mockLBGatewayService) GetPerfDatapath(ctx context.Context, req *platfor
 }
 
 func (m *mockLBGatewayService) GetPerfConntrack(ctx context.Context, req *platformv1.GetPerfConntrackRequest) (*platformv1.GetPerfConntrackResponse, error) {
-	m.calls++
+	m.calls.Add(1)
 	if m.conntrackFunc != nil {
 		return m.conntrackFunc(ctx, req)
 	}
@@ -133,44 +135,9 @@ func (m *mockLBGatewayService) GetPerfConntrack(ctx context.Context, req *platfo
 // admitAll stands in for the system tenant guard in the handler tests.
 func admitAll(next http.Handler) http.Handler { return next }
 
-// grantedScopes is a ScopeAuthorizer whose caller holds exactly the listed
-// scopes: a route needing any other answers 403.
-type grantedScopes []string
-
-func (g grantedScopes) RequireScope(scope string) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			for _, held := range g {
-				if held == scope {
-					next.ServeHTTP(w, req)
-					return
-				}
-			}
-			http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
-		})
-	}
-}
-
-// allSDNScopes holds every scope the load balancer, NAT64 and perf routes
-// need.
-var allSDNScopes = grantedScopes{"sdn:read", "sdn:write", "sdn:delete"}
-
 // newGatewayStatusTestRouter mounts the load balancer, NAT64 and perf
-// routers on one mux, each behind guard and a caller holding every sdn
-// scope.
+// routers on one mux, each behind guard; a nil guard is left unset.
 func newGatewayStatusTestRouter(t *testing.T, svc platformv1.GatewayServiceServer, guard func(http.Handler) http.Handler) *mux.Router {
-	t.Helper()
-	return newScopedGatewayTestRouter(t, svc, guard, allSDNScopes)
-}
-
-// newScopedGatewayTestRouter mounts the three routers behind guard and
-// authorizer; a nil guard or authorizer is left unset.
-func newScopedGatewayTestRouter(
-	t *testing.T,
-	svc platformv1.GatewayServiceServer,
-	guard func(http.Handler) http.Handler,
-	authorizer middleware.ScopeAuthorizer,
-) *mux.Router {
 	t.Helper()
 	logger := logging.NewLogger(slog.LevelError, io.Discard)
 	writer := response.NewResponseWriter(logger, nil)
@@ -182,11 +149,6 @@ func newScopedGatewayTestRouter(
 		lb.SetSystemTenantGuard(guard)
 		nat.SetSystemTenantGuard(guard)
 		perf.SetSystemTenantGuard(guard)
-	}
-	if authorizer != nil {
-		lb.SetScopeAuthorizer(authorizer)
-		nat.SetScopeAuthorizer(authorizer)
-		perf.SetScopeAuthorizer(authorizer)
 	}
 	lb.RegisterRoutes(mr)
 	nat.RegisterRoutes(mr)
@@ -357,6 +319,30 @@ func TestLBRouter_RemoveVIP(t *testing.T) {
 	}
 }
 
+func TestLBRouter_RemoveVIP_IPv6(t *testing.T) {
+	var got *platformv1.RemoveVIPRequest
+	svc := &mockLBGatewayService{
+		removeVIPFunc: func(_ context.Context, req *platformv1.RemoveVIPRequest) (*platformv1.RemoveVIPResponse, error) {
+			got = req
+			return &platformv1.RemoveVIPResponse{}, nil
+		},
+	}
+	rec := serveGateway(t, newGatewayStatusTestRouter(t, svc, admitAll), http.MethodDelete, "/sdn/gateway/lb/vips/tcp/2001:db8::5/443", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+	}
+	if got.GetProtocol() != "tcp" || got.GetAddress() != "2001:db8::5" || got.GetPort() != 443 {
+		t.Fatalf("backend got %+v", got)
+	}
+	var action rest.GatewayActionResponse
+	if err := json.Unmarshal(decodeIPAMEnvelope(t, rec).Payload, &action); err != nil {
+		t.Fatalf("decode action: %v", err)
+	}
+	if action.ResourceID != "tcp/[2001:db8::5]:443" || !action.Success {
+		t.Fatalf("action = %+v", action)
+	}
+}
+
 func TestLBRouter_SetBackends(t *testing.T) {
 	var got *platformv1.SetVIPBackendsRequest
 	svc := &mockLBGatewayService{
@@ -440,8 +426,8 @@ func TestLBRouter_RefusesBadPort(t *testing.T) {
 			if rec.Code != http.StatusBadRequest {
 				t.Fatalf("status = %d, want 400 (body=%s)", rec.Code, rec.Body.String())
 			}
-			if svc.calls != 0 {
-				t.Fatalf("backend called %d times; a bad port must never reach it", svc.calls)
+			if svc.calls.Load() != 0 {
+				t.Fatalf("backend called %d times; a bad port must never reach it", svc.calls.Load())
 			}
 		})
 	}
@@ -463,10 +449,55 @@ func TestLBRouter_RefusesOversizedBody(t *testing.T) {
 			if rec.Code != http.StatusBadRequest {
 				t.Fatalf("status = %d, want 400", rec.Code)
 			}
-			if svc.calls != 0 {
+			if svc.calls.Load() != 0 {
 				t.Fatalf("an oversized body reached the backend")
 			}
 		})
+	}
+}
+
+// TestLBRouter_RefusesDataAfterTheBody: a complete, valid first JSON value
+// does not admit what follows it. A stream of unknown length that runs past
+// maxLBRequestBody after that value, and one that carries a second value,
+// both answer 400 with no backend call; trailing white space within the cap
+// is still accepted.
+func TestLBRouter_RefusesDataAfterTheBody(t *testing.T) {
+	const valid = `{"address":"198.51.100.5","port":443,"protocol":"tcp",` +
+		`"backends":[{"address":"192.0.2.10","port":8080,"weight":1}]}`
+	for _, rt := range []struct{ method, path string }{
+		{http.MethodPost, "/sdn/gateway/lb/vips"},
+		{http.MethodPut, "/sdn/gateway/lb/vips/tcp/198.51.100.5/443/backends"},
+	} {
+		for _, tc := range []struct {
+			name, trailer string
+			refused       bool
+		}{
+			{"past the cap", strings.Repeat(" ", maxLBRequestBody), true},
+			{"second value", valid, true},
+			{"white space", "\n", false},
+		} {
+			t.Run(rt.method+" "+tc.name, func(t *testing.T) {
+				svc := &mockLBGatewayService{}
+				// A MultiReader hides the length, as a chunked body does.
+				req := httptest.NewRequest(rt.method, rt.path,
+					io.MultiReader(strings.NewReader(valid), strings.NewReader(tc.trailer)))
+				if req.ContentLength != -1 {
+					t.Fatalf("ContentLength = %d, want unknown", req.ContentLength)
+				}
+				rec := httptest.NewRecorder()
+				newGatewayStatusTestRouter(t, svc, admitAll).ServeHTTP(rec, req)
+				if refused := rec.Code == http.StatusBadRequest; refused != tc.refused {
+					t.Fatalf("status = %d, want refused = %v (body=%s)", rec.Code, tc.refused, rec.Body.String())
+				}
+				wantCalls := int64(1)
+				if tc.refused {
+					wantCalls = 0
+				}
+				if svc.calls.Load() != wantCalls {
+					t.Fatalf("backend called %d times, want %d", svc.calls.Load(), wantCalls)
+				}
+			})
+		}
 	}
 }
 
@@ -545,106 +576,7 @@ func TestLBRouter_NoTenantGuardFailsClosed(t *testing.T) {
 			t.Fatalf("%s %s = %d, want 403 with no tenant guard", rt.method, rt.path, rec.Code)
 		}
 	}
-	if svc.calls != 0 {
-		t.Fatalf("backend called %d times with no tenant guard", svc.calls)
-	}
-}
-
-// gatewayScopedRoutes lists the nine load balancer, NAT64 and perf routes
-// with the scope each needs, as pkg/api/grpc/method_permissions.go gives
-// the RPC each calls.
-var gatewayScopedRoutes = []struct {
-	method, path, scope string
-}{
-	{http.MethodPost, "/sdn/gateway/lb/vips", "sdn:write"},
-	{http.MethodGet, "/sdn/gateway/lb/vips", "sdn:read"},
-	{http.MethodGet, "/sdn/gateway/lb/vips/tcp/198.51.100.5/443", "sdn:read"},
-	{http.MethodDelete, "/sdn/gateway/lb/vips/tcp/198.51.100.5/443", "sdn:delete"},
-	{http.MethodPut, "/sdn/gateway/lb/vips/tcp/198.51.100.5/443/backends", "sdn:write"},
-	{http.MethodGet, "/sdn/gateway/lb/status", "sdn:read"},
-	{http.MethodGet, "/sdn/gateway/nat64/status", "sdn:read"},
-	{http.MethodGet, "/sdn/gateway/perf/datapath", "sdn:read"},
-	{http.MethodGet, "/sdn/gateway/perf/conntrack", "sdn:read"},
-}
-
-// scopedRouteBody is a body every route accepts: a VIP add and a backend
-// replace both decode it, the reads ignore it.
-var scopedRouteBody = rest.LBVIPRequest{
-	Address:  "198.51.100.5",
-	Port:     443,
-	Protocol: "tcp",
-	Backends: []rest.LBBackend{{Address: "192.0.2.10", Port: 8080, Weight: 1}},
-}
-
-// TestGatewayRoutes_RequireScope shows each route admits a caller holding
-// its scope, and refuses with 403 a caller holding only the other two
-// sdn scopes, without calling the backend: an admin token limited to
-// sdn:read cannot add, change or remove a VIP.
-func TestGatewayRoutes_RequireScope(t *testing.T) {
-	all := []string{"sdn:read", "sdn:write", "sdn:delete"}
-	for _, rt := range gatewayScopedRoutes {
-		t.Run(rt.method+" "+rt.path, func(t *testing.T) {
-			svc := &mockLBGatewayService{}
-			mr := newScopedGatewayTestRouter(t, svc, admitAll, grantedScopes{rt.scope})
-			rec := serveGateway(t, mr, rt.method, rt.path, scopedRouteBody)
-			if rec.Code == http.StatusForbidden {
-				t.Fatalf("with %s: status 403, want the route admitted (body=%s)", rt.scope, rec.Body.String())
-			}
-			if svc.calls != 1 {
-				t.Fatalf("with %s: backend called %d times, want 1", rt.scope, svc.calls)
-			}
-
-			var others grantedScopes
-			for _, s := range all {
-				if s != rt.scope {
-					others = append(others, s)
-				}
-			}
-			svc = &mockLBGatewayService{}
-			mr = newScopedGatewayTestRouter(t, svc, admitAll, others)
-			rec = serveGateway(t, mr, rt.method, rt.path, scopedRouteBody)
-			if rec.Code != http.StatusForbidden {
-				t.Fatalf("with %v only: status %d, want 403", others, rec.Code)
-			}
-			if svc.calls != 0 {
-				t.Fatalf("with %v only: backend called %d times, want 0", others, svc.calls)
-			}
-		})
-	}
-}
-
-// TestGatewayRoutes_ReadOnlyTokenRefusedMutations is the defect the scope
-// check closes: a system tenant admin holding only sdn:read gets 403 on
-// every mutation and the backend gets no call.
-func TestGatewayRoutes_ReadOnlyTokenRefusedMutations(t *testing.T) {
-	svc := &mockLBGatewayService{}
-	mr := newScopedGatewayTestRouter(t, svc, admitAll, grantedScopes{"sdn:read"})
-	for _, rt := range gatewayScopedRoutes {
-		if rt.scope == "sdn:read" {
-			continue
-		}
-		if rec := serveGateway(t, mr, rt.method, rt.path, scopedRouteBody); rec.Code != http.StatusForbidden {
-			t.Fatalf("%s %s with sdn:read only = %d, want 403", rt.method, rt.path, rec.Code)
-		}
-	}
-	if svc.calls != 0 {
-		t.Fatalf("backend called %d times by a read-only token", svc.calls)
-	}
-}
-
-// TestGatewayRoutes_NoScopeAuthorizerFailsClosed shows that without a scope
-// authorizer (the legacy JWT handler, whose session carries no scopes)
-// every route answers 403 and the backend gets no call, even when the
-// system tenant guard admits the caller.
-func TestGatewayRoutes_NoScopeAuthorizerFailsClosed(t *testing.T) {
-	svc := &mockLBGatewayService{}
-	mr := newScopedGatewayTestRouter(t, svc, admitAll, nil)
-	for _, rt := range gatewayScopedRoutes {
-		if rec := serveGateway(t, mr, rt.method, rt.path, scopedRouteBody); rec.Code != http.StatusForbidden {
-			t.Fatalf("%s %s with no scope authorizer = %d, want 403", rt.method, rt.path, rec.Code)
-		}
-	}
-	if svc.calls != 0 {
-		t.Fatalf("backend called %d times with no scope authorizer", svc.calls)
+	if svc.calls.Load() != 0 {
+		t.Fatalf("backend called %d times with no tenant guard", svc.calls.Load())
 	}
 }

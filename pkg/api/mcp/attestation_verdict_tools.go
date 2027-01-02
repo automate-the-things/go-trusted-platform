@@ -64,14 +64,30 @@ func (r *ToolRegistry) executeAttestationVerdictsPoll(ctx context.Context, args 
 	if p == nil {
 		return nil, ErrDeviceVerdictsNotConfigured
 	}
-	page, err := p.AttestationPollDeviceVerdicts(ctx, getString(args, "cursor"), waitMillis(args))
+	wait, err := waitMillis(args)
+	if err != nil {
+		return nil, err
+	}
+	page, err := p.AttestationPollDeviceVerdicts(ctx, getString(args, "cursor"), wait)
 	if err != nil {
 		return nil, err
 	}
 	return marshalResult(page)
 }
 
-// waitMillis reads wait_ms, clamped to the uint32 the poll carries.
-func waitMillis(args map[string]interface{}) uint32 {
-	return uint32(min(max(getInt64(args, "wait_ms"), 0), math.MaxUint32))
+// waitMillis reads wait_ms. A whole number is clamped to the uint32 the poll
+// carries; a fraction or text is refused by an error that names wait_ms.
+func waitMillis(args map[string]interface{}) (uint32, error) {
+	raw := args["wait_ms"]
+	if isNegativeWholeNumber(raw) {
+		return 0, nil
+	}
+	if n, ok := raw.(float64); ok && n > math.MaxUint32 && n == math.Trunc(n) {
+		return math.MaxUint32, nil
+	}
+	wait, err := optionalUint64Arg(args, "wait_ms")
+	if err != nil {
+		return 0, err
+	}
+	return uint32(min(wait, math.MaxUint32)), nil
 }

@@ -240,8 +240,9 @@ func (c *Client) StartWithService(ctx context.Context, svc service.QuicBaaS) err
 }
 
 // createSDKClient creates the SDK client based on transport configuration.
-func (c *Client) createSDKClient(svc service.QuicBaaS) (quicbaas.Client, error) {
-	var opts []quicbaas.Option
+// The options in extra come before those of the configuration.
+func (c *Client) createSDKClient(svc service.QuicBaaS, extra ...quicbaas.Option) (quicbaas.Client, error) {
+	opts := slices.Clone(extra)
 
 	// Add timeout if configured
 	if c.config.RequestTimeout > 0 {
@@ -267,7 +268,8 @@ func (c *Client) createSDKClient(svc service.QuicBaaS) (quicbaas.Client, error) 
 		if c.config.Address == "" {
 			return nil, ErrInvalidConfig{Field: "Address", Reason: "required for grpc transport"}
 		}
-		// gRPC is the default transport, no special option needed
+		// gRPC is the default transport, so no option selects it
+		opts = append(opts, c.config.grpcOptions()...)
 		return quicbaas.NewClient(c.config.Address, opts...)
 
 	case TransportREST:
@@ -434,9 +436,9 @@ func (c *Client) Get(ctx context.Context, entityType string, id uint64, shardID 
 	if err != nil {
 		// QuicBaaS returns a not-found error instead of found=false.
 		// Convert to our semantic: return found=false for not-found cases.
-		// Check both typed errors and string patterns since errors may be
-		// wrapped through multiple transport layers.
-		if IsNotFound(err) || isNotFoundString(err) {
+		// The error's type decides, never its text: every transport types a
+		// miss, and a fault may say "not found" too ("leader not found").
+		if IsNotFound(err) {
 			return nil, false, nil
 		}
 		return nil, false, ErrOperationFailed{Operation: "get", Cause: err}
@@ -508,7 +510,7 @@ func (c *Client) List(ctx context.Context, entityType string, pageSize uint64, p
 		})
 	}
 
-	return entities, resp.NextPageToken, nil
+	return entities, NextPageToken(pageSize, len(resp.Entities), resp.NextPageToken), nil
 }
 
 // Query searches for entities using secondary indexes.

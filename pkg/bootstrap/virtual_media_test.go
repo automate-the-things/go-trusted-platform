@@ -40,9 +40,9 @@ func TestVirtualMediaSMBURL(t *testing.T) {
 		},
 		{
 			name:         "relative local path",
-			deployerHost: "jumpbox.lan",
+			deployerHost: "jumpbox.example",
 			localPath:    "build/release.iso",
-			want:         "smb://jumpbox.lan/boot/release.iso",
+			want:         "smb://jumpbox.example/boot/release.iso",
 		},
 		{
 			name:         "filename only",

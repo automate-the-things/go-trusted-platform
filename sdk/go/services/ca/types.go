@@ -71,6 +71,10 @@ const (
 	RevocationReasonCertificateHold RevocationReason = "CERTIFICATE_HOLD"
 	// RevocationReasonPrivilegeWithdrawn indicates privilege was withdrawn.
 	RevocationReasonPrivilegeWithdrawn RevocationReason = "PRIVILEGE_WITHDRAWN"
+	// RevocationReasonRemoveFromCRL indicates that a hold on the certificate is lifted.
+	RevocationReasonRemoveFromCRL RevocationReason = "REMOVE_FROM_CRL"
+	// RevocationReasonAACompromise indicates that the attribute authority was compromised.
+	RevocationReasonAACompromise RevocationReason = "AA_COMPROMISE"
 )
 
 // CAInfo contains information about the Certificate Authority.

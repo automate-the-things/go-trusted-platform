@@ -40,6 +40,7 @@ esac
 // ports, so they are removed after a failed suite as well, and neither failure
 // is lost.
 func TestComposeSuiteTakesItsEnvironmentDown(t *testing.T) {
+	t.Parallel()
 	makeBin, err := exec.LookPath("make")
 	if err != nil {
 		t.Skip("make is not installed")
@@ -56,7 +57,7 @@ func TestComposeSuiteTakesItsEnvironmentDown(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			log := filepath.Join(dir, "calls")
-			require.NoError(t, os.WriteFile(filepath.Join(dir, "docker"), []byte(composeSuiteDockerStub), 0o755))
+			require.NoError(t, writeExecutable(filepath.Join(dir, "docker"), []byte(composeSuiteDockerStub), 0o755))
 			// -o: the image and the environment count as made already.
 			cmd := exec.Command(makeBin, "--no-print-directory", "-o", "devcontainer-compose-up", "integration-test-compose-full", "APT_REFRESH=test")
 			cmd.Dir = repoRoot(t)
@@ -90,6 +91,7 @@ var (
 // builds is in the tree, and no `docker run` names the builder image without
 // its variant and architecture, a tag no target builds.
 func TestMakefileDockerTargetsNameWhatExists(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	data, err := os.ReadFile(filepath.Join(root, "Makefile"))
 	require.NoError(t, err)

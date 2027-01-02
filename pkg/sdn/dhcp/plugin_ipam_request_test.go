@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam/backends"
 )
 
@@ -195,5 +196,84 @@ func TestIPAMPlugin_SetOptions_ValidationError(t *testing.T) {
 		// Verify the defaults were applied during validation
 		retrieved := plugin.GetOptions()
 		assert.Equal(t, DefaultLeaseDuration, retrieved.LeaseTime)
+	})
+}
+
+// TestIPAMPlugin_HandleRequest_ExpiredLeaseRenewal tests the local lease store
+// renewal failure path when the lease is expired.
+func TestIPAMPlugin_HandleRequest_ExpiredLeaseRenewal(t *testing.T) {
+	ctx := context.Background()
+	allocator := backends.NewMemoryBackend()
+	defer allocator.Close()
+
+	poolID := "test-pool"
+	err := allocator.CreatePool(ctx, &ipam.Pool{
+		ID:                   poolID,
+		Name:                 "test-pool",
+		CIDR:                 netip.MustParsePrefix("192.0.2.0/24"),
+		Gateway:              netip.MustParseAddr("192.0.2.1"),
+		DefaultLeaseDuration: 24 * time.Hour,
+	})
+	require.NoError(t, err)
+
+	opts := DHCPOptions{
+		SubnetMask: net.CIDRMask(24, 32),
+		Router:     netip.MustParseAddr("192.0.2.1"),
+		LeaseTime:  time.Hour,
+	}
+
+	t.Run("logs warning when local lease is expired during renewal", func(t *testing.T) {
+		plugin, err := NewIPAMPlugin(allocator, poolID, opts)
+		require.NoError(t, err)
+		defer plugin.Close()
+
+		handler := plugin.Handler4()
+
+		mac, _ := net.ParseMAC("00:11:22:33:AA:01")
+
+		// First, do a discover to get a lease
+		discoverReq, _ := dhcpv4.New(
+			dhcpv4.WithHwAddr(mac),
+			dhcpv4.WithMessageType(dhcpv4.MessageTypeDiscover),
+		)
+		discoverResp, _ := dhcpv4.NewReplyFromRequest(discoverReq)
+		discoverResp.ServerIPAddr = net.ParseIP("192.0.2.1")
+
+		offerResult, _ := handler(discoverReq, discoverResp)
+		require.NotNil(t, offerResult)
+		offeredIP := offerResult.YourIPAddr
+
+		// Get the lease from store and make it expired to trigger Renew error
+		offeredIPAddr, _ := netip.AddrFromSlice(offeredIP.To4())
+
+		// Manually add an expired lease to trigger the Renew failure path
+		// First remove the existing lease
+		err = plugin.GetLeaseStore().Remove(offeredIPAddr)
+		require.NoError(t, err)
+
+		// Add back with expired time
+		expiredLease := &Lease{
+			IP:        offeredIPAddr,
+			MAC:       mac,
+			State:     LeaseStateActive,
+			ExpiresAt: time.Now().Add(-1 * time.Hour), // Expired
+		}
+		err = plugin.GetLeaseStore().Add(expiredLease)
+		require.NoError(t, err)
+
+		// Now send request - IPAM renewal will succeed, local store Renew fails (expired)
+		requestReq, _ := dhcpv4.New(
+			dhcpv4.WithHwAddr(mac),
+			dhcpv4.WithMessageType(dhcpv4.MessageTypeRequest),
+			withRequestedIP(offeredIP),
+		)
+		requestResp, _ := dhcpv4.NewReplyFromRequest(requestReq)
+		requestResp.ServerIPAddr = net.ParseIP("192.0.2.1")
+
+		result, stop := handler(requestReq, requestResp)
+		require.NotNil(t, result)
+		assert.True(t, stop)
+		// Should still ACK since IPAM renewal succeeded (warning is logged)
+		assert.Equal(t, dhcpv4.MessageTypeAck, result.MessageType())
 	})
 }

@@ -30,7 +30,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/restwire"
 )
 
-// AttestCertHandler serves POST /api/v1/devices/{id}/attest-cert/record.
+// AttestCertHandler serves POST /api/v1/platform/devices/{id}/attest-cert/record.
 type AttestCertHandler interface {
 	HandleRecordAttestCert(w http.ResponseWriter, r *http.Request)
 }
@@ -105,7 +105,7 @@ func NewAttestCertHandler(
 	}
 }
 
-// HandleRecordAttestCert handles POST /api/v1/devices/{id}/attest-cert/record.
+// HandleRecordAttestCert handles POST /api/v1/platform/devices/{id}/attest-cert/record.
 func (h *attestCertHandler) HandleRecordAttestCert(w http.ResponseWriter, r *http.Request) {
 	deviceID := mux.Vars(r)["id"]
 	if deviceID == "" {

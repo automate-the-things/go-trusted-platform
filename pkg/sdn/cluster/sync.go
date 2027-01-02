@@ -207,6 +207,7 @@ type OVSClient interface {
 	AddFlow(ctx context.Context, bridgeName string, flow *ovs.FlowMod) error
 	DeleteFlow(ctx context.Context, bridgeName string, match string) error
 	ListFlows(ctx context.Context, bridgeName string) ([]*ovs.Flow, error)
+	GetFlowStats(ctx context.Context, bridgeName string, match string) ([]*ovs.Flow, error)
 	DeleteAllFlows(ctx context.Context, bridgeName string) error
 
 	// Connection management
@@ -598,23 +599,40 @@ func (s *quicbaasSynchronizer) reconcileFlows(ctx context.Context) (int, error) 
 			continue
 		}
 
-		// Build a map of current flows by cookie for comparison
-		// This is a simplified approach - production systems might need more sophisticated matching
-		currentFlowMap := make(map[string]*ovs.Flow)
+		// A cookie names the flow it was set on. Cookie 0 names none, so a
+		// flow without one is compared by what identifies it on the switch.
+		currentCookies := make(map[string]struct{}, len(currentFlows))
 		for _, f := range currentFlows {
-			currentFlowMap[f.Cookie] = f
+			currentCookies[f.Cookie] = struct{}{}
+		}
+		currentIdentities, err := s.currentFlowIdentities(ctx, bridge.Name, desiredFlows)
+		if err != nil {
+			s.logger.Error(err, "Failed to read current flow matches; flows without a cookie are left for the next run",
+				"bridge", bridge.Name)
 		}
 
 		// Install missing flows
 		for _, desired := range desiredFlows {
-			cookieStr := fmt.Sprintf("0x%x", desired.Cookie)
-			if _, exists := currentFlowMap[cookieStr]; !exists {
-				if err := s.createFlowWithRetry(ctx, bridge.Name, desired); err != nil {
-					s.logger.Error(err, "Failed to create flow", "bridge", bridge.Name, "flow", desired.ID)
+			flowMod := s.convertFlowStateToFlowMod(desired)
+			identity := identityOfFlow(flowMod.Table, flowMod.Priority, flowMod.Match)
+			if desired.Cookie == 0 {
+				if currentIdentities == nil {
 					continue
 				}
-				synced++
+				if _, exists := currentIdentities[identity]; exists {
+					continue
+				}
+			} else if _, exists := currentCookies[flowMod.Cookie]; exists {
+				continue
 			}
+			if err := s.createFlowWithRetry(ctx, bridge.Name, desired); err != nil {
+				s.logger.Error(err, "Failed to create flow", "bridge", bridge.Name, "flow", desired.ID)
+				continue
+			}
+			if currentIdentities != nil {
+				currentIdentities[identity] = struct{}{}
+			}
+			synced++
 		}
 
 		// For now, we don't delete flows that aren't in QuicBaaS
@@ -622,6 +640,51 @@ func (s *quicbaasSynchronizer) reconcileFlows(ctx context.Context) (int, error) 
 	}
 
 	return synced, nil
+}
+
+// flowIdentity is what tells one flow from another on a switch: a second flow
+// with the same table, priority and match replaces the first.
+type flowIdentity struct {
+	table    int
+	priority int
+	match    string
+}
+
+// identityOfFlow returns the identity of a flow. Two spellings of one match
+// have the same identity; a match that cannot be parsed stands for itself.
+func identityOfFlow(table, priority int, match string) flowIdentity {
+	if canonical, err := ovs.CanonicalMatch(match); err == nil {
+		match = canonical
+	}
+	return flowIdentity{table: table, priority: priority, match: match}
+}
+
+// currentFlowIdentities returns the identities of the flows a bridge holds, or
+// nil when no wanted flow is compared by identity. ListFlows leaves the match
+// out, so the flows are read with their statistics.
+func (s *quicbaasSynchronizer) currentFlowIdentities(
+	ctx context.Context, bridgeName string, desired []*FlowState,
+) (map[flowIdentity]struct{}, error) {
+	needed := false
+	for _, flow := range desired {
+		if flow.Cookie == 0 {
+			needed = true
+			break
+		}
+	}
+	if !needed {
+		return nil, nil
+	}
+
+	flows, err := s.ovsClient.GetFlowStats(ctx, bridgeName, "")
+	if err != nil {
+		return nil, err
+	}
+	identities := make(map[flowIdentity]struct{}, len(flows))
+	for _, flow := range flows {
+		identities[identityOfFlow(flow.Table, flow.Priority, flow.Match)] = struct{}{}
+	}
+	return identities, nil
 }
 
 // reconcileVLANs synchronizes VLAN assignments from QuicBaaS to OVS.

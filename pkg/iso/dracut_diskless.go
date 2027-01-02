@@ -12,11 +12,20 @@ const platformdDisklessRoot = "platform-diskless"
 // installer signed into the UKI — through disklessroot.BootModelShell, so a
 // disk node's boot never takes the network root and a diskless node never
 // waits on or unlocks a local one.
-const platformdBootModelShell = disklessroot.BootModelShell + `
+//
+// A confidential guest is recognised on either command line, the embedded one
+// or the one the kernel was started with, and takes no local root.
+const platformdBootModelShell = disklessroot.BootModelShell + disklessroot.ConfidentialBootShell + disklessroot.BootImageShell + `
 # Set dracut's root, rootok and rootfstype from the command line in the
 # named file: the diskless root, or the local root= and rootfstype= it names.
 # Usage: platformd_set_root <cmdline file>
 platformd_set_root() {
+    if platformd_boots_confidential "$1" /proc/cmdline; then
+        root="` + platformdDisklessRoot + `"
+        rootok=1
+        info "PLATFORMD: Confidential guest: the root disks, verified by dm-verity"
+        return 0
+    fi
     if [ "$(platformd_boot_model "$1")" = "diskless" ]; then
         root="` + platformdDisklessRoot + `"
         rootok=1
@@ -62,9 +71,34 @@ platformd_run_initrd() {
 }
 `
 
+// platformdConfidentialRootShell brings up a confidential guest's root.
+// platform-initrd finds the two root disks and opens them under dm-verity. No
+// network comes up, no partition is mounted and nothing outside the kernel
+// command line is read: the host owns everything else.
+const platformdConfidentialRootShell = `# Mount the root of a confidential guest at $NEWROOT and leave the unlock-done
+# or unlock-failed marker the finished hook and the next initqueue pass read.
+# Usage: platformd_confidential_root
+platformd_confidential_root() {
+    info "PLATFORMD: Confidential boot: opening the root disks"
+    for _mod in virtio_pci virtio_blk dm_mod dm_verity squashfs overlay; do
+        modprobe "$_mod" 2>/dev/null || true
+    done
+    if [ -x /usr/bin/platform-initrd ] &&
+        platformd_run_initrd boot --root-mount "${NEWROOT:-/sysroot}" &&
+        mountpoint -q "${NEWROOT:-/sysroot}"; then
+        info "PLATFORMD: Confidential root mounted at ${NEWROOT:-/sysroot}"
+        touch /tmp/platformd-unlock-done
+        return 0
+    fi
+    warn "PLATFORMD: The confidential root did not open; the guest has no root to boot"
+    touch /tmp/platformd-unlock-failed
+}
+`
+
 // platformdDisklessRootShell brings up a diskless node's root. The network
 // comes up from the installer's network.conf on the ESP, read-only (DHCP
-// without one); platform-initrd then fetches the image the signed
+// without one), or, for an image the boot server served, from DHCP alone with
+// no local partition mounted; platform-initrd then fetches the image the signed
 // platform_roothash names, opens it under dm-verity with pinned parameters
 // and overlays it with tmpfs at $NEWROOT. No local root is waited on or
 // unlocked, and nothing on the disk is written.
@@ -103,6 +137,42 @@ platformd_seed_node_settings() {
     } > "$_seed_root/etc/network/interfaces"
 }
 
+# Fetch, verify and mount the root over the network that is up now. A failed
+# run leaves nothing mounted, so it can be run again over another interface.
+# Usage: platformd_fetch_root
+platformd_fetch_root() {
+    if [ ! -x /usr/bin/platform-initrd ]; then
+        warn "PLATFORMD: platform-initrd not found at /usr/bin/platform-initrd"
+        return 1
+    fi
+    platformd_run_initrd boot --diskless --root-mount "${NEWROOT:-/sysroot}" && mountpoint -q "${NEWROOT:-/sysroot}"
+}
+
+# Write this node's settings into the mounted root and leave the marker.
+# Usage: platformd_release_root
+platformd_release_root() {
+    info "PLATFORMD: Diskless root mounted at ${NEWROOT:-/sysroot}"
+    if platformd_seed_node_settings "${NEWROOT:-/sysroot}" /etc/resolv.conf; then
+        touch /tmp/platformd-unlock-done
+    else
+        warn "PLATFORMD: Could not write this node's settings into the diskless root"
+        touch /tmp/platformd-unlock-failed
+    fi
+}
+
+# Bring up the root of an image the boot server served. The node's disk has no
+# say in it: no partition is mounted and no network.conf is read.
+# Usage: platformd_served_root
+platformd_served_root() {
+    info "PLATFORMD: The boot server served this image; no local partition is mounted"
+    if platformd_network_until platformd_fetch_root; then
+        platformd_release_root
+        return 0
+    fi
+    warn "PLATFORMD: No network interface brought the root; the node has no root to boot"
+    touch /tmp/platformd-unlock-failed
+}
+
 # Mount the diskless root at $NEWROOT and leave the unlock-done or
 # unlock-failed marker the finished hook and the next initqueue pass read.
 # Usage: platformd_diskless_root
@@ -111,6 +181,22 @@ platformd_diskless_root() {
     for _mod in loop dm_mod dm_verity squashfs overlay; do
         modprobe "$_mod" 2>/dev/null || true
     done
+
+    # Both lines are read: the one the kernel was started with, and the one
+    # embedded in the initramfs. A word neither the package nor this hook knows
+    # stops the boot here, before a local partition is touched.
+    case "$(platformd_boot_image /proc/cmdline /etc/kernel/cmdline)" in
+        network)
+            platformd_served_root
+            return 0
+            ;;
+        installed) ;;
+        *)
+            warn "PLATFORMD: platform_boot_image on the command line is not a value this image knows; the node has no root to boot"
+            touch /tmp/platformd-unlock-failed
+            return 0
+            ;;
+    esac
 
     _net_conf=""
     mkdir -p /boot/efi
@@ -128,19 +214,8 @@ platformd_diskless_root() {
         umount /boot/efi 2>/dev/null
     fi
 
-    if [ ! -x /usr/bin/platform-initrd ]; then
-        warn "PLATFORMD: platform-initrd not found at /usr/bin/platform-initrd"
-        touch /tmp/platformd-unlock-failed
-        return 0
-    fi
-    if platformd_run_initrd boot --diskless --root-mount "${NEWROOT:-/sysroot}" && mountpoint -q "${NEWROOT:-/sysroot}"; then
-        info "PLATFORMD: Diskless root mounted at ${NEWROOT:-/sysroot}"
-        if platformd_seed_node_settings "${NEWROOT:-/sysroot}" /etc/resolv.conf; then
-            touch /tmp/platformd-unlock-done
-        else
-            warn "PLATFORMD: Could not write this node's settings into the diskless root"
-            touch /tmp/platformd-unlock-failed
-        fi
+    if platformd_fetch_root; then
+        platformd_release_root
     else
         warn "PLATFORMD: Diskless root failed; the node has no root to boot"
         touch /tmp/platformd-unlock-failed

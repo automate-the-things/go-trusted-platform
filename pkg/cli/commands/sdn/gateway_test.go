@@ -122,3 +122,38 @@ func TestGatewayStatusCommand(t *testing.T) {
 		t.Error("RunE should not be nil")
 	}
 }
+
+func TestRunGatewayStatus_NoContext(t *testing.T) {
+	cmd := newGatewayStatusCommand(noContextFlags)
+	assertNoContextError(t, cmd.RunE(cmd, nil))
+}
+
+func TestRunGatewayModeSet_NoContext(t *testing.T) {
+	err := runGatewayModeSet(noContextFlags(), []string{"overlay", "edge"})
+	assertNoContextError(t, err)
+}
+
+func TestRunBGPStatus_NoContext(t *testing.T) {
+	err := runBGPStatus(noContextFlags())
+	assertNoContextError(t, err)
+}
+
+func TestRunBGPPeers_NoContext(t *testing.T) {
+	err := runBGPPeers(noContextFlags())
+	assertNoContextError(t, err)
+}
+
+func TestRunBGPAnnounce_NoContext(t *testing.T) {
+	err := runBGPAnnounce(noContextFlags(), "2001:DB8::/36", "198.51.100.1")
+	assertNoContextError(t, err)
+}
+
+func TestRunBGPWithdraw_NoContext(t *testing.T) {
+	err := runBGPWithdraw(noContextFlags(), "2001:DB8::/36")
+	assertNoContextError(t, err)
+}
+
+func TestRunBGPRoutes_NoContext(t *testing.T) {
+	err := runBGPRoutes(noContextFlags())
+	assertNoContextError(t, err)
+}

@@ -99,7 +99,7 @@ func newGatewayModeCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 
 Available modes:
   - overlay: VXLAN/EVPN overlay networking
-  - edge: IoT device onboarding and P2P gateway
+  - edge: IoT device onboarding
   - transit: BGP route announcement
 
 Examples:

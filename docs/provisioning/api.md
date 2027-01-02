@@ -1,6 +1,6 @@
 # Zero-Touch Provisioning — API
 
-> **Status: NORMATIVE** · Scope: provisioning, PXE and config-delivery routes on every transport · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: provisioning, PXE and config-delivery routes on every transport · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > One row per capability across all six transports. A transport that does not
 > carry a capability is written `MISSING`, never omitted.
@@ -135,7 +135,9 @@ The service itself authenticates the device, the same way on every transport:
 3. **EAB binding.** A credential issued for another profile or tenant is refused.
 4. **EK binding.** The presented EK certificate must match the one prestaged in
    the profile. With `provisioning.require-ek` (default true) a profile without
-   a prestaged EK is refused ([config-delivery.md](config-delivery.md)).
+   a prestaged EK is refused, unless it has `ek_first_use` set: then the first
+   EK certificate presented is recorded on the profile
+   ([config-delivery.md](config-delivery.md#first-use-of-a-bootstrapped-nodes-ek)).
 
 ### 3.2 Outcome of a fetch
 
@@ -257,7 +259,7 @@ different request messages (`RegisterProvisioningDeviceRequest` versus
 
 ## 5. BMC
 
-`BMCService` (`pkg/api/grpc/proto/bmc.proto`) carries 25 RPCs, and each has one
+`BMCService` (`pkg/api/grpc/proto/bmc.proto`) carries 26 RPCs, and each has one
 QUIC sub-opcode under the BMC category opcode `0x9F` and one `platform_bmc_*`
 MCP tool. The REST paths below start with `/api/v1/bmc/{profileID}`
 (`RegisterRoutes` in `pkg/webservice/v1/bmc/routes.go`). The four power actions
@@ -290,6 +292,7 @@ share one route, with `action` in the body.
 | Set user privilege | `PUT …/users/{slot}/privilege` | `SetUserPrivilege` | `0x17` | `platform_bmc_set_user_privilege` | ✅ |
 | Enable user | `POST …/users/{slot}/enable` | `EnableUser` | `0x18` | `platform_bmc_enable_user` | ✅ |
 | Disable user | `POST …/users/{slot}/disable` | `DisableUser` | `0x19` | `platform_bmc_disable_user` | ✅ |
+| Discover host MACs | `GET …/macs` | `DiscoverMACs` | `0x1A` | `platform_bmc_discover_macs` | ✅ |
 
 *Provision* and *Provision status* need a bare-metal orchestrator, which
 platformd does not wire: they answer `Unavailable` (REST `503`). The other
@@ -322,12 +325,18 @@ services is classified in the gRPC catalog (`pkg/api/grpc/method_permissions.go`
 | `pxe:delete` | `OpPXERemoveDevice` |
 | `provisioning:read` | `OpProvisioningCategory` (`0xCF`) subs `ListSessions`, `GetSession` |
 | `provisioning:write` | sub `FulfillSession` |
-| open (pre-auth) | subs `GetNonce`, `FetchConfig`, `SignDigest`, `PollSession`, as on gRPC |
-| `device:write` | subs `DeviceProfileSubAssign`, `DeviceProfileSubUnassign`, `DeviceSubRecordAttestCert`, `DeviceSubDisable`, `DeviceSubEnable` |
+| open (pre-auth) | subs `GetNonce`, `FetchConfig`, `SignDigest`, `PollSession`, as on gRPC; `DeviceSubBootCertificate`, `DeviceSubBootDelivery`, which check the diskless node's own proof |
+| `device:read` | subs `DeviceSubTemplateGet`, `DeviceSubTemplateList`, `DeviceSubFindMatchingProfile`, `DeviceSubFindConfigForDevice` |
+| `device:write` | subs `DeviceProfileSubAssign`, `DeviceProfileSubUnassign`, `DeviceSubRecordAttestCert`, `DeviceSubDisable`, `DeviceSubEnable`, `DeviceSubTemplateCreate`, `DeviceSubTemplateUpdate`, `DeviceSubProfileFromTemplate` |
+| `device:delete` | sub `DeviceSubTemplateDelete` |
 
 The EAB sub-opcodes of the same category carry the `eab` scopes
 ([`docs/eab/api.md`](../eab/api.md) §5); BMC enrollment carries `bmc:admin`
 ([`docs/bmc/api.md`](../bmc/api.md) §8).
+
+**PXE operations are for the system tenant only.** The PXE device store is
+shared by the whole platform, so the scope alone is not enough: a caller of any
+other tenant gets `403` / `PermissionDenied` on every transport.
 
 Two grants bring a new machine onto the platform. `provisioning:write` links a
 pending session to a profile. `device:write` creates the profile that a machine
@@ -369,7 +378,7 @@ bounds the device routes ([`docs/web/engineering.md`](../web/engineering.md)).
 | `0x08` | `StatusResourceExhausted` | 429 | `ResourceExhausted` | The device has used its PXE retries |
 | `0x09` | `StatusInvalidArgument` | 400 | `InvalidArgument` | Malformed MAC, missing fields, a spent or expired nonce, an unparseable EK certificate, an expired or already-fulfilled session, a missing `profile_id` |
 | `0x0A` | `StatusUnavailable` | 503 | `Unavailable` | PXE or config delivery not configured; no Secure Boot DB signer |
-| `0x0C` | `StatusFailedPrecondition` | 409 | `FailedPrecondition` | A PXE state transition the device's state refuses; the PXE service already running, not running or not initialized |
+| `0x0C` | `StatusFailedPrecondition` | 409 | `FailedPrecondition` | A PXE state transition the device's state refuses; a transition that needs a VLAN move on a daemon that cannot enforce it; the PXE service already running, not running or not initialized |
 
 `SignDigest` on a daemon without a profile service is the one failure REST and
 gRPC class differently: REST `500`, gRPC `Unavailable`. An unknown sub-opcode

@@ -491,6 +491,23 @@ func TestReadStream_TypedListMembersTakeTheListIdentity(t *testing.T) {
 	}
 }
 
+// A List nested past the bound is refused, and the text names the bound as an
+// error string: in lower case, after the source and the document.
+func TestReadStream_ListsNestedTooDeep(t *testing.T) {
+	nested := func(depth int) string {
+		return strings.Repeat(`{"apiVersion":"v1","kind":"List","items":[`, depth) +
+			`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"x"}}` + strings.Repeat("]}", depth)
+	}
+	objs, err := ReadStream("l.yaml", strings.NewReader(nested(maxListDepth)))
+	if err != nil || len(objs) != 1 {
+		t.Fatalf("at the bound: %d objects, %v", len(objs), err)
+	}
+	_, err = ReadStream("l.yaml", strings.NewReader(nested(maxListDepth+1)))
+	if want := "l.yaml: document 1: lists nest deeper than 32"; err == nil || err.Error() != want {
+		t.Errorf("past the bound: %v, want %s", err, want)
+	}
+}
+
 // The catalog carries the stable and historical list identities upstream
 // registers, among them admissionregistration.k8s.io/v1 MutatingAdmissionPolicy
 // lists (Kubernetes 1.36) and the removed auditregistration.k8s.io/v1alpha1

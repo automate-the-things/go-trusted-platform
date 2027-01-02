@@ -1,6 +1,7 @@
 package compute
 
 import (
+	"bufio"
 	"context"
 	"os/exec"
 	"syscall"
@@ -16,11 +17,19 @@ func startSleepProcess(t *testing.T, ignoreTerm bool) (*exec.Cmd, chan struct{})
 	t.Helper()
 	script := "sleep 60"
 	if ignoreTerm {
-		script = "trap '' TERM; sleep 60 & wait"
+		script = "trap '' TERM; echo ready; sleep 60 >/dev/null & wait"
 	}
 	cmd := exec.Command("sh", "-c", script)
+	stdout, err := cmd.StdoutPipe()
+	require.NoError(t, err)
 	require.NoError(t, cmd.Start())
 	t.Cleanup(func() { _ = cmd.Process.Kill() })
+	if ignoreTerm {
+		// The shell answers once its trap is installed.
+		line, err := bufio.NewReader(stdout).ReadString('\n')
+		require.NoError(t, err)
+		require.Equal(t, "ready\n", line)
+	}
 	return cmd, make(chan struct{})
 }
 
@@ -60,8 +69,6 @@ func TestQEMUIncomingReceiver_AbortKillsAProcessThatIgnoresStop(t *testing.T) {
 	t.Cleanup(func() { receiverStopGrace = orig })
 
 	cmd, reaped := startSleepProcess(t, true)
-	// Let the shell install its trap before the stop is sent.
-	time.Sleep(100 * time.Millisecond)
 	r := &qemuIncomingReceiver{proc: newSleepReceiverProcess(cmd, reaped)}
 
 	start := time.Now()

@@ -16,8 +16,11 @@ package backends
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/netip"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -200,11 +203,17 @@ func TestQuicBaaSBackend_UpdatePool_OverlapScopedByVRF(t *testing.T) {
 }
 
 // TestQuicBaaSBackend_UpdatePool_FailedMoveKeepsIndex verifies that a move
-// whose pool write fails leaves the CIDR lookup as it was.
+// whose pool write fails leaves the CIDR lookup and the records of released
+// addresses as they were, and that the move can be repeated.
 func TestQuicBaaSBackend_UpdatePool_FailedMoveKeepsIndex(t *testing.T) {
 	ctx := context.Background()
 	backend, client := newIndexDriftBackend(t)
 	require.NoError(t, backend.CreatePool(ctx, vrfPool("a", "tenant-a", vrfTestCIDR)))
+	alloc, err := backend.Allocate(ctx, &ipam.AllocationRequest{PoolID: "a", DeviceID: "dev"})
+	require.NoError(t, err)
+	released, err := backend.ReleaseByDeviceID(ctx, "dev")
+	require.NoError(t, err)
+	require.Equal(t, 1, released)
 	client.failPool.Store(true)
 	require.Error(t, backend.UpdatePool(ctx, vrfPool("a", "", vrfTestCIDR)))
 	client.failPool.Store(false)
@@ -213,6 +222,84 @@ func TestQuicBaaSBackend_UpdatePool_FailedMoveKeepsIndex(t *testing.T) {
 	got, err := backend.GetPool(ctx, "a")
 	require.NoError(t, err)
 	assert.Equal(t, "tenant-a", got.VRF)
+	allocs, err := backend.GetAllocationsByPool(ctx, "a")
+	require.NoError(t, err)
+	require.Len(t, allocs, 1, "the record of the released address is kept")
+	assert.Equal(t, alloc.ID, allocs[0].ID)
+	assert.Equal(t, ipam.AllocationStatusReleased, allocs[0].Status)
+
+	require.NoError(t, backend.UpdatePool(ctx, vrfPool("a", "", vrfTestCIDR)))
+	allocs, err = backend.GetAllocationsByPool(ctx, "a")
+	require.NoError(t, err)
+	assert.Empty(t, allocs)
+}
+
+// TestQuicBaaSBackend_UpdatePool_MoveStoredWhenCleanupFails verifies that a
+// record the move could not delete neither fails the stored move nor holds
+// its address in either VRF.
+func TestQuicBaaSBackend_UpdatePool_MoveStoredWhenCleanupFails(t *testing.T) {
+	ctx := context.Background()
+	backend, client := newVRFQuicBaaSBackend(t)
+	require.NoError(t, backend.CreatePool(ctx, vrfPool("a", "tenant-a", vrfTestCIDR)))
+	addr := netip.MustParseAddr("198.18.0.10")
+	req := &ipam.AllocationRequest{PoolID: "a", DeviceID: "dev", RequestedIP: addr}
+	_, err := backend.AllocateSpecific(ctx, req)
+	require.NoError(t, err)
+	_, err = backend.ReleaseByDeviceID(ctx, "dev")
+	require.NoError(t, err)
+
+	client.SetDeleteError(errors.New("delete failure"))
+	require.NoError(t, backend.UpdatePool(ctx, vrfPool("a", "tenant-b", vrfTestCIDR)))
+	client.SetDeleteError(nil)
+
+	got, err := backend.GetPool(ctx, "a")
+	require.NoError(t, err)
+	assert.Equal(t, "tenant-b", got.VRF)
+	_, err = backend.AllocateSpecific(ctx, req)
+	require.NoError(t, err)
+	require.NoError(t, backend.CreatePool(ctx, vrfPool("b", "tenant-a", vrfTestCIDR)))
+	_, err = backend.AllocateSpecific(ctx, &ipam.AllocationRequest{PoolID: "b", DeviceID: "dev-b", RequestedIP: addr})
+	require.NoError(t, err)
+}
+
+// TestQuicBaaSBackend_Allocate_PoolNotMovedUntilStored parks an allocation
+// before its record is written and verifies that its pool is not moved to
+// another VRF in the meantime.
+func TestQuicBaaSBackend_Allocate_PoolNotMovedUntilStored(t *testing.T) {
+	ctx := context.Background()
+	addr := netip.MustParseAddr("198.18.0.10")
+	for name, allocate := range map[string]func(*QuicBaaSBackend) error{
+		"next": func(b *QuicBaaSBackend) error {
+			_, err := b.Allocate(ctx, &ipam.AllocationRequest{PoolID: "a", DeviceID: "dev"})
+			return err
+		},
+		"specific": func(b *QuicBaaSBackend) error {
+			_, err := b.AllocateSpecific(ctx, &ipam.AllocationRequest{PoolID: "a", DeviceID: "dev", RequestedIP: addr})
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := newPausingClient(func(op, entityType string) bool {
+				return op == "put" && entityType == entityTypeAllocation
+			})
+			backend, err := NewQuicBaaSBackend(client, nil)
+			require.NoError(t, err)
+			require.NoError(t, backend.CreatePool(ctx, vrfPool("a", "tenant-a", vrfTestCIDR)))
+
+			allocErr, moveErr := runDuringPause(t, client,
+				func() error { return allocate(backend) },
+				func() error { return backend.UpdatePool(ctx, vrfPool("a", "tenant-b", vrfTestCIDR)) })
+			require.NoError(t, allocErr)
+			require.ErrorIs(t, moveErr, ipam.ErrPoolHasAllocations)
+
+			got, err := backend.GetPool(ctx, "a")
+			require.NoError(t, err)
+			assert.Equal(t, "tenant-a", got.VRF)
+			released, err := backend.ReleaseByDeviceID(ctx, "dev")
+			require.NoError(t, err)
+			assert.Equal(t, 1, released, "the allocation is found in the VRF of its pool")
+		})
+	}
 }
 
 func TestQuicBaaSBackend_Pool_VRFRoundTrip(t *testing.T) {
@@ -340,7 +427,7 @@ func TestBackends_AllocationsScopedByVRF(t *testing.T) {
 			assert.Equal(t, 1, n)
 		}, []string{"b", "platform"}},
 		{"expire", func(t *testing.T, backend ipam.Allocator) {
-			time.Sleep(time.Millisecond)
+			<-time.After(time.Millisecond)
 			expired, err := backend.ExpireInactive(context.Background(), "b")
 			require.NoError(t, err)
 			assert.Len(t, expired, 1)
@@ -366,14 +453,16 @@ func TestBackends_AllocationsScopedByVRF(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			forEachVRFBackend(t, func(t *testing.T, backend ipam.Allocator) {
-				setup(t, backend)
-				tc.act(t, backend)
-				active(t, backend, tc.want...)
-				for _, id := range tc.want {
-					stats, err := backend.GetPoolStats(context.Background(), id)
-					require.NoError(t, err)
-					assert.Equal(t, uint64(1), stats.AllocatedIPs, "pool %s", id)
-				}
+				synctest.Test(t, func(t *testing.T) {
+					setup(t, backend)
+					tc.act(t, backend)
+					active(t, backend, tc.want...)
+					for _, id := range tc.want {
+						stats, err := backend.GetPoolStats(context.Background(), id)
+						require.NoError(t, err)
+						assert.Equal(t, uint64(1), stats.AllocatedIPs, "pool %s", id)
+					}
+				})
 			})
 		})
 	}
@@ -400,4 +489,112 @@ func TestMemoryBackend_ReservationsScopedByVRF(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, reserved, 1)
 	assert.Equal(t, addr, reserved[0].IP)
+}
+
+// TestMemoryBackend_UnreserveInPool removes the reservation of a pool with a
+// VRF and keeps the platform's reservation of the same address.
+func TestMemoryBackend_UnreserveInPool(t *testing.T) {
+	ctx := context.Background()
+	addr := netip.MustParseAddr("198.18.0.10")
+	backend := NewMemoryBackend()
+	require.NoError(t, backend.CreatePool(ctx, vrfPool("a", "tenant-a", vrfTestCIDR)))
+	require.NoError(t, backend.CreatePool(ctx, vrfPool("a2", "tenant-a", "198.18.1.0/24")))
+	require.NoError(t, backend.CreatePool(ctx, vrfPool("platform", "", vrfTestCIDR)))
+	require.NoError(t, backend.Reserve(ctx, "a", addr, "tenant"))
+	require.ErrorIs(t, backend.Unreserve(ctx, addr), ipam.ErrAllocationNotFound, "an address alone is the platform's")
+	require.NoError(t, backend.Reserve(ctx, "platform", addr, "platform"))
+
+	require.ErrorIs(t, backend.UnreserveInPool(ctx, "a", netip.Addr{}), ipam.ErrInvalidIP)
+	require.ErrorIs(t, backend.UnreserveInPool(ctx, "none", addr), ipam.ErrPoolNotFound)
+	require.ErrorIs(t, backend.UnreserveInPool(ctx, "a2", addr), ipam.ErrAllocationNotFound, "another pool of the VRF")
+	require.NoError(t, backend.UnreserveInPool(ctx, "a", addr))
+	require.ErrorIs(t, backend.UnreserveInPool(ctx, "a", addr), ipam.ErrAllocationNotFound)
+
+	for id, want := range map[string]int{"a": 0, "platform": 1} {
+		reserved, err := backend.ListReservations(ctx, id)
+		require.NoError(t, err)
+		assert.Lenf(t, reserved, want, "pool %s", id)
+		pool, err := backend.GetPool(ctx, id)
+		require.NoError(t, err)
+		assert.Equalf(t, uint64(want), pool.AllocatedIPs, "pool %s", id)
+	}
+
+	// The address is free in the tenant's pool; an allocation is no
+	// reservation.
+	_, err := backend.AllocateSpecific(ctx, &ipam.AllocationRequest{PoolID: "a", DeviceID: "dev", RequestedIP: addr})
+	require.NoError(t, err)
+	var status *ipam.ErrInvalidAllocationStatus
+	require.ErrorAs(t, backend.UnreserveInPool(ctx, "a", addr), &status)
+
+	require.NoError(t, backend.UnreserveInPool(ctx, "platform", addr))
+	require.NoError(t, backend.Close())
+	require.ErrorIs(t, backend.UnreserveInPool(ctx, "platform", addr), ipam.ErrBackendUnavailable)
+}
+
+// TestQuicBaaSBackend_AllocationWrite_ExcludesDeletePool parks each call that
+// writes an allocation before that write and deletes the pool meanwhile: no
+// allocation may be reported, or stored, for a pool that is gone.
+func TestQuicBaaSBackend_AllocationWrite_ExcludesDeletePool(t *testing.T) {
+	ctx := context.Background()
+	addr := netip.MustParseAddr("198.18.0.10")
+	req := &ipam.AllocationRequest{PoolID: "a", DeviceID: "dev", RequestedIP: addr}
+	for _, tc := range []struct {
+		name, vrf string
+		held      bool // the address is allocated before the call
+		act       func(b *QuicBaaSBackend) error
+		wantDel   error
+	}{
+		{"allocate", "tenant-a", false, func(b *QuicBaaSBackend) error {
+			_, err := b.Allocate(ctx, &ipam.AllocationRequest{PoolID: "a", DeviceID: "dev"})
+			return err
+		}, ipam.ErrPoolHasAllocations},
+		{"allocate specific", "tenant-a", false, func(b *QuicBaaSBackend) error {
+			_, err := b.AllocateSpecific(ctx, req)
+			return err
+		}, ipam.ErrPoolHasAllocations},
+		{"renew", "", true, func(b *QuicBaaSBackend) error { return b.Renew(ctx, addr) }, ipam.ErrPoolHasAllocations},
+		{"release", "", true, func(b *QuicBaaSBackend) error { return b.Release(ctx, addr) }, nil},
+		{"release by device", "tenant-a", true, func(b *QuicBaaSBackend) error {
+			_, err := b.ReleaseByDeviceID(ctx, "dev")
+			return err
+		}, nil},
+		{"expire", "tenant-a", true, func(b *QuicBaaSBackend) error {
+			_, err := b.ExpireInactive(ctx, "a")
+			return err
+		}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var armed atomic.Bool
+			client := newPausingClient(func(op, entityType string) bool {
+				return armed.Load() && op == "put" && entityType == entityTypeAllocation
+			})
+			backend, err := NewQuicBaaSBackend(client, nil)
+			require.NoError(t, err)
+			pool := vrfPool("a", tc.vrf, vrfTestCIDR)
+			pool.InactivityTimeout = time.Nanosecond
+			require.NoError(t, backend.CreatePool(ctx, pool))
+			if tc.held {
+				_, err := backend.AllocateSpecific(ctx, req)
+				require.NoError(t, err)
+			}
+
+			armed.Store(true)
+			actErr, delErr := runDuringPause(t, client,
+				func() error { return tc.act(backend) },
+				func() error { return backend.DeletePool(ctx, "a") })
+			require.NoError(t, actErr)
+			require.ErrorIs(t, delErr, tc.wantDel)
+
+			records, err := backend.GetAllocationsByPool(ctx, "a")
+			require.NoError(t, err)
+			_, err = backend.GetPool(ctx, "a")
+			if tc.wantDel == nil {
+				require.ErrorIs(t, err, ipam.ErrPoolNotFound)
+				assert.Empty(t, records, "no record outlives its pool")
+				return
+			}
+			require.NoError(t, err, "the pool of a held address is kept")
+			assert.Len(t, records, 1)
+		})
+	}
 }

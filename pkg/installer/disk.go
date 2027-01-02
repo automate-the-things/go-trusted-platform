@@ -771,7 +771,7 @@ func (dm *diskManager) CreateLVMLogicalVolume(ctx context.Context, vgName, lvNam
 	}
 
 	// LV device path
-	lvDevice := fmt.Sprintf("/dev/mapper/%s-%s", vgName, lvName)
+	lvDevice := "/dev/mapper/" + lvmMappingName(vgName, lvName)
 
 	// DEBUG: Check if LVM signature still exists after lvcreate
 	cryptrootPath := "/dev/mapper/cryptroot"
@@ -809,8 +809,9 @@ func (dm *diskManager) CreateLVMLogicalVolume(ctx context.Context, vgName, lvNam
 		return err == nil
 	}
 
-	if err := pollUntil(ctx, 15*time.Second, 100*time.Millisecond, appeared); err != nil {
-		dm.logger.Warn("[DISK] LV device did not appear before the deadline", "device", lvDevice, "alt", altPath, "error", err)
+	waitErr := pollUntil(ctx, 15*time.Second, 100*time.Millisecond, appeared)
+	if waitErr != nil {
+		dm.logger.Warn("[DISK] LV device did not appear before the deadline", "device", lvDevice, "alt", altPath, "error", waitErr)
 	}
 
 	// Check which path exists
@@ -824,9 +825,7 @@ func (dm *diskManager) CreateLVMLogicalVolume(ctx context.Context, vgName, lvNam
 		return altPath, nil
 	}
 
-	// If neither exists, return the mapper path anyway (it should appear)
-	dm.logger.Info("[DISK] LVM logical volume created", "device", lvDevice)
-	return lvDevice, nil
+	return "", ErrDiskOperation("logical volume device did not appear: "+lvDevice, waitErr)
 }
 
 // Close releases resources

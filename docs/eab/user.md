@@ -1,6 +1,6 @@
 # ACME External Account Binding — Using It
 
-> **Status: NORMATIVE** · Scope: `pkg/eab/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/eab/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -119,6 +119,10 @@ curl -s https://platform.example.com:8443/api/v1/eab/credentials/1234567890/url 
   -H "Authorization: Bearer $PLATFORM_TOKEN"
 ```
 
+The URL is the platform's own address with `kid`, `hmac` and `profile` in the
+query string. Add `?path=/some/path` to the call to put a path in the URL; that
+form leaves `profile` out.
+
 The HMAC key travels in the query string of that URL. Query strings end up in
 proxy logs, browser history and `Referer` headers — prefer the QR code.
 
@@ -185,7 +189,8 @@ curl -sX POST https://platform.example.com:8443/api/v1/eab/credentials/cleanup \
   -H "Content-Type: application/json" -d '{"tenant_id": "platform"}'
 ```
 
-Cleanup deletes the expired credentials permanently.
+Cleanup deletes the expired credentials of your own tenant permanently. Each
+tenant runs its own.
 
 There is no background expiry job. Expired credentials sit in the store,
 correctly refusing to validate, until something calls cleanup.
@@ -202,8 +207,9 @@ curl -sX POST https://platform.example.com:8443/api/v1/eab/credentials/validate 
 ```
 
 **A rejection comes back as HTTP 200** with `"valid": false` and an
-`errorMessage` in `payload`. Check `payload.valid`, not the status code. Validating does
-**not** consume the credential — only `used` does that.
+`errorMessage` in `payload`. Check `payload.valid`, not the status code. An
+`hmac_key` that cannot be decoded as base64 is a bad request and returns 400.
+Validating does **not** consume the credential — only `used` does that.
 
 ---
 
@@ -269,10 +275,10 @@ HMAC key, and so do the QR code and the enrollment URL.
 
 **You see only your own tenant.** If you leave out `tenant_id`, the platform
 uses your tenant. If you name another tenant, or a credential of another
-tenant, the call is refused. The exceptions are the platform's system tenant and
-an operator on the local Unix socket (root, or the user the daemon runs as): they
-may name any tenant, and leaving out `tenant_id` in a list or a cleanup means
-every tenant.
+tenant, the call is refused. The same holds for the platform's system tenant. An
+operator on the local Unix socket (root, or the user the daemon runs as) works in
+the system tenant, and is refused when the daemon has no system tenant
+configured. A list or a cleanup covers one tenant only.
 
 ---
 

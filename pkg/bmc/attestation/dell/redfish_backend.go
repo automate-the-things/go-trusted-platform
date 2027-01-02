@@ -16,8 +16,9 @@ import (
 // RedfishBackend is a stub for the future Dell iDRAC9 attestation
 // backend.
 //
-// TODO(phase-2): implement using the documented iDRAC9 Redfish
-// endpoints:
+// Not implemented today: no Redfish client requests the vendor's
+// attestation resources, so every method returns
+// [attestation.ErrNotImplemented]. The documented iDRAC9 endpoints are:
 //
 //	GET /redfish/v1/Managers/iDRAC.Embedded.1/Oem/Dell/DellAttestation
 //	POST .../Actions/DellAttestation.GetAttestation

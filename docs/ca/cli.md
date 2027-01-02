@@ -1,6 +1,6 @@
 # Certificate Authority — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl ca`, `platformctl acme` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `platformctl ca`, `platformctl acme` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The code is `pkg/cli/commands/ca/` and `pkg/cli/commands/acme/`.
 
@@ -21,7 +21,7 @@ platformctl acme    ACME certificate management
 | Flag | Short | Default | Environment |
 |---|---|---|---|
 | `--config` | `-c` | platform default | `PLATFORMCTL_CONFIG` |
-| `--context` | | current-context | `PLATFORMCTL_CONTEXT` |
+| `--context` | | the config's `current_context` | `PLATFORMCTL_CONTEXT` |
 | `--transport` | | from context | `PLATFORMCTL_TRANSPORT` |
 | `--server` | | from context | `PLATFORMCTL_SERVER` |
 | `--server-name` | | | `PLATFORMCTL_SERVER_NAME` |
@@ -70,6 +70,8 @@ CA serves requests at once; no restart is needed. On a node that already has a
 CA the command changes nothing and reports the existing CA. **`--force` does
 not replace a CA**: platformd refuses it with `re-initialising an existing CA
 is not supported`.
+
+The caller needs the `ca:create` permission, or root on the Unix socket.
 
 ```bash
 platformctl ca init
@@ -146,6 +148,9 @@ sudo platformctl ca sign-csr fleet.csr --out fleet.pem
 
 ### `ca certificate [serial]`
 
+`ca certificate`, `ca renew` and `ca revoke` also accept a common name in place
+of the serial number.
+
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
 | `--pem` | bool | `false` | Display the certificate in PEM |
@@ -176,7 +181,7 @@ platformctl ca renew 0a1b2c3d --days 90
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
-| `--reason` | string | `unspecified` | `unspecified`, `key-compromise`, `ca-compromise`, `superseded`, `cessation`, `hold` |
+| `--reason` | string | `unspecified` | `unspecified`, `key-compromise`, `ca-compromise`, `affiliation-changed`, `superseded`, `cessation`, `hold`, `privilege-withdrawn`, `remove-from-crl`, `aa-compromise`; also the names of the API, such as `REVOCATION_REASON_KEY_COMPROMISE` |
 | `--delete-keys` | bool | `false` | Delete the associated key pair |
 
 **`--reason` is not recorded.** platformd accepts it from the CLI and shows it in
@@ -214,11 +219,10 @@ platformctl ca verify ./web-01.pem --crl=false
 | `--page` | `-p` | uint32 | `1` | Page number |
 | `--page-size` | `-s` | uint32 | `50` | Certificates returned, at most 1000 |
 
-**Only `--page-size` has an effect.** platformd ignores `--status`, `--issuer`
-and `--page` and answers with the root, the intermediate and the stored
-certificates up to the page size. The status shown comes from the validity
-dates alone; use `ca crl --entries` or `ca verify` to learn whether a
-certificate is revoked.
+The filters apply before paging, so the totals count the matching
+certificates. The root comes first, then the intermediate, then the issued
+certificates from the oldest start of validity. The status shows a revoked
+certificate as revoked. A page past the last one is empty.
 
 ### `ca bundle`
 
@@ -255,7 +259,8 @@ so run `update-ca-certificates` on that host afterwards.
 
 Uninstall removes only files this CA wrote, and reports when there is nothing to
 remove. With `--include-intermediates=false` it leaves the intermediate files in
-place.
+place, and it refuses an older file that holds the root and the intermediate
+together.
 
 To trust the CA on another host, write the bundle there yourself:
 
@@ -358,12 +363,9 @@ platformctl acme rotate-key
 
 ## Errors
 
-Certificate Authority operations. The commands talk to `platformd` over the
-selected transport (`unix`, `grpc`, `rest`, `quic`, `mcp` or `embedded`). See
-[daemon/cli.md](../daemon/cli.md) §2 for the global flags and how to select a
-transport, and [ca/cli.md](cli.md) for the CA rules behind each verb.
-
-### Errors
+The commands talk to `platformd` over the selected transport (`unix`, `grpc`,
+`rest`, `quic`, `mcp` or `embedded`). See [daemon/cli.md](../daemon/cli.md) §2
+for how to select a transport.
 
 The typed errors are in `pkg/cli/commands/ca/errors.go`. Of note for
 `ca bundle`:

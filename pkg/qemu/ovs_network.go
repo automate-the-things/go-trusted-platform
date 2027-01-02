@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"os/user"
@@ -103,11 +104,13 @@ func (n *OVSNetwork) Setup(ctx context.Context) error {
 		return &SentinelCauseError{Sentinel: ErrTAPCreationFailed, Cause: &MessageError{Msg: fmt.Sprintf("%v", err)}}
 	}
 
-	// Bring up the TAP device
-	if err := n.nlManager.SetTAPUp(n.tapName); err != nil {
-		// Cleanup TAP on failure
-		_ = n.nlManager.DeleteTAP(n.tapName)
-		return &SentinelCauseError{Sentinel: ErrTAPCreationFailed, Cause: &MessageError{Msg: fmt.Sprintf("failed to bring up TAP: %v", err)}}
+	// Bring up the TAP device. A new one is down.
+	if !n.config.OVS.HoldDown {
+		if err := n.nlManager.SetTAPUp(n.tapName); err != nil {
+			// Cleanup TAP on failure
+			_ = n.nlManager.DeleteTAP(n.tapName)
+			return &SentinelCauseError{Sentinel: ErrTAPCreationFailed, Cause: &MessageError{Msg: fmt.Sprintf("failed to bring up TAP: %v", err)}}
+		}
 	}
 
 	// Add TAP device as OVS port
@@ -148,6 +151,10 @@ func (n *OVSNetwork) Setup(ctx context.Context) error {
 		}
 	}
 
+	if n.config.OVS.HoldDown {
+		return nil
+	}
+
 	// Set port to UP state
 	if err := n.ovsClient.SetPortState(ctx, port.Name, ovs.PortStateUp); err != nil {
 		// Non-fatal - port might come up automatically, log warning
@@ -157,28 +164,40 @@ func (n *OVSNetwork) Setup(ctx context.Context) error {
 	return nil
 }
 
-// Cleanup removes the TAP device and OVS port
+// Cleanup removes the OVS port and the TAP device. It is Remove under the name
+// the callers of Setup use: a call that failed can be repeated.
 func (n *OVSNetwork) Cleanup(ctx context.Context) error {
+	return n.Remove(ctx)
+}
+
+// Remove takes the port off the bridge and deletes the TAP device. It forgets
+// the device only once both are gone, so a call that failed can be repeated,
+// and it returns both failures when neither could be removed. A port or a device
+// that is already gone is no error.
+func (n *OVSNetwork) Remove(ctx context.Context) error {
 	if n.tapName == "" {
 		return nil
 	}
-
-	var lastErr error
-
-	// Remove port from OVS bridge
-	bridgeName := n.config.GetOVSBridgeName()
-	if err := n.ovsClient.DeletePort(ctx, bridgeName, n.tapName); err != nil {
-		lastErr = &WrappedError{Msg: "failed to delete OVS port", Err: err}
+	portErr := n.ovsClient.DeletePort(ctx, n.config.GetOVSBridgeName(), n.tapName)
+	if errors.Is(portErr, ovs.ErrPortNotFound) || errors.Is(portErr, ovs.ErrBridgeNotFound) {
+		portErr = nil
 	}
-
-	// Delete TAP device
-	if err := n.nlManager.DeleteTAP(n.tapName); err != nil {
-		lastErr = &WrappedError{Msg: "failed to delete TAP device", Err: err}
+	if portErr != nil {
+		portErr = &WrappedError{Msg: "failed to delete OVS port", Err: portErr}
 	}
-
+	tapErr := n.nlManager.DeleteTAP(n.tapName)
+	var linkErr *netlink.NetlinkError
+	if errors.As(tapErr, &linkErr) && linkErr.Type == netlink.ErrorTypeNotFound {
+		tapErr = nil
+	}
+	if tapErr != nil {
+		tapErr = &WrappedError{Msg: "failed to delete TAP device", Err: tapErr}
+	}
+	if err := errors.Join(portErr, tapErr); err != nil {
+		return err
+	}
 	n.tapName = ""
-
-	return lastErr
+	return nil
 }
 
 // Close disconnects from OVSDB

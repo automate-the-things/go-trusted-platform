@@ -1,6 +1,6 @@
 # Config Delivery (Post-Bootstrap / Production)
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Post-bootstrap (production) config delivery: how installed devices fetch
 > config from a running control plane over authenticated HTTPS, with DANE,
 > Noise or SPKI trust bootstrap and EAB authentication.
@@ -114,11 +114,11 @@ pin whose save fails gives the key back.
 
 The flag exists for nodes the admin brings up with `platformctl bootstrap`,
 whose EKs the admin vouches for by running it. Only the admin-gated profile
-routes set it (`ek_first_use` on `POST /api/v1/device/profiles` and the
-admin `create-profile` route). The bootstrap seeder sets it, through the
+routes set it (`ek_first_use` on `POST /api/v1/device/profiles`, on
+`PUT /api/v1/device/profiles/{id}` and on the admin `create-profile` route). The bootstrap seeder sets it, through the
 admin `create-profile` route, on each node it found no EK for (see
 [bootstrap architecture](../bootstrap/architecture.md#phase-4--seed)); the
-unauthenticated `/api/v1/devices/templates/{id}/create-profile` route never
+unauthenticated `/api/v1/platform/devices/templates/{id}/create-profile` route never
 does. A reseed overwrites a profile with the same ID (the ID is derived from
 the hostname), so a node whose EK was already pinned gets `ek_first_use: true`
 and no EK again, and pins whichever EK next presents itself: saving a profile
@@ -134,8 +134,8 @@ verifies against. It can be set through every transport surface:
   `DeviceProfile.ek_cert` (PEM). A non-empty value that does not parse as a
   PEM X.509 certificate is rejected with `INVALID_ARGUMENT`.
 - **REST**: `POST /api/v1/device/profiles` / `PUT /api/v1/device/profiles/{id}`
-  (webservice) and `POST /api/v1/devices/profiles` /
-  `PUT /api/v1/devices/profiles/{id}` (daemon REST) accept `ek_cert` in the
+  (webservice) and `POST /api/v1/platform/devices/profiles` /
+  `PUT /api/v1/platform/devices/profiles/{id}` (daemon REST) accept `ek_cert` in the
   profile JSON body; malformed certificates are rejected with 400.
 - **QUIC**: `OpDeviceCreateProfile` (0x38) / `OpDeviceSetProfile` (0x36) carry
   `ek_cert` on the profile wire structs.
@@ -223,10 +223,9 @@ EAB validation failure; `403` no matching profile, EAB binding or EK binding
 failure
 (`writeFetchConfigError`, `pkg/provisioning/configdelivery/handler.go`).
 
-`platformctl provision fetch-config` and `provision interactive` send no
-`ek_cert` (the CLI request struct has no such field and there is no
-`--ek-cert` flag), so against the default `RequireEKMatch` a matched profile
-answers 403 to them.
+`platformctl provision fetch-config` and `provision interactive` send `ek_cert`
+when they are given `--ek-cert`. Without it, a matched profile that needs the
+certificate answers 403 to them.
 
 ### Sign Digest (remote Secure Boot resign)
 
@@ -267,8 +266,8 @@ firmware signature database.
 
 `digest` must be 32, 48 or 64 bytes (SHA-256 / 384 / 512, chosen from the
 length, `hashAlgForDigest` in `pkg/api/daemon/remote_db_signer.go`);
-`key_ref` defaults to `db`. The `503` check runs first, before the request is
-validated.
+`key_ref` defaults to `db`. A body that is not JSON answers `400`. The `503`
+check runs next, before the fields are validated.
 
 Status codes: `400` malformed request, expired or missing nonce, empty
 digest or undecodable EK certificate (a digest of any other length fails in
@@ -345,8 +344,8 @@ decimal strings per the repo-wide convention.
 
 The pre-identity flows used on the booting device itself remain
 `platformctl provision fetch-config` (EAB + nonce over raw HTTPS) and
-`platformctl provision interactive`, which prints the session URL and waits. Their
-flags and limits are in [cli.md](cli.md#2-platformctl-provision).
+`platformctl provision interactive`, which shows the session URL as a QR code
+and as text and polls until the session is fulfilled. Their flags are in [cli.md](cli.md#2-platformctl-provision).
 
 ## Boot-Time Flow
 
@@ -365,6 +364,9 @@ this chain:
 
 3. Built-in defaults
 ```
+
+The disk it installs onto is the one the config names; see
+[autoinstall](../installer/autoinstall.md) §1.
 
 The config delivery client commands are run explicitly:
 `platformctl bootstrap trust --server-url … --strategy …`, then

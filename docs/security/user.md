@@ -1,6 +1,6 @@
 # Security Primitives and Policy Engine — Using It
 
-> **Status: NORMATIVE** · Scope: `pkg/security/`, `pkg/policy/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/security/`, `pkg/policy/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -46,8 +46,8 @@ directory.
 | `proxy_authz.rego` | `proxy.authz` | Whether a proxied request's evidence is acceptable: it needs a client zone and a route, and refuses the zone `quarantine` | A proxy route that names it |
 | `vpn_posture.rego` | `vpn.posture` | Whether a remote-access VPN client's posture is acceptable; tenants replace it through the posture-policy API ([`docs/vpn/`](../vpn/)) | The VPN service |
 | `sdn_port.rego` | `sdn.port` | Whether an SDN port is admitted, and to which zone | The SDN port authenticator ([`docs/sdn/`](../sdn/)) |
-| `host.rego` | `attestation.host` | Whether host attestation evidence is acceptable | No component |
-| `vm.rego` | `attestation.vm` | Whether VM attestation evidence is acceptable | No component |
+| `host.rego` | `attestation.host` | Whether the Verifier accepted a host's evidence and its firmware is new enough | No component |
+| `vm.rego` | `attestation.vm` | Whether the Verifier accepted a VM's evidence and the VM is named | No component |
 | `container.rego` | `attestation.container` | Whether container evidence is acceptable | No component |
 | `image.rego` | `attestation.image` | Whether image evidence is acceptable | No component |
 | `quote.rego` | `attestation.quote` | Whether a TPM quote is acceptable | No component |
@@ -57,6 +57,24 @@ directory.
 
 A proxy route can name any of them; the ones marked "No component" expect
 other evidence than the proxy sends.
+
+`host.rego` and `vm.rego` compare no measurement. They read the Verifier's
+result from `input.verifier_result`:
+
+```json
+{"verifier_result": {"verified": false, "checks": [{"name": "pcrs", "reason": "PCR 7 does not match"}]}}
+```
+
+| `input.verifier_result` | Answer | Violations |
+|---|---|---|
+| Absent, or not an object | Refused | `No result of the Verifier provided` |
+| `verified` is anything but the boolean `true` | Refused | `The Verifier did not accept the evidence`, and `Verifier check <name>: <reason>` for each entry of `checks` with a reason |
+| `verified` is `true` | Allowed, when the policy's other rules hold | None from the result |
+
+The other rules are `data.firmware_requirements.min_version` for `host.rego`,
+and `input.vm_id` and `input.vm_name` for `vm.rego`. Reference values are kept
+with the Verifier: `data.golden_pcrs`, `data.expected_launch_measurement` and
+`data.expected_runtime_measurement` have no effect.
 
 `vm.rego` reports a violation when `data.require_confidential_vm` is `true` and
 the VM is not confidential. A VM is confidential only when

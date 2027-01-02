@@ -15,6 +15,7 @@ package compute
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -310,4 +311,30 @@ func TestPrintFullVMDetails_WithMetrics_NoUptime(t *testing.T) {
 	if !strings.Contains(output, fmt.Sprintf("%.2f%%", 10.5)) {
 		t.Error("expected output to contain CPU usage percentage")
 	}
+}
+
+func TestRunGet_Embedded(t *testing.T) {
+	for _, format := range allFormats {
+		t.Run(string(format), func(t *testing.T) {
+			srv := &fakeComputeServer{}
+			flags, _ := embeddedFlags(srv, format)
+			if err := runGet(flags, "vm-7"); err != nil {
+				t.Fatalf("runGet: %v", err)
+			}
+			if srv.getReq.GetId() != "vm-7" {
+				t.Errorf("server got id %q, want vm-7", srv.getReq.GetId())
+			}
+		})
+	}
+}
+
+func TestRunGet_Embedded_Errors(t *testing.T) {
+	flags, _ := embeddedFlags(&fakeComputeServer{fail: true}, cli.OutputFormatJSON)
+	var nf ErrVMNotFound
+	if err := runGet(flags, "vm-7"); !errors.As(err, &nf) || nf.ID != "vm-7" {
+		t.Fatalf("expected ErrVMNotFound for vm-7, got %T: %v", err, err)
+	}
+
+	flags, _ = embeddedFlags(&fakeComputeServer{}, cli.OutputFormat("xml"))
+	assertInvalidOutputFormat(t, runGet(flags, "vm-7"))
 }

@@ -395,7 +395,7 @@ func (s *testGatewayService) CreateNetworkZone(ctx context.Context, opts *Create
 	if s.zoneErr != nil {
 		return nil, s.zoneErr
 	}
-	return &NetworkZoneInfo{Name: opts.Name, Offset: opts.Offset, RestartRequired: true}, nil
+	return &NetworkZoneInfo{Name: opts.Name, Offset: uint8(opts.Offset), RestartRequired: true}, nil
 }
 
 func (s *testGatewayService) UpdateNetworkZone(ctx context.Context, name string, opts *UpdateNetworkZoneOptions) (*NetworkZoneInfo, error) {
@@ -2750,6 +2750,15 @@ func TestGatewayHandlerErrorResponse(t *testing.T) {
 		handler, _ := createTestGatewayHandler()
 
 		resp := handler.gatewayErrorResponse(ErrGatewayMissingPoolID)
+
+		assert.Equal(t, quicwire.StatusInvalidArgument, resp.Status)
+	})
+
+	t.Run("maps invalid pool ID to InvalidArgument status", func(t *testing.T) {
+		t.Parallel()
+		handler, _ := createTestGatewayHandler()
+
+		resp := handler.gatewayErrorResponse(ErrGatewayInvalidPoolID)
 
 		assert.Equal(t, quicwire.StatusInvalidArgument, resp.Status)
 	})

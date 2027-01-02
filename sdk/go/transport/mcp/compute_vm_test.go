@@ -17,11 +17,13 @@ import (
 	"encoding/json"
 	"reflect"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
@@ -273,6 +275,63 @@ func TestVMSnapshotAttestMethodsCallTheirTool(t *testing.T) {
 				t.Errorf("reply = %v, want %v", tt.reply, tt.want)
 			}
 		})
+	}
+}
+
+// Each paged log read calls its tool with a page argument and, for a
+// container, with both outputs named, so that the tool gives the first page
+// of the outputs asked for and not the end of the whole log.
+func TestLogPageMethodsCallTheirTool(t *testing.T) {
+	at := time.Date(2026, 1, 2, 3, 4, 5, 6, time.UTC)
+	const rendered = "2026-01-02T03:04:05.000000006Z"
+	tests := []struct {
+		name   string
+		method string
+		tool   string
+		req    proto.Message
+		args   map[string]interface{}
+	}{
+		{"VM first page", platformv1.ComputeService_ReadVMLogs_FullMethodName, "vm_logs",
+			&platformv1.ReadVMLogsRequest{Id: "vm-1"},
+			map[string]interface{}{"vm_id": "vm-1", "lines": float64(0)}},
+		{"VM every argument", platformv1.ComputeService_ReadVMLogs_FullMethodName, "vm_logs",
+			&platformv1.ReadVMLogsRequest{Id: "vm-1", Since: timestamppb.New(at), Until: timestamppb.New(at), Lines: 7, Cursor: "here"},
+			map[string]interface{}{"vm_id": "vm-1", "lines": float64(7), "since": rendered, "until": rendered, "cursor": "here"}},
+		{"container first page", platformv1.ComputeService_ReadContainerLogs_FullMethodName, "container_logs",
+			&platformv1.ReadContainerLogsRequest{Id: "c-1"},
+			map[string]interface{}{"id": "c-1", "lines": float64(0), "stdout": true, "stderr": true}},
+		{"container one output", platformv1.ComputeService_ReadContainerLogs_FullMethodName, "container_logs",
+			&platformv1.ReadContainerLogsRequest{Id: "c-1", Stderr: true, Cursor: "here"},
+			map[string]interface{}{"id": "c-1", "lines": float64(0), "stdout": false, "stderr": true, "cursor": "here"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reply := &platformv1.ReadLogsResponse{}
+			calls, err := invokePhase35(t, map[string]interface{}{tt.tool: map[string]interface{}{
+				"entries":     []interface{}{map[string]interface{}{"message": "one"}},
+				"next_cursor": "next", "end": true,
+			}}, tt.method, tt.req, reply)
+			if err != nil {
+				t.Fatalf("Invoke: %v", err)
+			}
+			if len(calls) != 1 || calls[0].Name != tt.tool || !reflect.DeepEqual(calls[0].Arguments, tt.args) {
+				t.Errorf("calls = %+v, want %s with %v", calls, tt.tool, tt.args)
+			}
+			if want := (&platformv1.ReadLogsResponse{
+				Entries: []*platformv1.LogEntry{{Message: "one"}}, NextCursor: "next", End: true,
+			}); !proto.Equal(reply, want) {
+				t.Errorf("reply = %v, want %v", reply, want)
+			}
+		})
+	}
+}
+
+// A log request of another type is refused before the call.
+func TestLogPageArgsRejectAnotherRequestType(t *testing.T) {
+	for method, entry := range logPageTools {
+		if _, err := entry.build(method)(&platformv1.StartVMRequest{}); err == nil {
+			t.Errorf("%s took a StartVMRequest", method)
+		}
 	}
 }
 

@@ -1,6 +1,6 @@
 # DNS — Using It
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Task-oriented guide for operators running the platform's authoritative DNS.
 > Internals are in [engineering.md](engineering.md).
 
@@ -128,7 +128,7 @@ or through the REST API, with a bearer token that has the permission
 curl -X POST https://localhost:8443/api/v1/dns/register \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"fqdn": "newhost.example.internal", "ip": "192.0.2.50"}'
+  -d '{"fqdn": "newhost.example.com", "ip": "203.0.113.60"}'
 ```
 
 ---
@@ -146,6 +146,10 @@ keys control it, and all three are off by default:
 
 Leave each one off unless you need it. [configuration.md](configuration.md)
 lists every key.
+
+A name inside one of the server's own zones needs only the master switch, but
+its address must fit the zone. The internal zone accepts only RFC 1918 IPv4
+addresses, and the public zone refuses them.
 
 DNSSEC signing keys are held in the platform's own key store. There is no
 setting to choose another one.
@@ -307,6 +311,11 @@ Subdomain expansion needs **both** an internal server and declared network
 zones. Configuring one without the other is refused at load rather than
 producing zones that resolve to nothing.
 
+**The service will not start, and the error mentions a configured zone.**
+A stored zone that cannot be decoded stops the start. The error names the
+configured zone and the ID of the stored one. The stored zone is left as it is
+and is not replaced by the configured one.
+
 **A record will not save and the type is rejected.**
 It is not one of the nine types you can write.
 
@@ -429,7 +438,7 @@ dig @127.0.0.1 -p 8053 example.com. DNSKEY         # signed?
 | A name in no platform zone gets an upstream answer or SERVFAIL | No zone found: the query goes to `forward` if forwarders are set (`ServeDNS`) | Expected; add the zone if it should be local |
 | A malformed name is not answered from a zone | `validateQuery` (`pkg/dns/parser.go`) failed; logged as `Invalid query` | Fix the query name |
 | Editing a zone in the configuration file changes nothing | `processZone` (`pkg/dns/plugin.go`) saves a configured zone only when it is not already stored | Change the stored zone through the API |
-| AXFR or IXFR gets REFUSED | Transfer disabled, or no matching TSIG key ([Zone transfer (AXFR)](engineering.md#zone-transfer-axfr)) | Read the `Refusing zone transfer` reason |
+| AXFR or IXFR gets REFUSED | Transfer disabled, no matching TSIG key, or a request signed with another algorithm than the key's ([Zone transfer (AXFR)](engineering.md#zone-transfer-axfr)) | Read the `Refusing zone transfer` reason |
 | Validating resolvers return SERVFAIL for a zone with a DS at its parent | Answers carry no signatures ([Signatures in answers](engineering.md#signatures-in-answers)) | Remove the DS at the parent |
 | A query for RRSIG returns expired signatures | Nothing re-signs on a schedule | Re-sign the zone ([Routine task: re-sign before signatures expire](#routine-task-re-sign-before-signatures-expire)) |
 | `nsupdate` has no effect | DNS UPDATE is not implemented ([Dynamic updates](engineering.md#dynamic-updates)) | Change records through the API |

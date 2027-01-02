@@ -1,0 +1,22 @@
+# Public surface guard cli-json-golden (docs/public-surface/surfaces.yaml).
+# The field names and types of each result platformctl prints with --output json and --output yaml from package pkg/cli/commands/conformance.
+# Written by the tests of pkg/cli/commands/surface with -update; review the diff.
+# build tags: codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
+
+print sdk/go/conformance/provider.Report
+
+result sdk/go/conformance/provider.Report: sdk/go/conformance/provider.Report
+
+type sdk/go/conformance/provider.Report
+  passed bool
+  passed_checks number
+  failed_checks number
+  skipped_checks number
+  results array of sdk/go/conformance/provider.Result
+
+type sdk/go/conformance/provider.Result
+  check string
+  description string
+  transport string
+  status string
+  reason string

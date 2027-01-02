@@ -33,7 +33,7 @@ func resolveLUKSAlgorithms(config *EncryptionConfig) (kdf, hash, substituted str
 	// every check must consult this rather than fips.IsEnabled() directly —
 	// mixing the two applies the restriction inconsistently, and a config-only
 	// --fips run would let SHA-1 through while a FIPS kernel rejected it.
-	fipsActive := config.FIPS || fips.IsEnabled()
+	fipsActive := config.FIPS || fips.KeyslotPolicyActive()
 
 	kdf = config.PBKDF
 	switch {

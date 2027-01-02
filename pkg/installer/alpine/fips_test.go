@@ -479,7 +479,7 @@ func TestFIPSInstaller_configureOpenSSLFIPS(t *testing.T) {
 
 		fipsInstaller := installer.(*FIPSInstaller)
 		// configureOpenSSLFIPS calls generateFIPSModuleConfig which requires fips.so
-		err = fipsInstaller.configureOpenSSLFIPS()
+		err = fipsInstaller.configureOpenSSLFIPS(context.Background())
 		if err == nil {
 			t.Error("expected error when fips module doesn't exist")
 		}
@@ -512,7 +512,7 @@ func TestFIPSInstaller_generateFIPSModuleConfig(t *testing.T) {
 		}
 
 		fipsInstaller := installer.(*FIPSInstaller)
-		err = fipsInstaller.generateFIPSModuleConfig()
+		err = fipsInstaller.generateFIPSModuleConfig(context.Background())
 		if err == nil {
 			t.Error("expected error for missing fips module")
 		}
@@ -534,7 +534,7 @@ func TestFIPSInstaller_generateFIPSModuleConfig(t *testing.T) {
 		}
 
 		fipsInstaller := installer.(*FIPSInstaller)
-		err = fipsInstaller.generateFIPSModuleConfig()
+		err = fipsInstaller.generateFIPSModuleConfig(context.Background())
 		if err == nil {
 			t.Error("expected error for nonexistent directory")
 		}

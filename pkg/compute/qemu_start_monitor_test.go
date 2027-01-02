@@ -192,3 +192,63 @@ func writeTestFile(t *testing.T, dir, name, content string, mode os.FileMode) st
 	require.NoError(t, os.WriteFile(path, []byte(content), mode))
 	return path
 }
+
+// selfEndedEmulator is a swtpm that has ended by itself whenever it is asked:
+// it never reports that it runs, and it refuses a second Start until Stop has
+// cleaned up after the first.
+type selfEndedEmulator struct {
+	*fakeEmulator
+}
+
+func (e *selfEndedEmulator) IsRunning() bool { return false }
+
+func (e *selfEndedEmulator) Stop() error {
+	if !e.running.CompareAndSwap(true, false) {
+		return swtpm.ErrNotRunning
+	}
+	return nil
+}
+
+// QEMU ends its swtpm when it quits, so the emulator is no longer running when
+// the exit of the machine is handled. The machine still starts again.
+func TestReboot_SWTPMEndedByItself(t *testing.T) {
+	orch, _, id, _ := newStartableMachine(t, VMSpec{})
+	inst := orch.instances[id]
+	tpm := &selfEndedEmulator{fakeEmulator: inst.swtpm.(*fakeEmulator)}
+	inst.swtpm = tpm
+	startMachine(t, orch, id)
+
+	require.NoError(t, Reboot(context.Background(), orch, id))
+
+	state, err := orch.GetState(context.Background(), id)
+	require.NoError(t, err)
+	assert.Equal(t, StateRunning, state)
+	require.NoError(t, orch.Stop(context.Background(), id))
+	assert.False(t, tpm.running.Load(), "the clean-up is done when Stop returns")
+}
+
+// Delete and Close clean up after a swtpm that ended by itself, and an emulator
+// with nothing to clean up is no error.
+func TestDeleteAndClose_SWTPMEndedByItself(t *testing.T) {
+	ctx := context.Background()
+	for name, verb := range map[string]func(*QEMUOrchestrator, string) error{
+		"delete": func(o *QEMUOrchestrator, id string) error { return o.Delete(ctx, id) },
+		"close":  func(o *QEMUOrchestrator, _ string) error { return o.Close() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			orch := newSWTPMTestOrchestrator(t, &fakeHost{})
+			instance, err := orch.Create(ctx, &entities.DeviceProfile{ID: 1, Name: "test-vm-ended"})
+			require.NoError(t, err)
+			inst := orch.instances[instance.ID]
+			tpm := &selfEndedEmulator{fakeEmulator: inst.swtpm.(*fakeEmulator)}
+			inst.swtpm = tpm
+			require.NoError(t, tpm.Start(ctx))
+			inst.swtpmStarted = true
+
+			require.NoError(t, verb(orch, instance.ID))
+
+			assert.False(t, tpm.running.Load())
+			require.NoError(t, inst.stopEmulator())
+		})
+	}
+}

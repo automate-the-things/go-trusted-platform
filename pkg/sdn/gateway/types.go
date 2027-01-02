@@ -227,7 +227,7 @@ type OverlayGatewayState struct {
 
 // EdgeGatewayState holds state specific to the edge service.
 type EdgeGatewayState struct {
-	// ConnectedDevices is the number of connected IoT/P2P devices.
+	// ConnectedDevices is the number of connected IoT devices.
 	ConnectedDevices int
 
 	// ActiveServices is the number of active edge services.
@@ -269,7 +269,7 @@ type GatewayNode struct {
 	// ID is a unique identifier for the gateway node.
 	ID string
 
-	// NodeID is the DHT node identifier.
+	// NodeID is the numeric identifier of the gateway node.
 	NodeID uint64
 
 	// Tier is the BGP speaker tier (backbone, datacenter, coordinator).
@@ -752,9 +752,6 @@ type EdgeConfig struct {
 
 	// ServiceDiscoveryEnabled enables service discovery.
 	ServiceDiscoveryEnabled bool `yaml:"service-discovery" json:"service_discovery" mapstructure:"service-discovery"`
-
-	// P2PEnabled enables peer-to-peer connectivity.
-	P2PEnabled bool `yaml:"p2p" json:"p2p" mapstructure:"p2p"`
 }
 
 // Validate checks if the edge configuration is valid.
@@ -768,9 +765,9 @@ func (c *EdgeConfig) Validate() error {
 	if c.MaxServices <= 0 {
 		return ErrConfigurationInvalid
 	}
-	// Peer-to-peer connectivity and service discovery are design only: a
-	// section that asks for them is refused rather than run without them.
-	if c.P2PEnabled || c.ServiceDiscoveryEnabled {
+	// Service discovery is design only: a section that asks for it is refused
+	// rather than run without it.
+	if c.ServiceDiscoveryEnabled {
 		return ErrConfigurationInvalid
 	}
 	_, port, err := net.SplitHostPort(c.Listen)
@@ -1270,8 +1267,8 @@ type LoadBalancerConfig struct {
 	// carries the load balancer tables.
 	Bridge string `yaml:"bridge,omitempty" json:"bridge,omitempty" mapstructure:"bridge"`
 
-	// HairpinPrefixes are the IPv4 client networks that share a segment
-	// with the backends. A connection from one of them to a VIP is
+	// HairpinPrefixes are the client networks, IPv4 and IPv6, that share a
+	// segment with the backends. A connection from one of them to a VIP is
 	// source-NATed to the VIP as well, so the backend replies through the
 	// gateway instead of straight to the client (which would drop a reply
 	// from an address it never connected to).
@@ -1286,7 +1283,7 @@ func (c *LoadBalancerConfig) ServiceHairpinPrefixes() ([]netip.Prefix, error) {
 	out := make([]netip.Prefix, 0, len(c.HairpinPrefixes))
 	for _, raw := range c.HairpinPrefixes {
 		prefix, err := netip.ParsePrefix(raw)
-		if err != nil || !prefix.Addr().Is4() {
+		if err != nil || prefix.Addr().Is4In6() {
 			return nil, loadbalancer.ErrInvalidHairpinPrefix
 		}
 		out = append(out, prefix)
@@ -1296,7 +1293,8 @@ func (c *LoadBalancerConfig) ServiceHairpinPrefixes() ([]netip.Prefix, error) {
 
 // VIPConfig defines one load-balanced virtual IP.
 type VIPConfig struct {
-	// Address is the virtual IPv4 address.
+	// Address is the virtual address, IPv4 or IPv6. A service with both is
+	// two VIPs.
 	Address string `yaml:"address" json:"address" mapstructure:"address"`
 
 	// Port is the virtual L4 port.
@@ -1314,7 +1312,7 @@ type VIPConfig struct {
 
 // BackendConfig defines one backend endpoint of a VIP.
 type BackendConfig struct {
-	// Address is the backend IPv4 address.
+	// Address is the backend address, of the VIP's IP version.
 	Address string `yaml:"address" json:"address" mapstructure:"address"`
 
 	// Port is the backend L4 port.
@@ -1401,7 +1399,7 @@ type GatewayConfig struct {
 	// ID is the gateway identifier.
 	ID string `yaml:"id" json:"id" mapstructure:"id"`
 
-	// NodeID is the DHT node identifier.
+	// NodeID is the numeric identifier of the gateway node.
 	NodeID uint64 `yaml:"node-id,omitempty" json:"node_id,omitempty" mapstructure:"node-id"`
 
 	// Tier is the BGP speaker tier name.
@@ -1424,7 +1422,7 @@ type GatewayConfig struct {
 	// Overlay is the overlay (VXLAN/EVPN) service configuration.
 	Overlay *OverlayServiceConfig `yaml:"overlay,omitempty" json:"overlay,omitempty" mapstructure:"overlay"`
 
-	// Edge is the edge (IoT/P2P) service configuration.
+	// Edge is the edge (IoT onboarding) service configuration.
 	Edge *EdgeConfig `yaml:"edge,omitempty" json:"edge,omitempty" mapstructure:"edge"`
 
 	// Firewall is the stateful firewall service configuration.
@@ -1443,6 +1441,9 @@ type GatewayConfig struct {
 
 	// PXE is the PXE boot server configuration.
 	PXE *PXEServiceConfig `yaml:"pxe,omitempty" json:"pxe,omitempty" mapstructure:"pxe"`
+
+	// Inspection is the traffic inspection service configuration.
+	Inspection *InspectionServiceConfig `yaml:"inspection,omitempty" json:"inspection,omitempty" mapstructure:"inspection"`
 
 	// LoadBalancer is the load balancer configuration.
 	LoadBalancer *LoadBalancerConfig `yaml:"load-balancer,omitempty" json:"load_balancer,omitempty" mapstructure:"load-balancer"`
@@ -1661,14 +1662,18 @@ func (c *GatewayConfig) HasEnabledServices() bool {
 }
 
 // EnabledServices lists the service sections this configuration enables,
-// in a fixed order: the OVS datapath services first (they gate out of the
-// base pipeline), then the host-programming services, then the sections
+// in a fixed order: rib, then the OVS datapath services (they gate out of
+// the base pipeline), then the host-programming services, then the sections
 // the gateway has no builder for. The registry keys off this list, so the
 // list and the builder table (handlers.go) are the two halves of one
 // contract: a section here without a builder is a typed refusal at Start.
 // It is exported so the process model's class table can be checked
 // against it: a section here with no process is one the supervisor cannot
 // start (#631 review).
+//
+// rib precedes every other service, not only tunnels and transit, whose routes
+// it writes: the first service of the datapath process starts that process, and
+// its tunnels wait there for rib. On the reverse stop rib outlives them all.
 //
 // Tunnels precede fhrp because a group may name a tunnel interface, so it
 // must exist before the speaker opens its socket and outlive it on the
@@ -1680,18 +1685,22 @@ func (c *GatewayConfig) EnabledServices() []string {
 			out = append(out, name)
 		}
 	}
+	tunnels := len(c.Tunnels) > 0 || len(c.RoutingUplinks) > 0
+	transit := c.BGP != nil || (c.Transit != nil && c.Transit.Enabled)
+	add(tunnels || transit, ServiceRIB)
 	add(c.Firewall != nil && c.Firewall.Enabled, ServiceFirewall)
 	add(c.NAT != nil && c.NAT.Enabled, ServiceNAT)
 	add(c.LoadBalancer != nil && c.LoadBalancer.Enabled, ServiceLoadBalancer)
 	add(c.NAT64 != nil && c.NAT64.Enabled, ServiceNAT64)
 	add(c.HostFW != nil && c.HostFW.Enabled, ServiceHostFW)
-	add(len(c.Tunnels) > 0 || len(c.RoutingUplinks) > 0, ServiceTunnels)
+	add(tunnels, ServiceTunnels)
 	add(c.FHRP != nil && c.FHRP.Enabled, ServiceFHRP)
-	add(c.BGP != nil || (c.Transit != nil && c.Transit.Enabled), ServiceTransit)
+	add(transit, ServiceTransit)
 	add(c.Overlay != nil && c.Overlay.Enabled, ServiceOverlay)
 	add(c.Edge != nil && c.Edge.Enabled, ServiceEdge)
 	add(c.DHCP != nil && c.DHCP.Enabled, ServiceDHCP)
 	add(c.PXE != nil && c.PXE.Enabled, ServicePXE)
+	add(c.Inspection != nil && c.Inspection.Enabled, ServiceInspection)
 	add(c.ManagementVPN != nil && c.ManagementVPN.Enabled, ServiceManagementVPN)
 	// The WireGuard plane runs in its own `wireguard` process (ruling 942),
 	// enabled with the management VPN whenever its data-planes offer

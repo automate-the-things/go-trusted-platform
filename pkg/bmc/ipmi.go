@@ -127,8 +127,9 @@ type ipmiClient struct {
 	// Service.clientFor hands one client to every caller of a profile.
 	openMu sync.Mutex
 
-	// renewMu serialises replacing an unusable session (renewSession). It
-	// is taken before opMu and openMu and never while either is held.
+	// renewMu serialises pinning the session (acquire) with replacing an
+	// unusable one (renewSession). It is taken before opMu and openMu and
+	// never while either is held.
 	renewMu sync.Mutex
 
 	// opMu is the lifecycle lock: every operation holds it for reading
@@ -171,8 +172,8 @@ func newIPMIClient(config *Config, logger *slog.Logger) *ipmiClient {
 // Concurrent first callers serialise on openMu so exactly one session is
 // opened and every caller sees it. closed is re-checked under the lock so
 // a caller that raced with Close never stores a session Close will not
-// see.
-func (c *ipmiClient) ensureOpen() error {
+// see. Opening stops when ctx ends; an open session does not depend on it.
+func (c *ipmiClient) ensureOpen(ctx context.Context) error {
 	if c.closed.Load() {
 		return ErrClientClosed{}
 	}
@@ -184,7 +185,7 @@ func (c *ipmiClient) ensureOpen() error {
 	if c.session != nil {
 		return nil
 	}
-	session, err := c.newSession()
+	session, err := c.newSession(ctx)
 	if err != nil {
 		return ErrConnectionFailed{Address: c.config.Endpoint(), Cause: err}
 	}
@@ -197,11 +198,16 @@ func (c *ipmiClient) ensureOpen() error {
 // the lifecycle read lock and re-checks under it that the client is still
 // open. The returned release must be deferred by the operation; c.session
 // is stable until then.
-func (c *ipmiClient) acquire() (release func(), err error) {
-	if err := c.ensureOpen(); err != nil {
+//
+// renewMu is held until the read lock is taken, so no other caller can
+// abandon the session between the check that it is usable and the pin.
+func (c *ipmiClient) acquire(ctx context.Context) (release func(), err error) {
+	c.renewMu.Lock()
+	defer c.renewMu.Unlock()
+	if err := c.ensureOpen(ctx); err != nil {
 		return nil, err
 	}
-	if err := c.renewSession(); err != nil {
+	if err := c.renewSession(ctx); err != nil {
 		return nil, err
 	}
 	c.opMu.RLock()
@@ -210,6 +216,29 @@ func (c *ipmiClient) acquire() (release func(), err error) {
 		return nil, ErrClientClosed{}
 	}
 	return c.opMu.RUnlock, nil
+}
+
+// maxSessionAttempts bounds how often an operation runs when other callers
+// keep losing the session it was about to use.
+const maxSessionAttempts = 3
+
+// sessionLost reports that err is a command refused unsent on a lost session.
+func sessionLost(err error) bool {
+	return errors.As(err, new(errSessionLost))
+}
+
+// retryUnsent runs op, and runs it again when one of its commands was refused
+// unsent because the session was lost; op acquires, so it gets a new session.
+// A command that was sent and not answered is never the reason to run op
+// again. The commands an operation completed before the refusal are repeated,
+// so an operation of several commands must be safe to repeat.
+func retryUnsent[T any](op func() (T, error)) (T, error) {
+	for attempt := 1; ; attempt++ {
+		result, err := op()
+		if attempt == maxSessionAttempts || !sessionLost(err) {
+			return result, err
+		}
+	}
 }
 
 // renewSession replaces the session when it can no longer carry commands: the
@@ -221,14 +250,15 @@ func (c *ipmiClient) acquire() (release func(), err error) {
 // renewMu, so the operations in flight drain; an open console keeps its
 // session, and so does an operation that outlasts sessionDrainTimeout. No
 // command is sent again: the operation that lost the session has already
-// returned its error. The caller must not hold opMu.
-func (c *ipmiClient) renewSession() error {
-	c.renewMu.Lock()
-	defer c.renewMu.Unlock()
+// returned its error. The caller holds renewMu and must not hold opMu.
+func (c *ipmiClient) renewSession(ctx context.Context) error {
 	if c.unusableSession() == nil {
 		return nil
 	}
-	if !c.lockIdle() {
+	if !c.lockIdle(ctx) {
+		if err := ctx.Err(); err != nil {
+			return ErrConnectionFailed{Address: c.config.Endpoint(), Cause: err}
+		}
 		return nil
 	}
 	defer c.opMu.Unlock()
@@ -238,14 +268,15 @@ func (c *ipmiClient) renewSession() error {
 	}
 	// Release the old session first: a BMC has few session slots.
 	old.abandon()
-	session, err := c.newSession()
-	if err != nil {
-		// The abandoned session stays in place and stays unusable, so the
-		// next operation tries again.
-		return ErrConnectionFailed{Address: c.config.Endpoint(), Cause: err}
-	}
+	session, err := c.newSession(ctx)
 	c.openMu.Lock()
 	defer c.openMu.Unlock()
+	if err != nil {
+		// Drop the abandoned session, so that no operation can pin it and
+		// the next one opens a session in ensureOpen.
+		c.session = nil
+		return ErrConnectionFailed{Address: c.config.Endpoint(), Cause: err}
+	}
 	c.session = session
 	return nil
 }
@@ -263,16 +294,22 @@ func (c *ipmiClient) unusableSession() replaceableSession {
 
 // lockIdle takes opMu for writing once no operation is in flight. It reports
 // false, holding nothing, when the client is closing, when a console holds the
-// session, or when the operations do not end within sessionDrainTimeout. It
-// polls instead of blocking in Lock, because a blocked Lock would stop new
-// readers for as long as a console stays open.
-func (c *ipmiClient) lockIdle() bool {
+// session, when ctx ends, or when the operations do not end within
+// sessionDrainTimeout. It polls instead of blocking in Lock, because a blocked
+// Lock would stop new readers for as long as a console stays open.
+func (c *ipmiClient) lockIdle(ctx context.Context) bool {
 	deadline := time.Now().Add(sessionDrainTimeout)
+	poll := time.NewTicker(sessionDrainPoll)
+	defer poll.Stop()
 	for !c.opMu.TryLock() {
 		if c.closed.Load() || c.consoleActive() || time.Now().After(deadline) {
 			return false
 		}
-		time.Sleep(sessionDrainPoll)
+		select {
+		case <-poll.C:
+		case <-ctx.Done():
+			return false
+		}
 	}
 	return true
 }
@@ -293,76 +330,62 @@ func (c *ipmiClient) acquireRedfish() (release func(), err error) {
 
 // newSession opens a fresh RMCP+ session through openSession, or the
 // production rmcpSession when none is injected.
-func (c *ipmiClient) newSession() (ipmiSession, error) {
+func (c *ipmiClient) newSession(ctx context.Context) (ipmiSession, error) {
 	if c.openSession != nil {
-		return c.openSession(context.Background(), c.config, c.logger)
+		return c.openSession(ctx, c.config, c.logger)
 	}
 	session := newRMCPSession(c.config, c.logger)
-	if err := session.Open(context.Background()); err != nil {
+	if err := session.Open(ctx); err != nil {
 		return nil, err
 	}
 	return session, nil
 }
 
 // PowerOn powers on the system via IPMI chassis control.
-func (c *ipmiClient) PowerOn(_ context.Context) error {
-	release, acqErr := c.acquire()
-	if acqErr != nil {
-		return acqErr
-	}
-	defer release()
-	_, err := c.session.Send(netFnChassis, cmdChassisControl, []byte{chassisControlPowerUp})
-	if err != nil {
-		return ErrPowerOperation{Operation: "on", Cause: err}
-	}
-	return nil
+func (c *ipmiClient) PowerOn(ctx context.Context) error {
+	return c.chassisControl(ctx, "on", chassisControlPowerUp)
 }
 
 // PowerOff powers off the system via IPMI chassis control.
-func (c *ipmiClient) PowerOff(_ context.Context) error {
-	release, acqErr := c.acquire()
-	if acqErr != nil {
-		return acqErr
-	}
-	defer release()
-	_, err := c.session.Send(netFnChassis, cmdChassisControl, []byte{chassisControlPowerDown})
-	if err != nil {
-		return ErrPowerOperation{Operation: "off", Cause: err}
-	}
-	return nil
+func (c *ipmiClient) PowerOff(ctx context.Context) error {
+	return c.chassisControl(ctx, "off", chassisControlPowerDown)
 }
 
 // PowerReset performs a hard reset via IPMI chassis control.
-func (c *ipmiClient) PowerReset(_ context.Context) error {
-	release, acqErr := c.acquire()
-	if acqErr != nil {
-		return acqErr
-	}
-	defer release()
-	_, err := c.session.Send(netFnChassis, cmdChassisControl, []byte{chassisControlHardReset})
-	if err != nil {
-		return ErrPowerOperation{Operation: "reset", Cause: err}
-	}
-	return nil
+func (c *ipmiClient) PowerReset(ctx context.Context) error {
+	return c.chassisControl(ctx, "reset", chassisControlHardReset)
 }
 
 // PowerCycle power cycles the system via IPMI chassis control.
-func (c *ipmiClient) PowerCycle(_ context.Context) error {
-	release, acqErr := c.acquire()
-	if acqErr != nil {
-		return acqErr
-	}
-	defer release()
-	_, err := c.session.Send(netFnChassis, cmdChassisControl, []byte{chassisControlPowerCycle})
-	if err != nil {
-		return ErrPowerOperation{Operation: "cycle", Cause: err}
-	}
-	return nil
+func (c *ipmiClient) PowerCycle(ctx context.Context) error {
+	return c.chassisControl(ctx, "cycle", chassisControlPowerCycle)
+}
+
+// chassisControl sends one Chassis Control command; operation names it in the
+// error.
+func (c *ipmiClient) chassisControl(ctx context.Context, operation string, control byte) error {
+	_, err := retryUnsent(func() (struct{}, error) {
+		release, acqErr := c.acquire(ctx)
+		if acqErr != nil {
+			return struct{}{}, acqErr
+		}
+		defer release()
+		if _, err := c.session.Send(netFnChassis, cmdChassisControl, []byte{control}); err != nil {
+			return struct{}{}, ErrPowerOperation{Operation: operation, Cause: err}
+		}
+		return struct{}{}, nil
+	})
+	return err
 }
 
 // PowerStatus returns the current power state by querying IPMI chassis status.
-func (c *ipmiClient) PowerStatus(_ context.Context) (PowerState, error) {
-	release, acqErr := c.acquire()
+func (c *ipmiClient) PowerStatus(ctx context.Context) (PowerState, error) {
+	return retryUnsent(func() (PowerState, error) { return c.powerStatusOnce(ctx) })
+}
+
+// powerStatusOnce is one attempt of PowerStatus.
+func (c *ipmiClient) powerStatusOnce(ctx context.Context) (PowerState, error) {
+	release, acqErr := c.acquire(ctx)
 	if acqErr != nil {
 		return PowerStateUnknown, acqErr
 	}
@@ -397,10 +420,18 @@ func (c *ipmiClient) PowerStatus(_ context.Context) (PowerState, error) {
 //  3. Best-effort Redfish reinforcement for every other case (non-Supermicro,
 //     or a non-OEM-routable device on Supermicro).
 func (c *ipmiClient) SetBootDevice(ctx context.Context, device BootDevice, persistent bool) error {
+	_, err := retryUnsent(func() (struct{}, error) {
+		return struct{}{}, c.setBootDeviceOnce(ctx, device, persistent)
+	})
+	return err
+}
+
+// setBootDeviceOnce is one attempt of SetBootDevice.
+func (c *ipmiClient) setBootDeviceOnce(ctx context.Context, device BootDevice, persistent bool) error {
 	if !device.IsValid() {
 		return ErrInvalidBootDevice{Device: string(device)}
 	}
-	release, acqErr := c.acquire()
+	release, acqErr := c.acquire(ctx)
 	if acqErr != nil {
 		return acqErr
 	}
@@ -478,7 +509,16 @@ func (c *ipmiClient) SetBootDevice(ctx context.Context, device BootDevice, persi
 	// views, and only the Redfish PATCH None/Disabled clears it, so the
 	// clear always continues to the reinforcement below.
 	var oemErr error
-	q := quirks.ResolveIdentity(c.hardwareIdentity(ctx))
+	id, idErr := c.hardwareIdentityLocked(ctx)
+	if sessionLost(idErr) {
+		// The vendor is unknown only because the question was not sent, so
+		// the OEM override cannot be skipped as not needed.
+		if device != BootDeviceNone {
+			return ErrBootDevice{Device: string(device), Cause: idErr}
+		}
+		oemErr = idErr
+	}
+	q := quirks.ResolveIdentity(id)
 	if q.BootOverrideStrategy == smcOEMBackendName {
 		if _, routable := smcOEMBootDeviceCode(device); routable {
 			oemErr = sendSmcOEMBootOverride(c.session, c.logger, device, persistent)
@@ -542,8 +582,13 @@ func clearBootOverrideResult(device BootDevice, flagsErr, oemErr, rfErr error) e
 }
 
 // GetBootDevice returns the current boot device override via IPMI Get System Boot Options.
-func (c *ipmiClient) GetBootDevice(_ context.Context) (BootDevice, error) {
-	release, acqErr := c.acquire()
+func (c *ipmiClient) GetBootDevice(ctx context.Context) (BootDevice, error) {
+	return retryUnsent(func() (BootDevice, error) { return c.getBootDeviceOnce(ctx) })
+}
+
+// getBootDeviceOnce is one attempt of GetBootDevice.
+func (c *ipmiClient) getBootDeviceOnce(ctx context.Context) (BootDevice, error) {
+	release, acqErr := c.acquire(ctx)
 	if acqErr != nil {
 		return BootDeviceNone, acqErr
 	}
@@ -586,13 +631,6 @@ func parseDeviceIDManufacturer(devResp []byte) (uint32, bool) {
 	return uint32(devResp[6]) | uint32(devResp[7])<<8 | uint32(devResp[8])<<16, true
 }
 
-// manufacturerName returns the lowercase quirks-registry vendor string
-// for this BMC — the Manufacturer field of hardwareIdentity — or "" for an
-// unknown vendor or an unanswered BMC.
-func (c *ipmiClient) manufacturerName(ctx context.Context) string {
-	return c.hardwareIdentity(ctx).Manufacturer
-}
-
 // HardwareIdentity returns the quirks identity this BMC exposes over IPMI
 // alone — no Redfish, no TLS, which is exactly the path that must keep
 // working on an already-provisioned X10 in the field: the vendor from the
@@ -615,7 +653,12 @@ func (c *ipmiClient) manufacturerName(ctx context.Context) string {
 // which already hold the read lock, do not recurse into it — a recursive
 // RLock deadlocks against a waiting Close.
 func (c *ipmiClient) HardwareIdentity(ctx context.Context) (quirks.Identity, error) {
-	release, acqErr := c.acquire()
+	return retryUnsent(func() (quirks.Identity, error) { return c.hardwareIdentityOnce(ctx) })
+}
+
+// hardwareIdentityOnce is one attempt of HardwareIdentity.
+func (c *ipmiClient) hardwareIdentityOnce(ctx context.Context) (quirks.Identity, error) {
+	release, acqErr := c.acquire(ctx)
 	if acqErr != nil {
 		return quirks.Identity{}, acqErr
 	}
@@ -669,9 +712,9 @@ func (c *ipmiClient) hardwareIdentity(ctx context.Context) quirks.Identity {
 // with an unknown IANA number, a completion code that says the FRU does
 // not exist, or FRU content that does not decode — is a definitive answer
 // and yields a nil error (see definitiveIPMIError).
-func (c *ipmiClient) resolveHardwareIdentity(_ context.Context) (quirks.Identity, error) {
+func (c *ipmiClient) resolveHardwareIdentity(ctx context.Context) (quirks.Identity, error) {
 	var id quirks.Identity
-	if err := c.ensureOpen(); err != nil {
+	if err := c.ensureOpen(ctx); err != nil {
 		return id, err
 	}
 	devResp, err := c.session.Send(netFnApp, cmdGetDeviceID, nil)
@@ -727,6 +770,8 @@ func definitiveIPMIError(err error) bool {
 
 // ensureRedfishClient lazily creates a Redfish client for virtual media operations.
 // Uses the same BMC address and credentials but connects via HTTPS (port 443).
+// A config with a nonstandard IPMI port is refused before any connection:
+// port 443 may be another controller's (see checkAlternatePort).
 // The TLSProvider from the parent IPMI config is carried over so all Redfish
 // connections use the same class-BMC trust resolver as the IPMI client itself.
 // When no provider is set, BuildTLSConfig falls back to system roots (TLS 1.3 only)
@@ -740,9 +785,12 @@ func (c *ipmiClient) ensureRedfishClient() error {
 	if c.redfishClient != nil {
 		return nil
 	}
+	if err := checkAlternatePort(c.config, redfishProbePort); err != nil {
+		return err
+	}
 	redfishConfig := &Config{
 		Address:  c.config.Address,
-		Port:     443,
+		Port:     redfishProbePort,
 		Username: c.config.Username,
 		Password: c.config.Password,
 		Protocol: ProtocolRedfish,
@@ -817,18 +865,30 @@ func (c *ipmiClient) UnmountVirtualMedia(ctx context.Context) error {
 }
 
 // VirtualMediaStatus returns virtual media status via Redfish.
-// Falls back to a default "not mounted" status if Redfish is unavailable.
+// Falls back to a default "not mounted" status if Redfish is unavailable. A
+// controller that refuses TLS 1.3 is an error (ErrTLS13Required), and so is a
+// nonstandard IPMI port, whose Redfish service is not known (ErrInvalidConfig,
+// see checkAlternatePort): the media state is unknown, not unmounted.
 func (c *ipmiClient) VirtualMediaStatus(ctx context.Context) (*VirtualMediaInfo, error) {
 	if c.closed.Load() {
 		return nil, ErrClientClosed{}
 	}
 	release, acqErr := c.acquireRedfish()
 	if acqErr != nil {
+		if refused, ok := tls13Refused(acqErr); ok {
+			return nil, ErrVirtualMedia{Operation: "status", Cause: refused}
+		}
+		if err := checkAlternatePort(c.config, redfishProbePort); err != nil {
+			return nil, err
+		}
 		return &VirtualMediaInfo{Mounted: false}, nil
 	}
 	defer release()
 	info, err := c.redfishClient.VirtualMediaStatus(ctx)
 	if err != nil {
+		if refused, ok := tls13Refused(err); ok {
+			return nil, ErrVirtualMedia{Operation: "status", Cause: refused}
+		}
 		c.logger.Debug("bmc: redfish virtual media status failed, returning default", "error", err)
 		return &VirtualMediaInfo{Mounted: false}, nil
 	}
@@ -837,8 +897,13 @@ func (c *ipmiClient) VirtualMediaStatus(ctx context.Context) (*VirtualMediaInfo,
 
 // GetSensors reads sensor data from the BMC via the SDR repository and
 // individual sensor reading commands.
-func (c *ipmiClient) GetSensors(_ context.Context) ([]SensorReading, error) {
-	release, acqErr := c.acquire()
+func (c *ipmiClient) GetSensors(ctx context.Context) ([]SensorReading, error) {
+	return retryUnsent(func() ([]SensorReading, error) { return c.getSensorsOnce(ctx) })
+}
+
+// getSensorsOnce is one attempt of GetSensors.
+func (c *ipmiClient) getSensorsOnce(ctx context.Context) ([]SensorReading, error) {
+	release, acqErr := c.acquire(ctx)
 	if acqErr != nil {
 		return nil, acqErr
 	}
@@ -849,8 +914,14 @@ func (c *ipmiClient) GetSensors(_ context.Context) ([]SensorReading, error) {
 	}
 	sensors := make([]SensorReading, 0, len(records))
 	for i := range records {
+		if err := ctx.Err(); err != nil {
+			return nil, ErrSensorRead{Cause: err}
+		}
 		rec := &records[i]
 		reading, err := c.readSensor(rec.SensorNumber)
+		if sessionLost(err) {
+			return nil, ErrSensorRead{Cause: err}
+		}
 		if err != nil {
 			c.logger.Debug("bmc: sensor read failed",
 				slog.String("sensor", rec.Name),
@@ -870,9 +941,32 @@ func (c *ipmiClient) GetSensors(_ context.Context) ([]SensorReading, error) {
 	return sensors, nil
 }
 
-// GetSystemInfo returns system identification from IPMI Device ID and FRU data.
-func (c *ipmiClient) GetSystemInfo(_ context.Context) (*SystemInfo, error) {
-	release, acqErr := c.acquire()
+// GetSystemInfo returns system identification from IPMI Device ID and FRU data,
+// and the health of the machine from its sensors.
+func (c *ipmiClient) GetSystemInfo(ctx context.Context) (*SystemInfo, error) {
+	info, err := retryUnsent(func() (*SystemInfo, error) { return c.getSystemInfoOnce(ctx) })
+	if err != nil {
+		return nil, err
+	}
+	info.Health = c.sensorHealth(ctx)
+	return info, nil
+}
+
+// sensorHealth returns the worst status among the sensor readings, or
+// healthUnknown when the sensors cannot be read before ctx ends.
+func (c *ipmiClient) sensorHealth(ctx context.Context) string {
+	readings, err := c.GetSensors(ctx)
+	if err != nil {
+		c.logger.Debug("bmc: sensor read failed, machine health unknown",
+			slog.String("error", err.Error()))
+		return healthUnknown
+	}
+	return worstSensorHealth(readings)
+}
+
+// getSystemInfoOnce is one attempt of GetSystemInfo.
+func (c *ipmiClient) getSystemInfoOnce(ctx context.Context) (*SystemInfo, error) {
+	release, acqErr := c.acquire(ctx)
 	if acqErr != nil {
 		return nil, acqErr
 	}
@@ -919,6 +1013,9 @@ func (c *ipmiClient) GetSystemInfo(_ context.Context) (*SystemInfo, error) {
 
 	// Get power state.
 	resp, err := c.session.Send(netFnChassis, cmdChassisStatus, nil)
+	if sessionLost(err) {
+		return nil, ErrInventory{Cause: err}
+	}
 	if err == nil && len(resp) >= 1 {
 		if resp[0]&0x01 != 0 {
 			info.PowerState = PowerStateOn
@@ -957,7 +1054,12 @@ func (c *ipmiClient) GetSystemInfo(_ context.Context) (*SystemInfo, error) {
 // before tearing the session down, and a console closed by its owner
 // releases the pin itself.
 func (c *ipmiClient) Console(ctx context.Context) (*SOLSession, error) {
-	release, acqErr := c.acquire()
+	return retryUnsent(func() (*SOLSession, error) { return c.consoleOnce(ctx) })
+}
+
+// consoleOnce is one attempt of Console.
+func (c *ipmiClient) consoleOnce(ctx context.Context) (*SOLSession, error) {
+	release, acqErr := c.acquire(ctx)
 	if acqErr != nil {
 		return nil, acqErr
 	}
@@ -1127,7 +1229,108 @@ func (c *ipmiClient) Close() error {
 	return consoleErr
 }
 
-// readSDRRepository reads all Full Sensor Records (type 0x01) from the SDR repository.
+// errSDRWalkStalled indicates a Get SDR walk whose next record id was already
+// read: the BMC would loop forever, and the records read so far need not be
+// the whole repository.
+type errSDRWalkStalled struct {
+	recordID uint16
+	read     int
+}
+
+func (e errSDRWalkStalled) Error() string {
+	return fmt.Sprintf("bmc: SDR walk stalled: record %d was offered again after %d reads", e.recordID, e.read)
+}
+
+// errGetSDR indicates that a record of the SDR repository could not be read,
+// so the records read before it are not the whole repository.
+type errGetSDR struct {
+	recordID uint16
+	cause    error
+}
+
+func (e errGetSDR) Error() string {
+	return fmt.Sprintf("bmc: get SDR record %d: %v", e.recordID, e.cause)
+}
+
+func (e errGetSDR) Unwrap() error { return e.cause }
+
+const (
+	// completionCannotReturnLength is the completion code with which a
+	// controller refuses to send as many bytes as were asked for (IPMI 2.0
+	// Table 5-2, "cannot return number of requested data bytes").
+	completionCannotReturnLength = 0xCA
+
+	// sdrReadChunkSize is the first length asked for when a controller
+	// cannot send a whole SDR record; it is halved when still refused.
+	sdrReadChunkSize = 16
+
+	// sdrHeaderSize is the length of the SDR record header, whose last byte
+	// counts the bytes after it.
+	sdrHeaderSize = 5
+
+	// sdrMaxOffset is the last offset a Get SDR request can name.
+	sdrMaxOffset = 0xFF
+)
+
+// getSDR sends one Get SDR request. The answer is the id of the next record
+// (2 bytes) and the bytes read.
+func (c *ipmiClient) getSDR(reservationID, recordID uint16, offset, count uint8) ([]byte, error) {
+	req := make([]byte, 6)
+	binary.LittleEndian.PutUint16(req[0:2], reservationID)
+	binary.LittleEndian.PutUint16(req[2:4], recordID)
+	req[4] = offset
+	req[5] = count
+	return c.session.Send(netFnStorage, cmdGetSDR, req)
+}
+
+// readSDRRecord reads one SDR record with a single request, or in parts when
+// the controller answers that it cannot send that many bytes. The result has
+// the form of a whole-record answer: the next record id, then the record.
+func (c *ipmiClient) readSDRRecord(reservationID, recordID uint16) ([]byte, error) {
+	resp, err := c.getSDR(reservationID, recordID, 0, 0xFF)
+	if !lengthRefused(err) {
+		return resp, err
+	}
+	var next, record []byte
+	total, chunk := sdrHeaderSize, sdrReadChunkSize
+	for len(record) < total {
+		if len(record) > sdrMaxOffset {
+			return nil, ErrSDRParse{Reason: fmt.Sprintf("record of %d bytes is too long to read in parts", total)}
+		}
+		count := min(chunk, total-len(record))
+		part, err := c.getSDR(reservationID, recordID, uint8(len(record)), uint8(count))
+		if lengthRefused(err) && count > 1 {
+			chunk = count / 2
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if len(part) < 3 {
+			// No data: asking again would not end.
+			return nil, ErrSDRResponseTooShort{Operation: "get SDR part", Length: len(part), Expected: 3}
+		}
+		if next == nil {
+			next = part[:2:2]
+		}
+		data := part[2:]
+		record = append(record, data[:min(count, len(data))]...)
+		if len(record) >= sdrHeaderSize {
+			total = sdrHeaderSize + int(record[sdrHeaderSize-1])
+		}
+	}
+	return append(next, record...), nil
+}
+
+// lengthRefused reports that the controller refused a read for its length.
+func lengthRefused(err error) bool {
+	var completion ErrCompletionCode
+	return errors.As(err, &completion) && completion.Code == completionCannotReturnLength
+}
+
+// readSDRRepository reads all Full Sensor Records (type 0x01) from the SDR
+// repository. An error while a record is read is returned: the records before
+// it are not the whole repository.
 func (c *ipmiClient) readSDRRepository() ([]sdrFullSensorRecord, error) {
 	// Get SDR Repository Info to learn record count.
 	infoResp, err := c.session.Send(netFnStorage, cmdGetSDRRepositoryInfo, nil)
@@ -1154,22 +1357,17 @@ func (c *ipmiClient) readSDRRepository() ([]sdrFullSensorRecord, error) {
 
 	records := make([]sdrFullSensorRecord, 0, recordCount)
 	nextRecordID := uint16(0x0000)
+	visited := make(map[uint16]struct{}, recordCount)
 
 	for nextRecordID != 0xFFFF {
-		// Read entire SDR record. Requesting 0xFF bytes gets the full record.
-		getReq := make([]byte, 6)
-		binary.LittleEndian.PutUint16(getReq[0:2], reservationID)
-		binary.LittleEndian.PutUint16(getReq[2:4], nextRecordID)
-		getReq[4] = 0    // Offset
-		getReq[5] = 0xFF // Read all bytes
+		if _, repeated := visited[nextRecordID]; repeated {
+			return nil, errSDRWalkStalled{recordID: nextRecordID, read: len(visited)}
+		}
+		visited[nextRecordID] = struct{}{}
 
-		getResp, err := c.session.Send(netFnStorage, cmdGetSDR, getReq)
+		getResp, err := c.readSDRRecord(reservationID, nextRecordID)
 		if err != nil {
-			// Some BMCs reject 0xFF reads. Stop iteration on error.
-			c.logger.Debug("bmc: get SDR failed, stopping iteration",
-				slog.Uint64("record_id", uint64(nextRecordID)),
-				slog.String("error", err.Error()))
-			break
+			return nil, errGetSDR{recordID: nextRecordID, cause: err}
 		}
 
 		if len(getResp) < 2 {
