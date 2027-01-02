@@ -283,7 +283,7 @@ shape's `400` on `ek_cert`.
 | Route | Served on | Caller |
 |---|---|---|
 | `POST /api/v1/device/templates/{id}/create-profile` | The full listener | An admin client certificate with scope `device:write`. The seeder presents the firstboot admin bundle (`SeederParams.ClientCertificate`) |
-| `POST /api/v1/platform/devices/templates` | The full listener and the daemon's REST listener | On the full listener an administrator: `401` without a credential, `403` without the administrator role. On the daemon's REST listener a credential with scope `device:write`. The seeder's call |
+| `POST /api/v1/platform/devices/templates` | The full listener and the daemon's REST listener | On the full listener the system administrator's client certificate, or an administrator's token: `401` without a credential, `403` without the administrator role or, for a token that carries scopes, without `device:write`. A token sent beside the certificate is judged as a token. On the daemon's REST listener a credential with scope `device:write`. The seeder's call |
 | `POST /api/v1/platform/devices/templates/{id}/create-profile` | The full listener and the daemon's REST listener | As above. The seeder does not call it |
 | `GET /api/v1/platform/devices/config` | A `surface: provisioning` listener only | A machine still booting, which holds no credential |
 

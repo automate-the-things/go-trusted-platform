@@ -1122,6 +1122,7 @@ rather than silently ignored.
 | `templates` | map role→path | — | Missing role means the node is skipped at profile creation with a warning |
 | `iso_path` | string | — | Required when any installing node uses `virtual-media` |
 | `backups_dir` | string | `backups` beside `bootstrap.yaml` | A relative path is resolved against `bootstrap.yaml`'s directory and `~` is expanded, both at load |
+| `admin_bundle_dir` | string | — | Directory with the system administrator's `admin.crt` and `admin.key`, which the seeder presents to the control plane (`LoadAdminCertificate`). The control plane writes the bundle on its first boot; the operator copies both files here, each moved into place complete. The seed phase waits for them for the post-install health timeout (`adminCertificate`). Without the directory the seeder presents nothing and the control plane answers `401`. The path is resolved like `backups_dir` |
 | `nodes[].hostname` | string | **required** | |
 | `nodes[].role` | string | **required** | |
 | `nodes[].macs` (legacy `mac`) | list/string | — | The scalar form is migrated automatically and merged into the slice |
@@ -1355,10 +1356,13 @@ Recorded because a reader will otherwise assume they are covered.
    none (`TestSeeder_SetsEKFirstUse`, `TestSeeder_NodeWithEK_NoFirstUse`).
    The provisioning client's `/api/v1/platform/devices/templates/{id}/create-profile`
    refuses `ek_cert` (`TestSeederContract_CreateProfile_EKCertRefused`). The seed
-   therefore needs the admin client certificate
-   (`SeederParams.ClientCertificate`) to carry the `device:write` scope. The
-   orchestrator does not set that field yet (`seedTemplatesWithSeeder`), so
-   the seeder it builds presents no client certificate.
+   therefore needs the system administrator's client certificate
+   (`SeederParams.ClientCertificate`). `seedTemplatesWithSeeder` reads it from
+   `admin_bundle_dir`; nothing carries the bundle from the control plane to
+   that directory, so the operator copies it. The full listener takes the
+   certificate on the seeder's three routes only, with the scope
+   `device:write` (`seederGated`, `TestSeederGate_SeedsWithTheAdminBundle`,
+   `TestSeederGate_RefusesEveryOtherCaller`).
 9. **No BMC returns the host TPM's EK.** The Redfish and IPMI clients answer
     `bmc.ErrEKNotExposed` without a request (Redfish `TrustedModules` has no
     certificate); only `ek_cert` / `ek_cert_file` supply one.

@@ -124,6 +124,14 @@ type BootstrapConfig struct {
 	// exposing it here lets operators configure the path in bootstrap.yaml
 	// today.
 	BackupsDir string `yaml:"backups_dir,omitempty"`
+
+	// AdminBundleDir is the directory holding the system administrator's
+	// client certificate and key (admin.crt, admin.key) the seeder presents
+	// to the control plane. The control plane creates them on its first boot,
+	// so they may arrive while the run is under way; the seed phase waits for
+	// them. Resolved like BackupsDir. Empty presents no certificate, and a
+	// control plane that gates its device routes refuses the seed.
+	AdminBundleDir string `yaml:"admin_bundle_dir,omitempty"`
 }
 
 // TemplatePath returns the filesystem path of the template configured for
@@ -1199,7 +1207,7 @@ func LoadBootstrapConfig(path string) (*BootstrapConfig, error) {
 		config.BackupsDir = defaultBackupsDir
 	}
 	for _, p := range []*string{
-		&config.BackupsDir, &config.Deployer.NetbootMediaDir,
+		&config.BackupsDir, &config.AdminBundleDir, &config.Deployer.NetbootMediaDir,
 		&config.Deployer.AgentCert, &config.Deployer.AgentKey, &config.Deployer.AgentCA,
 	} {
 		if *p == "" {

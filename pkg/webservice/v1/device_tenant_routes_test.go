@@ -135,6 +135,7 @@ func TestSeederTemplateRoutes_AnswerAnAdministratorOnly(t *testing.T) {
 	}{
 		"no token":              {&anonymousAuth{}, http.StatusUnauthorized},
 		"no administrator role": {&allScopesSessionAuth{sessionAuth{roles: []string{"user"}, tenantID: "system"}}, http.StatusForbidden},
+		"device:read only":      {&scopedSessionAuth{sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "system"}, []string{"device:read"}}, http.StatusForbidden},
 	} {
 		t.Run(name, func(t *testing.T) {
 			router := fixture.as(t, tc.auth)
