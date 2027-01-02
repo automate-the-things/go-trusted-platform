@@ -87,10 +87,12 @@ func TestBMCDiscoverMACs_CallerDeadlineEndsTheCall(t *testing.T) {
 	// Longer than the client's timeout, so only the caller's deadline can
 	// end the call at this point.
 	const deadline = 3 * slowDiscoveryTimeout
+	// Read before the context is made: the deadline counts from there, so a
+	// pause after it cannot make the call look shorter than the deadline.
+	start := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), deadline)
 	defer cancel()
 
-	start := time.Now()
 	err := a.Connection().Invoke(ctx, platformv1.BMCService_DiscoverMACs_FullMethodName,
 		&platformv1.BMCDiscoverMACsRequest{ProfileId: 42}, &platformv1.BMCDiscoverMACsResponse{})
 	elapsed := time.Since(start)

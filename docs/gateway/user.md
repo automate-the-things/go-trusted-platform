@@ -695,6 +695,46 @@ Field reference:
   reference (`ipsec.key-ref`, never the key), and needs the secret store below.
   `wireguard` is refused when the configuration loads in a FIPS build; use
   `ipsec` there.
+- **The identity of the `ipsec` tunnels.** A tunnel with `transport: ipsec`
+  needs the section `tunnel-ipsec:`, the certificate and token key by which
+  this gateway proves itself to its relays over IKE. Its keys, defaults and
+  rules are those of the
+  [overlay's `ipsec` section](../sdn/overlay/configuration.md#overlay-ipsec-sdnoverlayipsec)
+  with the same names; `certificate-file`, `crl-files` and `token.handle` are
+  required:
+
+  ```yaml
+  gateway:
+    tunnel-ipsec:
+      vici-socket: /run/charon.vici        # optional
+      certificate-file: /etc/platform/ipsec/tunnel.pem
+      crl-files: [/etc/platform/ipsec/root.crl, /etc/platform/ipsec/tunnel.crl]
+      token:
+        handle: 6970736563
+        pin-file: /etc/platform/ipsec/token.pin
+    tunnels:
+      - name: gre-relay-ispa
+        type: gre
+        transport: ipsec
+        local: 198.51.100.6
+        remote: 203.0.113.100
+        tunnel-ip: 10.4.128.2/31
+        ipsec:
+          key-ref: kms://platform/gateway/tunnel/relay-ispa/out?enc=base64
+          peer-key-ref: kms://platform/gateway/tunnel/relay-ispa/in?enc=base64
+          spi-out: 256
+          spi-in: 257
+  ```
+
+  The section is checked when the configuration loads, but the tunnel does not
+  negotiate over IKE yet: its keys are still those `key-ref` names. The
+  `local` of an `ipsec` tunnel must not be the address the gateway's overlay
+  runs IPsec on. With `hostfw:` enabled, the gateway accepts IKE (UDP 500 and
+  4500) from the `remote` of each `ipsec` tunnel by itself, so do not declare
+  those ports for every interface under `extra:`; the same port declared twice
+  is refused. ESP still needs the relay under `peers:`. An overlay that runs
+  IPsec opens no port by itself: declare its UDP 500 and 4500 under `extra:`
+  with the fabric interface as `interface`.
 - **Pinning a tunnel to an ISP.** Declare each WAN's routing table under
   `routing-uplinks:` and name it from the tunnel with `uplink:`, so the
   tunnel's outer packets always leave on the ISP they were sourced from:

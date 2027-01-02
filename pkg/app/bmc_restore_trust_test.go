@@ -18,6 +18,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 )
 
@@ -49,7 +50,7 @@ func TestRunRestoreCore_PinsRestoredCertificate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runRestoreCore: %v", err)
 	}
-	want := pinCall{"bmc.internal", 443, certSPKISHA256(cert), certDERSHA256(cert)}
+	want := pinCall{"bmc.internal", 443, certSPKISHA256(cert), bmc.CertDERSHA256Hex(cert)}
 	if len(got) != 1 || got[0] != want {
 		t.Fatalf("pinUpdater calls = %+v, want [%+v]", got, want)
 	}

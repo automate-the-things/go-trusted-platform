@@ -567,6 +567,9 @@ message Route {
   repeated NextHop next_hops = 4;
   // internal marks a BGP route of an internal peer.
   bool internal = 5;
+  // advertised says that the producer advertises prefix to a peer while the
+  // route is installed.
+  bool advertised = 6;
 }
 
 message RouteKey {
@@ -597,7 +600,15 @@ message RouteState {
 
 message RegisterRequest {}
 
-message RegisterResponse {}
+message RegisterResponse {
+  // preserved are the families whose kernel routes behind the prefixes the
+  // producer had advertised stayed untouched since its loss. It is empty for
+  // a producer that did not send originated at its last EndOfSync.
+  repeated AddressFamily preserved = 1;
+  // deadline_boottime_nano is the CLOCK_BOOTTIME instant in nanoseconds by
+  // which the producer has to send EndOfSync.
+  int64 deadline_boottime_nano = 2;
+}
 
 message SyncRoutesRequest {
   uint32 table = 1;
@@ -627,7 +638,17 @@ message WithdrawRoutesRequest {
 
 message WithdrawRoutesResponse {}
 
-message EndOfSyncRequest {}
+message EndOfSyncRequest {
+  // originated are the prefixes the producer advertises without a route of
+  // its own. Absent, no family of the producer is preserved after its loss.
+  // The producer sends EndOfSync again when the set changes: before it
+  // advertises a new prefix, and after it has withdrawn an old one.
+  OriginatedPrefixes originated = 1;
+}
+
+message OriginatedPrefixes {
+  repeated string prefixes = 1;
+}
 
 message EndOfSyncResponse {}
 
@@ -645,6 +666,9 @@ message WatchInstalledResponse {
     SnapshotEnd snapshot_end = 3;
     // removed is a route rib no longer holds.
     RouteKey removed = 4;
+    // preserved_lost is a family of RegisterResponse.preserved whose kernel
+    // routes changed since. It is sent once and never taken back.
+    AddressFamily preserved_lost = 5;
   }
 }
 

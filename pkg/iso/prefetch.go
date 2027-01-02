@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -505,7 +506,10 @@ func (b *PreFetchBuilder) BuildLocalRepository(ctx context.Context) error {
 	// configuration uses the embedded apks-prefetch repo instead of the
 	// upstream mirror.
 	markerPath := filepath.Join(b.config.ISODir, ".pre-fetch")
-	if err := os.WriteFile(markerPath, []byte("v1\n"), 0644); err != nil {
+	if err := writeWholeFile(ctx, markerPath, 0o644, func(out *os.File) error {
+		_, err := out.WriteString("v1\n")
+		return err
+	}); err != nil {
 		return &ErrPreFetchFailed{
 			Operation: "write_marker",
 			Reason:    fmt.Sprintf("failed to write pre-fetch marker: %s", markerPath),
@@ -603,27 +607,7 @@ func (b *PreFetchBuilder) fetchMinirootfs(ctx context.Context) error {
 	b.logger.Info("[PREFETCH] Fetching alpine minirootfs",
 		"url", tarballURL, "dest", destPath)
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, tarballURL, nil)
-	if err != nil {
-		return err
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return &MessageError{Msg: fmt.Sprintf("HTTP %d fetching minirootfs from %s", resp.StatusCode, tarballURL)}
-	}
-
-	out, err := os.Create(destPath)
-	if err != nil {
-		return err
-	}
-	defer out.Close()
-
-	n, err := io.Copy(out, resp.Body)
+	n, err := b.downloadFile(ctx, tarballURL, destPath)
 	if err != nil {
 		return err
 	}
@@ -724,38 +708,9 @@ func (b *PreFetchBuilder) GenerateAPKINDEX(ctx context.Context, packagesDir stri
 
 	// Create APKINDEX.tar.gz
 	apkIndexPath := filepath.Join(packagesDir, "APKINDEX.tar.gz")
-	outFile, err := os.Create(apkIndexPath)
-	if err != nil {
-		return &ErrAPKINDEXFailed{
-			Repository: packagesDir,
-			Err:        err,
-		}
-	}
-	defer outFile.Close()
-
-	gzWriter := gzip.NewWriter(outFile)
-	defer gzWriter.Close()
-
-	tarWriter := tar.NewWriter(gzWriter)
-	defer tarWriter.Close()
-
-	// Write APKINDEX file
-	indexBytes := []byte(indexContent.String())
-	header := &tar.Header{
-		Name:    "APKINDEX",
-		Size:    int64(len(indexBytes)),
-		Mode:    0644,
-		ModTime: time.Now(),
-	}
-
-	if err := tarWriter.WriteHeader(header); err != nil {
-		return &ErrAPKINDEXFailed{
-			Repository: packagesDir,
-			Err:        err,
-		}
-	}
-
-	if _, err := tarWriter.Write(indexBytes); err != nil {
+	if err := writeWholeFile(ctx, apkIndexPath, 0o644, func(out *os.File) error {
+		return writePackageIndex(out, []byte(indexContent.String()))
+	}); err != nil {
 		return &ErrAPKINDEXFailed{
 			Repository: packagesDir,
 			Err:        err,
@@ -767,6 +722,30 @@ func (b *PreFetchBuilder) GenerateAPKINDEX(ctx context.Context, packagesDir stri
 		"packages", len(apkFiles))
 
 	return nil
+}
+
+// writePackageIndex writes index to w as the APKINDEX member of a gzipped tar.
+func writePackageIndex(w io.Writer, index []byte) error {
+	gzWriter := gzip.NewWriter(w)
+	tarWriter := tar.NewWriter(gzWriter)
+
+	header := &tar.Header{
+		Name:    "APKINDEX",
+		Size:    int64(len(index)),
+		Mode:    0644,
+		ModTime: time.Now(),
+	}
+	if err := tarWriter.WriteHeader(header); err != nil {
+		return err
+	}
+	if _, err := tarWriter.Write(index); err != nil {
+		return err
+	}
+	// Both writers keep data back until they are closed.
+	if err := tarWriter.Close(); err != nil {
+		return err
+	}
+	return gzWriter.Close()
 }
 
 // loadPackageIndex downloads and parses the mirror's main and community
@@ -1126,19 +1105,24 @@ func (b *PreFetchBuilder) downloadPackage(ctx context.Context, pkg *apkPackageEn
 	// A platform-built apk comes from the builder output, not a mirror. It is
 	// copied every time, never taken from a reused directory: a rebuild keeps
 	// its version and pkgrel, so a file of that name may be an earlier build.
-	// The copy is then checked against the builder's index entry.
+	// The copy is checked against the builder's index entry first.
 	if pkg.LocalPath != "" {
-		if err := copyLocalPackage(pkg.LocalPath, destPath); err != nil {
-			return err
-		}
-		return verifyPlatformAPK(destPath, pkg)
+		return copyPlatformAPK(ctx, pkg, destPath)
 	}
 
-	// Check if already downloaded
-	if _, err := os.Stat(destPath); err == nil {
+	// Check if already downloaded. Only a regular file is a package: anything
+	// else would be left out of the index, and the repository would lack it.
+	info, err := os.Lstat(destPath)
+	if err == nil {
+		if !info.Mode().IsRegular() {
+			return &MessageError{Msg: destPath + " exists and is not a regular file"}
+		}
 		b.logger.Debug("[PREFETCH] Package already exists, skipping",
 			"package", pkg.Name)
 		return nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return err
 	}
 
 	// Try main repository first, then community
@@ -1149,7 +1133,7 @@ func (b *PreFetchBuilder) downloadPackage(ctx context.Context, pkg *apkPackageEn
 		url := fmt.Sprintf("%s/v%s/%s/%s/%s",
 			b.config.Mirror, b.config.Version, repo, b.config.Architecture, filename)
 
-		if err := b.downloadFile(ctx, url, destPath); err != nil {
+		if _, err := b.downloadFile(ctx, url, destPath); err != nil {
 			lastErr = err
 			continue
 		}
@@ -1164,31 +1148,33 @@ func (b *PreFetchBuilder) downloadPackage(ctx context.Context, pkg *apkPackageEn
 	return lastErr
 }
 
-// downloadFile downloads a file from URL to the specified path.
-func (b *PreFetchBuilder) downloadFile(ctx context.Context, url, destPath string) error {
+// downloadFile downloads url to destPath and returns the number of bytes. The
+// transfer goes to a temporary file of its own beside destPath, so destPath
+// exists only when it is complete, also when two builds fetch it at once.
+func (b *PreFetchBuilder) downloadFile(ctx context.Context, url, destPath string) (int64, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return err
+		return 0, err
 	}
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return &MessageError{Msg: fmt.Sprintf("HTTP %d: %s", resp.StatusCode, url)}
+		return 0, &MessageError{Msg: fmt.Sprintf("HTTP %d: %s", resp.StatusCode, url)}
 	}
 
-	out, err := os.Create(destPath)
-	if err != nil {
+	var n int64
+	if err := writeWholeFile(ctx, destPath, 0o644, func(out *os.File) (err error) {
+		n, err = io.Copy(out, resp.Body)
 		return err
+	}); err != nil {
+		return 0, err
 	}
-	defer out.Close()
-
-	_, err = io.Copy(out, resp.Body)
-	return err
+	return n, nil
 }
 
 // extractPackageMetadata extracts metadata from an APK file.

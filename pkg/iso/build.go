@@ -560,6 +560,9 @@ func (b *Builder) runXorriso(ctx context.Context, config *ISOConfig) error {
 		args = append(args, "-publisher", config.PublisherID)
 	}
 
+	// What a killed build left of a file it was writing stays out of the ISO
+	args = append(args, "-m", temporaryFilePattern)
+
 	// Source directory (must be last)
 	args = append(args, absISODir)
 

@@ -286,7 +286,9 @@ func ExtractWithProgress(ctx context.Context, config *ISOConfig, progress func(s
 	return nil
 }
 
-// CopyISO creates a copy of the ISO file
+// CopyISO creates a copy of the ISO file. A cancelled or failed copy leaves an
+// earlier file at dst as it was. A link at dst stays, and the file it names is
+// replaced.
 func CopyISO(ctx context.Context, src, dst string) error {
 	logger := slog.Default()
 
@@ -305,29 +307,25 @@ func CopyISO(ctx context.Context, src, dst string) error {
 		return &WrappedError{Msg: "failed to stat source ISO", Err: err}
 	}
 
-	// Create destination file
-	dstFile, err := os.Create(dst)
+	target, err := followLink(dst)
 	if err != nil {
-		return &WrappedError{Msg: "failed to create destination ISO", Err: err}
+		return &WrappedError{Msg: "failed to resolve destination ISO", Err: err}
 	}
-	defer dstFile.Close()
 
-	// Copy with context support
-	written, err := copyWithContext(ctx, dstFile, srcFile)
-	if err != nil {
-		os.Remove(dst)
+	// The copy replaces the earlier file only when it is complete and has the
+	// source's permissions.
+	var written int64
+	if err := writeWholeFile(ctx, target, srcInfo.Mode(), func(dstFile *os.File) (err error) {
+		written, err = copyWithContext(ctx, dstFile, srcFile)
+		if err != nil {
+			return err
+		}
+		if written != srcInfo.Size() {
+			return &MessageError{Msg: fmt.Sprintf("incomplete copy: expected %d bytes, got %d", srcInfo.Size(), written)}
+		}
+		return nil
+	}); err != nil {
 		return &WrappedError{Msg: "failed to copy ISO", Err: err}
-	}
-
-	// Verify size
-	if written != srcInfo.Size() {
-		os.Remove(dst)
-		return &MessageError{Msg: fmt.Sprintf("incomplete copy: expected %d bytes, got %d", srcInfo.Size(), written)}
-	}
-
-	// Preserve permissions
-	if err := os.Chmod(dst, srcInfo.Mode()); err != nil {
-		return &WrappedError{Msg: "failed to set permissions", Err: err}
 	}
 
 	logger.Info("ISO copied successfully",

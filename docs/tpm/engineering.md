@@ -16,7 +16,7 @@ serves:
 |---|---|
 | `pkg/app/app.go` | `App.OpenTPM`, `App.InitTPM`, `App.TPM`, `App.TPMConfig`, `App.TPMCertStore`, `newKeyBackend` |
 | `pkg/vtpm/target.go` | `ResolveTPMTarget` and the target error set — shared with the vTPM feature |
-| `pkg/initrd` | `NewTPMDetector`, `DetectTPMType`, `initrd.SoftwareTPM` — the `auto` detection path |
+| `pkg/tpmdetect` | `TPMDetector`, `DetectTPMType`, `SoftwareTPM` — the `auto` detection path; `pkg/initrd` and `pkg/firstboot` make it with their `NewTPMDetector` |
 | `pkg/api/daemon/tpm_grpc_service.go` | `TPMGRPCService` — the gRPC `TPMService` implementation |
 | `pkg/api/daemon/idevid_grpc_service.go`, `idevid_ldevid.go`, `idevid_chain.go` | `IDevIDService` — device identity |
 | `pkg/api/daemon/quic_service.go` | opcode dispatch; `handleTPM2Category` |

@@ -515,6 +515,9 @@ func (c *restClientConn) Invoke(ctx context.Context, method string, args interfa
 		return c.adapter.do(ctx, clientWithin(c.adapter.httpClient, window), method, path, body, result)
 	}
 	if bind, bound := transport.ChannelBindingFrom(opts); bound {
+		if err := checkBeforeBinding(method, args); err != nil {
+			return err
+		}
 		boundConn, bindErr := c.adapter.bindChannel(ctx, bind)
 		if bindErr != nil {
 			return bindErr
@@ -587,6 +590,19 @@ func route(method string, args interface{}) (httpMethod, path string, body inter
 // encodeInvokeBody applies the method's request encoder, if any, and reports a
 // body the encoder refuses (an enum outside the wire set) as InvalidArgument
 // before anything is sent.
+// checkBeforeBinding resolves the route of a method that checks its request,
+// so a request it refuses opens no bound connection and runs no callback. The
+// result is dropped: the callback can change args, and Invoke resolves the
+// route again after it. A method without a check is left to that second pass,
+// because its request can depend on the proof the callback adds.
+func checkBeforeBinding(method string, args interface{}) error {
+	if templatedRouteTable[method].checkRequest == nil {
+		return nil
+	}
+	_, _, _, err := route(method, args)
+	return err
+}
+
 func encodeInvokeBody(method string, body interface{}) (interface{}, error) {
 	encoded, err := encodeRequestBody(method, body)
 	if err != nil {

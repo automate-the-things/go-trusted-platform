@@ -260,6 +260,8 @@ ENV HOME=/tmp \
     GOTMPDIR=/gocache \
     TMPDIR=/var/tmp \
     TRIVY_CACHE_DIR=/gocache/trivy
+# python3-yaml: pkg/arch runs the workflow templates' own test scripts, and one
+# of them reads the workflow files as YAML.
 # The apt cache (an apt-cacher-ng URL) the apt-get RUNs below go through when
 # the build passes it: each RUN reads it from the BuildKit secret aptproxy,
 # never a build argument, which image history and build metadata would record
@@ -268,7 +270,7 @@ ENV HOME=/tmp \
 RUN --mount=type=secret,id=aptproxy APT_PROXY="$(cat /run/secrets/aptproxy 2>/dev/null || :)"; if [ -n "$APT_PROXY" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
     set -eu; \
     apt-get update; \
-    apt-get install -y --no-install-recommends bash curl jq shellcheck; \
+    apt-get install -y --no-install-recommends bash curl jq python3-yaml shellcheck; \
     rm -rf /var/lib/apt/lists/*; \
     git config --system --add safe.directory '*' \
     && rm -f /etc/apt/apt.conf.d/00apt-proxy

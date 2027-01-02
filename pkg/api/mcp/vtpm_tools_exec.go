@@ -114,24 +114,28 @@ func ekAlgorithmArg(args map[string]interface{}) (string, error) {
 }
 
 // vtpmListOptionsArg reads the optional list filters (mode, labels, limit,
-// offset) the gRPC ListVTPMs request carries. An unknown mode or a negative
-// limit or offset is refused rather than ignored.
+// offset) the gRPC ListVTPMs request carries. An unknown mode, or a limit or
+// offset that is no whole number of the int32 range, is refused rather than
+// ignored.
 func vtpmListOptionsArg(args map[string]interface{}) (*vtpm.ListOptions, error) {
 	mode := vtpm.BundleMode(getString(args, "mode"))
 	if mode != "" && !mode.IsValid() {
 		return nil, ErrInvalidArgument{Msg: fmt.Sprintf("invalid mode %q: want %q or %q",
 			mode, vtpm.BundleModeTemplate, vtpm.BundleModePreAssigned)}
 	}
-	limit := getInt(args, "limit")
-	offset := getInt(args, "offset")
-	if limit < 0 || offset < 0 {
-		return nil, ErrInvalidArgument{Msg: "limit and offset must not be negative"}
+	limit, err := int32Arg(args, "limit")
+	if err != nil {
+		return nil, err
+	}
+	offset, err := int32Arg(args, "offset")
+	if err != nil {
+		return nil, err
 	}
 	return &vtpm.ListOptions{
 		Mode:   mode,
 		Labels: getStringMap(args, "labels"),
-		Limit:  limit,
-		Offset: offset,
+		Limit:  int(limit),
+		Offset: int(offset),
 	}, nil
 }
 

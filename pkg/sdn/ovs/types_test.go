@@ -353,6 +353,98 @@ func TestUnmarshalMap(t *testing.T) {
 	}
 }
 
+// TestUnmarshalSet_WireForm decodes sets as OVSDB sends them (RFC 7047,
+// section 5.1): ["set",[...]], or the bare element for a set of one.
+func TestUnmarshalSet_WireForm(t *testing.T) {
+	uuid := []interface{}{"uuid", "550e8400-e29b-41d4-a716-446655440000"}
+	named := []interface{}{"named-uuid", "new_port"}
+
+	tests := []struct {
+		name     string
+		wire     string
+		expected []interface{}
+		wantErr  bool
+	}{
+		{name: "strings", wire: `["set",["a","b"]]`, expected: []interface{}{"a", "b"}},
+		{name: "empty", wire: `["set",[]]`, expected: []interface{}{}},
+		{name: "one element", wire: `["set",["a"]]`, expected: []interface{}{"a"}},
+		{name: "numbers", wire: `["set",[10,20]]`, expected: []interface{}{float64(10), float64(20)}},
+		{name: "uuids", wire: `["set",[["uuid","550e8400-e29b-41d4-a716-446655440000"],["named-uuid","new_port"]]]`, expected: []interface{}{uuid, named}},
+		{name: "bare uuid", wire: `["uuid","550e8400-e29b-41d4-a716-446655440000"]`, expected: []interface{}{uuid}},
+		{name: "bare named uuid", wire: `["named-uuid","new_port"]`, expected: []interface{}{named}},
+		{name: "bare number", wire: `10`, expected: []interface{}{float64(10)}},
+		{name: "bare boolean", wire: `false`, expected: []interface{}{false}},
+		{name: "set without elements", wire: `["set"]`, wantErr: true},
+		{name: "set with a third member", wire: `["set",["a"],"b"]`, wantErr: true},
+		{name: "set of no array", wire: `["set","a"]`, wantErr: true},
+		{name: "set holding null", wire: `["set",[null]]`, wantErr: true},
+		{name: "set holding an object", wire: `["set",[{"a":"b"}]]`, wantErr: true},
+		{name: "set holding a set", wire: `["set",[["set",["a"]]]]`, wantErr: true},
+		{name: "uuid without value", wire: `["uuid"]`, wantErr: true},
+		{name: "uuid that is no string", wire: `["uuid",1]`, wantErr: true},
+		{name: "map", wire: `["map",[["k","v"]]]`, wantErr: true},
+		{name: "null", wire: `null`, wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var value interface{}
+			require.NoError(t, json.Unmarshal([]byte(tt.wire), &value))
+
+			result, err := UnmarshalSet(value)
+			if tt.wantErr {
+				assert.Error(t, err)
+				assert.Nil(t, result)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.expected, result)
+		})
+	}
+}
+
+// TestUnmarshalMap_WireForm decodes maps as OVSDB sends them (RFC 7047,
+// section 5.1): ["map",[[k,v],...]].
+func TestUnmarshalMap_WireForm(t *testing.T) {
+	tests := []struct {
+		name     string
+		wire     string
+		expected map[string]string
+		wantErr  bool
+	}{
+		{name: "entries", wire: `["map",[["k1","v1"],["k2","v2"]]]`, expected: map[string]string{"k1": "v1", "k2": "v2"}},
+		{name: "empty", wire: `["map",[]]`, expected: map[string]string{}},
+		{name: "map without pairs", wire: `["map"]`, wantErr: true},
+		{name: "map with a third member", wire: `["map",[],[]]`, wantErr: true},
+		{name: "map of no array", wire: `["map","k"]`, wantErr: true},
+		{name: "pair that is no array", wire: `["map",["k"]]`, wantErr: true},
+		{name: "pair of one", wire: `["map",[["k"]]]`, wantErr: true},
+		{name: "key that is no string", wire: `["map",[[1,"v"]]]`, wantErr: true},
+		{name: "value that is no string", wire: `["map",[["k",1]]]`, wantErr: true},
+		{name: "key given twice", wire: `["map",[["k","v1"],["k","v2"]]]`, wantErr: true},
+		{name: "set", wire: `["set",["a"]]`, wantErr: true},
+		{name: "empty array", wire: `[]`, wantErr: true},
+		{name: "number", wire: `1`, wantErr: true},
+		{name: "null", wire: `null`, wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var value interface{}
+			require.NoError(t, json.Unmarshal([]byte(tt.wire), &value))
+
+			result, err := UnmarshalMap(value)
+			if tt.wantErr {
+				assert.Error(t, err)
+				assert.Nil(t, result)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.expected, result)
+		})
+	}
+}
+
 func TestUnmarshalUUID(t *testing.T) {
 	tests := []struct {
 		name     string

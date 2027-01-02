@@ -305,6 +305,23 @@ func TestGatewayMCP_UpdateWindowAndLeaseReplace(t *testing.T) {
 	}
 }
 
+// TestGatewayMCP_UpdateSendsAZeroLease: a zero lease time reaches the tool as
+// 0, which it stores; only a kept one is left out of the call.
+func TestGatewayMCP_UpdateSendsAZeroLease(t *testing.T) {
+	var calls []toolCall
+	a := provisioningTestServer(t, map[string]interface{}{"gateway_ipam_pool_update": ipamPoolResult()}, &calls)
+
+	err := a.Connection().Invoke(context.Background(), platformv1.GatewayService_UpdateIPAMPool_FullMethodName,
+		&platformv1.UpdateIPAMPoolRequest{Id: "pool-1", InactivityTimeoutNanos: keepDuration},
+		&platformv1.UpdateIPAMPoolResponse{})
+	if err != nil {
+		t.Fatalf("UpdateIPAMPool: %v", err)
+	}
+	if lease, sent := calls[0].Arguments["lease_duration_seconds"]; !sent || lease != float64(0) {
+		t.Errorf("lease_duration_seconds = %v (sent %v), want 0", lease, sent)
+	}
+}
+
 func TestGatewayMCP_AllocationVerbs(t *testing.T) {
 	var calls []toolCall
 	a := provisioningTestServer(t, map[string]interface{}{
@@ -391,9 +408,9 @@ func TestGatewayMCP_PoolRequestsRefuseWhatMCPCannotCarry(t *testing.T) {
 		{"update setting the inactivity timeout", platformv1.GatewayService_UpdateIPAMPool_FullMethodName,
 			&platformv1.UpdateIPAMPoolRequest{Id: "pool-1", DefaultLeaseDurationNanos: keep},
 			&platformv1.UpdateIPAMPoolResponse{}, "inactivity_timeout_nanos"},
-		{"update clearing the lease", platformv1.GatewayService_UpdateIPAMPool_FullMethodName,
-			&platformv1.UpdateIPAMPoolRequest{Id: "pool-1", InactivityTimeoutNanos: keep},
-			&platformv1.UpdateIPAMPoolResponse{}, "cannot set default_lease_duration_nanos to zero"},
+		{"update with a negative lease", platformv1.GatewayService_UpdateIPAMPool_FullMethodName,
+			&platformv1.UpdateIPAMPoolRequest{Id: "pool-1", InactivityTimeoutNanos: keep, DefaultLeaseDurationNanos: -int64(time.Minute)},
+			&platformv1.UpdateIPAMPoolResponse{}, "cannot set default_lease_duration_nanos to a negative duration"},
 		{"update with a fractional lease", platformv1.GatewayService_UpdateIPAMPool_FullMethodName,
 			&platformv1.UpdateIPAMPoolRequest{Id: "pool-1", InactivityTimeoutNanos: keep, DefaultLeaseDurationNanos: int64(1500 * time.Millisecond)},
 			&platformv1.UpdateIPAMPoolResponse{}, "whole seconds"},
@@ -499,7 +516,7 @@ func TestGatewayMCPErrors_Messages(t *testing.T) {
 		{ErrFieldNotSupported{Method: "/m", Field: "id"}, "MCP cannot carry id for gRPC method /m"},
 		{ErrUnknownRegistryEnum{Field: "health", Value: "fine"}, `registry tool result names an unknown health "fine"`},
 		{ErrDurationNotWholeSeconds{Field: "lease", Nanos: 5}, "lease in whole seconds; 5ns"},
-		{ErrDurationClearNotSupported{Field: "lease"}, "cannot set lease to zero"},
+		{ErrDurationClearNotSupported{Field: "lease"}, "cannot set lease to a negative duration (send 0 to clear it, -1 to keep it)"},
 	}
 	for _, tt := range tests {
 		if !strings.Contains(tt.err.Error(), tt.want) {

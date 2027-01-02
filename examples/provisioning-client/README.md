@@ -76,7 +76,7 @@ Fetch device profile without activating:
 | `-key` | Path to IDevID private key (PEM) | Required |
 | `-ca` | Path to CA certificate bundle (PEM) | Required |
 | `-timeout` | Request timeout | `30s` |
-| `-retries` | Total number of attempts | `3` |
+| `-retries` | Total number of attempts, at least 1 | `3` |
 | `-retry-delay` | Delay after the first failure; it doubles after each further failure | `5s` |
 | `-profile-only` | Fetch profile only, don't activate | `false` |
 

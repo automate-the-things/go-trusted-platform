@@ -193,7 +193,7 @@ Pools first, then allocations from them.
 | `list` | `--zone` (filter; empty returns all pools) |
 | `get` | `--id` (required) |
 | `create` | `--id` (optional, generated if omitted), `--name` (required), `--cidr` (required, **immutable**), `--gateway`, `--zone`, `--description`, `--lease-seconds` (`0`, the default, never expires), `--reserved`, `--range-start`, `--range-end` |
-| `update` | `--id` (required), `--name`, `--gateway`, `--zone`, `--description`, `--lease-seconds`, `--reserved`, `--range-start`, `--range-end` |
+| `update` | `--id` (required), `--name`, `--gateway`, `--zone`, `--description`, `--lease-seconds` (`0` never expires), `--reserved`, `--range-start`, `--range-end` |
 | `delete` | `--id` (required) |
 
 **`update` changes only the flags you pass.** It reads the pool first and

@@ -849,6 +849,36 @@ func (c *GatewayConfig) validateTunnels() error {
 			}
 		}
 	}
+	return c.validateTunnelIPsec()
+}
+
+// validateTunnelIPsec checks the tunnel-ipsec section and the valid tunnels
+// that need it. A tunnel on the address the overlay's IPsec runs on is
+// refused: two connections would claim one IKE exchange.
+func (c *GatewayConfig) validateTunnelIPsec() error {
+	if err := c.TunnelIPsec.Validate(); err != nil {
+		return err
+	}
+	overlayIPsec := c.Overlay != nil && c.Overlay.Enabled && c.Overlay.IPsecEnabled()
+	for i := range c.Tunnels {
+		tun := &c.Tunnels[i]
+		if tun.Transport != tunnel.TransportIPsec {
+			continue
+		}
+		if c.TunnelIPsec == nil {
+			return &ErrTunnelIPsecRequired{Tunnel: tun.Name}
+		}
+		if !overlayIPsec {
+			continue
+		}
+		local, err := netip.ParseAddr(tun.Local)
+		if err != nil {
+			return &tunnel.ErrInvalidTunnelConfig{Name: tun.Name, Reason: "local is not a valid IP address"}
+		}
+		if local.Unmap() == c.Overlay.LocalVTEP {
+			return &ErrTunnelIPsecLocalConflict{Tunnel: tun.Name, Local: c.Overlay.LocalVTEP}
+		}
+	}
 	return nil
 }
 
@@ -1467,6 +1497,11 @@ type GatewayConfig struct {
 
 	// Tunnels are the GRE, IPsec and WireGuard tunnel configurations.
 	Tunnels []TunnelConfig `yaml:"tunnels,omitempty" json:"tunnels,omitempty" mapstructure:"tunnels"`
+
+	// TunnelIPsec is the IKE identity of the Tunnels with transport ipsec,
+	// which require it. Their local addresses are not the overlay's when
+	// that runs IPsec too.
+	TunnelIPsec *ipsecconfig.TunnelsConfig `yaml:"tunnel-ipsec,omitempty" json:"tunnel_ipsec,omitempty" mapstructure:"tunnel-ipsec"`
 
 	// RoutingUplinks declare the WAN uplinks (routing table, next hops,
 	// source rules) that Tunnels pin their outer packets to through their

@@ -83,21 +83,22 @@ func init() {
 // the body names: an omitted field keeps the pool's value, an empty
 // reserved list clears it, and an empty range bound clears that bound.
 type ipamPoolUpdateBody struct {
-	Name                      string    `json:"name,omitempty"`
-	Gateway                   string    `json:"gateway,omitempty"`
-	Zone                      string    `json:"zone,omitempty"`
-	Description               string    `json:"description,omitempty"`
-	DefaultLeaseDurationNanos int64     `json:"default_lease_duration_nanos,omitempty"`
-	InactivityTimeoutNanos    int64     `json:"inactivity_timeout_nanos,omitempty"`
+	Name        string `json:"name,omitempty"`
+	Gateway     string `json:"gateway,omitempty"`
+	Zone        string `json:"zone,omitempty"`
+	Description string `json:"description,omitempty"`
+	// A lease time of 0 never expires, and an inactivity timeout of 0 is none.
+	DefaultLeaseDurationNanos *int64    `json:"default_lease_duration_nanos,omitempty"`
+	InactivityTimeoutNanos    *int64    `json:"inactivity_timeout_nanos,omitempty"`
 	Reserved                  *[]string `json:"reserved,omitempty"`
 	RangeStart                *string   `json:"range_start,omitempty"`
 	RangeEnd                  *string   `json:"range_end,omitempty"`
 }
 
 // encodeUpdateIPAMPool maps the gRPC update onto the REST body. A duration
-// of keepDuration is omitted, a positive one is sent, and zero is refused
-// because REST keeps a duration it is not given. UpdateWindow sends the
-// whole window, so an empty bound or reserved list clears it as on gRPC.
+// of keepDuration is omitted, which keeps the pool's value, and one of zero
+// or more is sent. UpdateWindow sends the whole window, so an empty bound or
+// reserved list clears it as on gRPC.
 func encodeUpdateIPAMPool(body interface{}) (interface{}, error) {
 	in, ok := body.(*platformv1.UpdateIPAMPoolRequest)
 	if !ok {
@@ -132,16 +133,16 @@ func encodeUpdateIPAMPool(body interface{}) (interface{}, error) {
 	return out, nil
 }
 
-// updateDuration returns the REST value for an update duration: zero (so
-// omitted) for keepDuration, the value itself when positive.
-func updateDuration(field string, nanos int64) (int64, error) {
+// updateDuration returns the REST value for an update duration: nil (so
+// omitted) for keepDuration, the value itself when it is zero or more.
+func updateDuration(field string, nanos int64) (*int64, error) {
 	if nanos == keepDuration {
-		return 0, nil
+		return nil, nil
 	}
-	if nanos <= 0 {
-		return 0, ErrDurationClearNotSupported{Field: field}
+	if nanos < 0 {
+		return nil, ErrDurationClearNotSupported{Field: field}
 	}
-	return nanos, nil
+	return &nanos, nil
 }
 
 func unmarshalIPAMPool(raw []byte) (*platformv1.IPAMPool, error) {

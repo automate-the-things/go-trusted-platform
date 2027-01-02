@@ -373,7 +373,6 @@ webservices:
     acme:
       enabled: true
       directory: https://server.example.internal:9443/api/v1/acme/directory
-      terms-of-service: /tos.html
       challenges:
         - http-01
         - dns-01

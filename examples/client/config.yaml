@@ -358,7 +358,6 @@ certificate-authority:
 
 webservice:
   home: public_html
-  terms-of-service: /tos.html
   port: 9080
   tls-port: 9443
   jwt:

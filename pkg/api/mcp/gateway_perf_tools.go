@@ -15,6 +15,7 @@ package mcp
 
 import (
 	"context"
+	"math"
 
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
 )
@@ -122,10 +123,20 @@ func (r *ToolRegistry) dispatchGatewayPerfTool(ctx context.Context, name string,
 	return result, true, err
 }
 
+// perfNumberArg reads the whole number key, up to limit. Any other value is
+// refused by an error that names key and wraps cause.
+func perfNumberArg(args map[string]interface{}, key string, limit uint32, cause error) (int, error) {
+	value, err := uintArgUpTo(args, key, uint64(limit))
+	if err != nil {
+		return 0, ErrInvalidArgument{Msg: err.Error(), Cause: cause}
+	}
+	return int(value), nil
+}
+
 func (r *ToolRegistry) executeGatewayPerfFlows(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	count := getInt(args, "count")
-	if count < 0 || count > 100000 {
-		return nil, ErrPerfInvalidCount
+	count, err := perfNumberArg(args, "count", 100000, ErrPerfInvalidCount)
+	if err != nil {
+		return nil, err
 	}
 	result, err := r.service.GatewayPerfFlows(ctx, getString(args, "bridge"), count, getBool(args, "batch"))
 	if err != nil {
@@ -145,9 +156,9 @@ func (r *ToolRegistry) executeGatewayPerfDatapath(ctx context.Context, args map[
 func (r *ToolRegistry) executeGatewayPerfConntrack(ctx context.Context, args map[string]interface{}) (interface{}, error) {
 	zone := -1
 	if _, present := args["zone"]; present {
-		zone = getInt(args, "zone")
-		if zone < 0 || zone > 65535 {
-			return nil, ErrPerfInvalidZone
+		var err error
+		if zone, err = perfNumberArg(args, "zone", math.MaxUint16, ErrPerfInvalidZone); err != nil {
+			return nil, err
 		}
 	}
 	result, err := r.service.GatewayPerfConntrack(ctx, zone)

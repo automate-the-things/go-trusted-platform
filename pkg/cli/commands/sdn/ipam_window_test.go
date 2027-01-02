@@ -62,6 +62,18 @@ func TestIPAMPoolCommands_RegisterWindowFlags(t *testing.T) {
 	}
 }
 
+// TestIPAMPoolUpdateCommand_HelpExplainsTheLeaseTime checks that the help of
+// update says what a lease time of 0 does and that a flag left out keeps it.
+func TestIPAMPoolUpdateCommand_HelpExplainsTheLeaseTime(t *testing.T) {
+	cmd := newIPAMPoolUpdateCommand(func() *cli.CommonFlags { return &cli.CommonFlags{} })
+	flag := cmd.Flags().Lookup("lease-seconds")
+	require.NotNil(t, flag)
+	assert.Contains(t, flag.Usage, "0 = never expire")
+	assert.Contains(t, flag.Usage, "omit to keep")
+	assert.Contains(t, cmd.Long, "--lease-seconds 0")
+	assert.Contains(t, cmd.Long, "never expire")
+}
+
 // parsedPoolUpdate parses args into the update command's flags.
 func parsedPoolUpdate(t *testing.T, args ...string) (*ipamPoolUpdateFlags, *cobra.Command) {
 	t.Helper()

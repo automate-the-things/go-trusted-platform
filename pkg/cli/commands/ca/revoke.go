@@ -15,7 +15,6 @@ package ca
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -150,25 +149,9 @@ func revokeFailure(result *casvc.RevokeCertificateResult) string {
 
 // parseRevocationReason parses a revocation reason string to the SDK domain type
 func parseRevocationReason(reason string) (casvc.RevocationReason, error) {
-	switch strings.ToLower(reason) {
-	case "unspecified", "":
-		return casvc.RevocationReasonUnspecified, nil
-	case "key-compromise", "keycompromise":
-		return casvc.RevocationReasonKeyCompromise, nil
-	case "ca-compromise", "cacompromise":
-		return casvc.RevocationReasonCACompromise, nil
-	case "affiliation-changed", "affiliationchanged":
-		return casvc.RevocationReasonAffiliationChanged, nil
-	case "superseded":
-		return casvc.RevocationReasonSuperseded, nil
-	case "cessation", "cessation-of-operation":
-		return casvc.RevocationReasonCessationOfOperation, nil
-	case "hold", "certificate-hold":
-		return casvc.RevocationReasonCertificateHold, nil
-	case "privilege-withdrawn", "privilegewithdrawn":
-		return casvc.RevocationReasonPrivilegeWithdrawn, nil
-	default:
-		return casvc.RevocationReasonUnspecified,
-			ErrInvalidRevocationReason{Reason: reason}
+	revocationReason, ok := casvc.ParseRevocationReason(reason)
+	if !ok {
+		return casvc.RevocationReasonUnspecified, ErrInvalidRevocationReason{Reason: reason}
 	}
+	return revocationReason, nil
 }

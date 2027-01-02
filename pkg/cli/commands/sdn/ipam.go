@@ -194,7 +194,10 @@ Examples:
   platformctl sdn ipam pool update --id pool-1 --name new-name
   platformctl sdn ipam pool update --id pool-1 --zone control-plane --gateway 198.18.6.1
   platformctl sdn ipam pool update --id pool-1 --lease-seconds 3600
+  platformctl sdn ipam pool update --id pool-1 --lease-seconds 0
   platformctl sdn ipam pool update --id pool-1 --reserved 198.18.6.1/32 --range-start 198.18.6.50 --range-end 198.18.6.254
+
+Passing --lease-seconds 0 makes the pool's default lease never expire.
 
 Passing any of --reserved, --range-start or --range-end replaces the pool's
 allocation window with exactly the values given (omitted ones are cleared).`,
@@ -210,7 +213,7 @@ allocation window with exactly the values given (omitted ones are cleared).`,
 	cmd.Flags().StringVar(&opts.gatewayAddr, "gateway", "", "Updated gateway IP address")
 	cmd.Flags().StringVar(&opts.zone, "zone", "", "Updated zone")
 	cmd.Flags().StringVar(&opts.description, "description", "", "Updated description")
-	cmd.Flags().Int64Var(&opts.leaseSecs, "lease-seconds", 0, "Updated default lease duration in seconds")
+	cmd.Flags().Int64Var(&opts.leaseSecs, "lease-seconds", 0, "Updated default lease duration in seconds (0 = never expire, omit to keep the current value)")
 	opts.window.register(cmd)
 	cmd.MarkFlagRequired("id")
 

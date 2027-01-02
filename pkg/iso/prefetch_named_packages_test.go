@@ -11,7 +11,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -44,6 +46,35 @@ func TestBuildLocalRepository_NamedPackageIsCarried(t *testing.T) {
 	require.NoError(t, b.BuildLocalRepository(context.Background()))
 	assert.FileExists(t, filepath.Join(isoDir, "apks-prefetch", platformTestArch, "p11-kit-server-0.26.2-r0.apk"))
 	assert.FileExists(t, filepath.Join(isoDir, ".pre-fetch"))
+}
+
+// The marker tells the build that the offline repository is complete, so a
+// marker that cannot be stored ends the pre-fetch and leaves the earlier one.
+func TestBuildLocalRepository_MarkerThatCannotBeStored(t *testing.T) {
+	isoDir := t.TempDir()
+	marker := filepath.Join(isoDir, ".pre-fetch")
+	require.NoError(t, os.WriteFile(marker, []byte("earlier marker"), 0o644))
+	b := newPlatformBuilder(t, platformMirror(t).URL, "", isoDir)
+	b.config.ExtraPackages = []string{"p11-kit-server"}
+	orig := closeOutput
+	t.Cleanup(func() { closeOutput = orig })
+	closeOutput = func(f *os.File) error {
+		if strings.HasPrefix(filepath.Base(f.Name()), "..pre-fetch.") {
+			return errors.Join(orig(f), errOutput)
+		}
+		return orig(f)
+	}
+
+	err := b.BuildLocalRepository(context.Background())
+
+	var failed *ErrPreFetchFailed
+	require.ErrorAs(t, err, &failed)
+	assert.Equal(t, "write_marker", failed.Operation)
+	require.ErrorIs(t, err, errOutput)
+	requireFile(t, marker, "earlier marker")
+	for _, name := range dirEntries(t, isoDir) {
+		assert.NotContains(t, name, ".tmp-", "no temporary file stays behind")
+	}
 }
 
 // providesMirror serves an index whose one package, p11-kit-server, provides

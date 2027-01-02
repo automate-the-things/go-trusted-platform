@@ -906,7 +906,6 @@ webservices:
     acme:
       enabled: true
       directory: https://cp.example.com/api/v1/acme/directory
-      terms-of-service: /tos.html
       challenges:
         - enroll-01
         - dns-01
@@ -987,7 +986,6 @@ webservices:
     acme:
       enabled: true
       directory: https://cp.example.internal:9443/api/v1/acme/directory
-      terms-of-service: /tos.html
       challenges:
         - enroll-01
         - dns-01

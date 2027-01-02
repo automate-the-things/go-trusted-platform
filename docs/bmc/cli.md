@@ -27,7 +27,7 @@ the `cert` and `user` groups.
 | `mount-iso`, `unmount-iso`, `media-status` | — | daemon REST **or** standalone |
 | `sensors`, `system-info`, `mac` | — | daemon REST **or** standalone |
 | `provision`, `provision-status` | — | daemon REST only |
-| `console` | — | **standalone only** |
+| `console` | — | daemon gRPC SDK (`unix`, `grpc` or `embedded`) or standalone |
 | `cert get`, `cert status`, `cert replace` | `cert` | daemon **gRPC SDK** or standalone |
 | `cert restore` | `cert` | daemon gRPC SDK only |
 | `enroll` | — | daemon gRPC SDK only |
@@ -41,7 +41,7 @@ takes is what makes its flags make sense.
 | Path | Verbs | Flags it needs |
 |---|---|---|
 | **Raw HTTP to platformd** — builds its own `*http.Client` and calls `/api/v1/bmc/...` | power, boot device, virtual media, sensors, system-info, mac, provision, provision-status | `--server-url`, `--profile-id`, `--ca-cert`, `--client-cert`, `--client-key` |
-| **gRPC SDK to platformd** — `cli.NewBaseCommand` → `base.Client().BMC()` → `sdk/go/services/bmc` | `cert get`/`status`/`replace`/`restore`, `enroll`, `user *` | `--profile-id` plus the `platformctl` persistent transport flags |
+| **gRPC SDK to platformd** — `cli.NewBaseCommand` → `base.Client().BMC()` → `sdk/go/services/bmc` | `cert get`/`status`/`replace`/`restore`, `enroll`, `user *`, `console` | `--profile-id` plus the `platformctl` persistent transport flags |
 | **Standalone** — direct IPMI/Redfish, no daemon | everything except `provision`, `provision-status`, `enroll`, `cert restore` | `--bmc-host` and the `--bmc-*` set |
 
 `--server-url` is **not** a `platformctl` persistent flag; it is registered
@@ -66,7 +66,7 @@ built-in default**.
 | `--no-color` | | `false` | `NO_COLOR` | Disable colour |
 
 **`--transport embedded` reaches the SDK-path verbs only** (`cert`, `enroll`,
-`user`): they call the `platformd` that `platformctl` hosts in-process, whose
+`user`, `console`): they call the `platformd` that `platformctl` hosts in-process, whose
 `ServiceRegistry.BMC` carries every `BMCService` RPC ([api.md](api.md) §2). The
 raw-HTTP verbs do not use `--transport`. Use `--bmc-host` standalone mode when
 there is no daemon to host.
@@ -351,16 +351,25 @@ need no operator-supplied MAC list.
 
 ## 9. `platformctl bmc console`
 
-Standalone only. There is no `platformd` proxy: SOL is a long-lived
-bidirectional stream with no request/response shape.
+With `--profile-id` the session goes through `platformd` (`AttachConsole`,
+[api.md](api.md) §2.1): the daemon holds the BMC credential, the caller needs
+the `bmc:console` scope, and the audit trail records who opened the console and
+when it ended. With `--bmc-host` the command connects to the BMC itself. Both
+together are `ErrBMCFlagConflict`; neither is `ErrProfileIDRequired`.
+
+The console is a bidirectional stream, so the daemon path needs the `unix`,
+`grpc` or `embedded` transport. On `rest`, `quic` or `mcp` the command fails
+with `ErrBMCConsoleTransport` before it connects; choose another one with
+`--transport`.
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
+| `--profile-id` | string | `""` | Device profile ID (**required** in daemon mode) |
 | `--log-file` | string | `""` | Capture output to a file instead of an interactive terminal |
 | `--send-break` | bool | `false` | Send one serial break and exit |
 | `--send` | string array | `nil` | Send a literal string, then continue. Repeatable |
 | `--send-delay` | duration | `500ms` | Delay between consecutive `--send` strings |
-| `--sol-instance` | uint8 | `0` | IPMI 2.0 SOL payload instance (Table 24-2). `0` consults the quirk registry, falling back to `0x01` |
+| `--sol-instance` | uint8 | `0` | IPMI 2.0 SOL payload instance (Table 24-2). `0` consults the quirk registry, falling back to `0x01`. Standalone mode only: with `--profile-id` it is `ErrBMCFlagConflict` |
 
 Plus the standalone flag set. The console always runs over IPMI: `auto` means
 `ipmi` here, and `--bmc-protocol redfish` is refused
@@ -368,7 +377,18 @@ Plus the standalone flag set. The console always runs over IPMI: `auto` means
 log file is replaced on every run and has mode `0600`. When stdin is not a
 terminal and no `--log-file` is given, the output goes to stdout.
 
+`Ctrl+]`, SIGINT, SIGTERM, SIGHUP, the end of the stream and an error all
+restore the terminal and close the session. On the daemon path the command waits
+for `platformd` to release the console, and fails when `platformd` reports that
+the session did not close cleanly.
+
 ```bash
+# Interactive, through platformd
+platformctl bmc console --profile-id 42
+
+# Capture through platformd without a TTY
+platformctl bmc console --profile-id 42 --log-file /var/log/sol-node-01.log
+
 # Interactive; Ctrl+] disconnects, stdin is in raw mode for the session
 platformctl bmc console \
     --bmc-host bmc.example.com --bmc-user admin \
@@ -397,8 +417,8 @@ literal backslash sequence on the console.
 
 **A zero-byte SOL log is almost always the wrong payload instance.** Activating
 instance `0x01` against a board wired to `0x02` succeeds at the protocol level
-and streams nothing. `--sol-instance 2` is the diagnostic; a quirk entry is the
-fix.
+and streams nothing. `--sol-instance 2` in standalone mode is the diagnostic; a
+quirk entry is the fix.
 
 ---
 

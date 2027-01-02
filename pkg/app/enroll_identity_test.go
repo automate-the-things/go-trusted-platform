@@ -20,6 +20,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -30,7 +31,6 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/config"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/util"
 )
 
 // enrollmentRefused is a typed refusal from the enrollment server.
@@ -416,6 +416,7 @@ func TestCoverage964c_EnrollIdentity(t *testing.T) {
 	t.Run("the preferred-IP macro is resolved before enrollment", func(t *testing.T) {
 		platform, _, _ := enrollingApp(t, "enroll-01")
 		platform.ACMEConfig.Client.Enrollment.IPAddress = "${PREFERRED_IP}"
+		platform.preferredIPv4 = func() net.IP { return net.IPv4(192, 0, 2, 10) }
 		var asked *trustedca.ACMEEnrollmentConfig
 		platform.enrollDevice = func(_ context.Context, cfg *trustedca.ACMEEnrollmentConfig) (*enrolledIdentity, error) {
 			asked = cfg
@@ -425,7 +426,7 @@ func TestCoverage964c_EnrollIdentity(t *testing.T) {
 		_, err := platform.EnrollIdentity(ctx)
 		require.ErrorAs(t, err, &enrollmentRefused{})
 		require.NotNil(t, asked)
-		assert.Equal(t, util.PreferredIPv4().String(), asked.IPAddress)
+		assert.Equal(t, "192.0.2.10", asked.IPAddress)
 		assert.NotEqual(t, "${PREFERRED_IP}", asked.IPAddress)
 	})
 }

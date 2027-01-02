@@ -196,6 +196,11 @@ remains: `ca_issue` defaults an unset `valid_days` to 365 where gRPC passes
 0 (the CA's default). Both tools need the scope gRPC needs, from the `certs`
 family (§4).
 
+The numbers of the CA tools (`valid_days`, `max_path_len`, `extend_days` and
+the `reason` of `ca_revoke`) are refused with `InvalidArgument`, by an error
+that names the argument, when they are negative, a fraction, text or too large
+for the field. A `reason` must be one of the values of `RevocationReason`.
+
 `TestCACertificateParity` (`pkg/api/daemon/ca_transport_parity_test.go`)
 issues and reads one fully populated certificate over every transport. It
 requires each transport to return the gRPC service's certificate and to ask
