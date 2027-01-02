@@ -1449,12 +1449,15 @@ func (s *Service) AddRecord(ctx context.Context, name string, recordType string,
 		return &RecordError{Op: "find the zone of", Type: recordType, Name: name, Err: err}
 	}
 
-	if err := kind.add(zone, name, value, recordTTL); err != nil {
+	// name is fully qualified with or without its trailing dot; stored
+	// without it, it would be relative to the zone.
+	owner := dns.Fqdn(name)
+	if err := kind.add(zone, owner, value, recordTTL); err != nil {
 		return &RecordError{Op: "add", Type: recordType, Name: name, Err: err}
 	}
 	// The operator now owns this name: a restart must not restore the
 	// template record a first boot held back for it.
-	clearPendingAddressRecords(zone, strings.ToUpper(recordType), name)
+	clearPendingAddressRecords(zone, strings.ToUpper(recordType), owner)
 
 	return s.saveLocked(ctx, zone, "save")
 }
@@ -1487,18 +1490,20 @@ func (s *Service) DeleteRecord(ctx context.Context, name string, recordType stri
 		return &RecordError{Op: "find the zone of", Type: recordType, Name: name, Err: err}
 	}
 
-	if _, err := FindRecord(&zone.RecordSet, recordType, name); err != nil {
+	stored := kind.storedName(zone, name)
+	if _, err := FindRecord(zone, recordType, stored); err != nil {
 		return err
 	}
-	kind.remove(zone, name)
-	clearPendingAddressRecords(zone, strings.ToUpper(recordType), name)
+	kind.remove(zone, stored)
+	clearPendingAddressRecords(zone, strings.ToUpper(recordType), dns.Fqdn(name))
 
 	return s.saveLocked(ctx, zone, "save")
 }
 
 // GetRecord retrieves a DNS record by name and type.
 func (s *Service) GetRecord(ctx context.Context, name string, recordType string) (interface{}, error) {
-	if _, err := lookupRecordKind(recordType); err != nil {
+	kind, err := lookupRecordKind(recordType)
+	if err != nil {
 		return nil, err
 	}
 
@@ -1507,7 +1512,7 @@ func (s *Service) GetRecord(ctx context.Context, name string, recordType string)
 		return nil, &RecordError{Op: "find the zone of", Type: recordType, Name: name, Err: err}
 	}
 
-	return FindRecord(&zone.RecordSet, recordType, name)
+	return FindRecord(zone, recordType, kind.storedName(zone, name))
 }
 
 // ListRecords lists all records in a zone.

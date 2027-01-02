@@ -114,24 +114,24 @@ func TestValidateTLSAUsage(t *testing.T) {
 }
 
 func TestFindRecord(t *testing.T) {
-	rs := &entities.RecordSet{
+	zone := &entities.Zone{Name: "example.com.", RecordSet: entities.RecordSet{
 		ARecords:    []*entities.ARecord{{Name: "www.example.com.", Value: "192.0.2.10", TTL: 300}},
 		TLSARecords: []*entities.TLSARecord{{Name: "_443._tcp.example.com.", Usage: 3, Data: "abcd"}},
-	}
+	}}
 
-	found, err := FindRecord(rs, "A", "www.example.com.")
+	found, err := FindRecord(zone, "A", "www.example.com.")
 	require.NoError(t, err)
-	assert.Same(t, rs.ARecords[0], found)
+	assert.Same(t, zone.RecordSet.ARecords[0], found)
 
-	found, err = FindRecord(rs, "TLSA", "_443._tcp.example.com.")
+	found, err = FindRecord(zone, "TLSA", "_443._tcp.example.com.")
 	require.NoError(t, err)
-	assert.Same(t, rs.TLSARecords[0], found)
+	assert.Same(t, zone.RecordSet.TLSARecords[0], found)
 }
 
 func TestFindRecord_Errors(t *testing.T) {
-	rs := &entities.RecordSet{
+	zone := &entities.Zone{Name: "example.com.", RecordSet: entities.RecordSet{
 		ARecords: []*entities.ARecord{{Name: "www.example.com.", Value: "192.0.2.10"}},
-	}
+	}}
 
 	tests := []struct {
 		name       string
@@ -145,7 +145,7 @@ func TestFindRecord_Errors(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			found, err := FindRecord(rs, tc.recordType, tc.recordName)
+			found, err := FindRecord(zone, tc.recordType, tc.recordName)
 			assert.Nil(t, found)
 			assert.ErrorIs(t, err, tc.wantErr)
 		})

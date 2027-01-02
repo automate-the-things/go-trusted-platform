@@ -832,7 +832,7 @@ func (s *DNSServiceServer) validateRecord(record *platformv1.Record) error {
 // hold: codes.NotFound for a missing record, codes.InvalidArgument for a
 // record type the zone cannot hold.
 func requireRecord(zone *entities.Zone, recordType platformv1.RecordType, name string) error {
-	_, err := dns.FindRecord(&zone.RecordSet, resolveRecordType(recordType), name)
+	_, err := dns.FindRecord(zone, resolveRecordType(recordType), name)
 	if err == nil {
 		return nil
 	}

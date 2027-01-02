@@ -121,7 +121,7 @@ func TestZoneChange_KeepsAnEarlierChangeALaggingReadMisses(t *testing.T) {
 
 			zone := storage.current(t, serialZone)
 			require.NotNil(t, zone)
-			_, err := FindRecord(&zone.RecordSet, "A", "first")
+			_, err := FindRecord(zone, "A", "first")
 			assert.NoError(t, err, "the earlier change is lost")
 			assert.Equal(t, uint32(21), zone.RecordSet.SOARecord.Serial, "the serial does not follow the stored one")
 		})
@@ -186,9 +186,9 @@ func TestRegisterWithNetworkZone_ReadsTheStoredSubZone(t *testing.T) {
 		require.NoError(t, svc.RegisterWithNetworkZone(ctx, "second", "trusted", "10.0.0.3"))
 
 		zone := storage.current(t, subZone)
-		_, err := FindRecord(&zone.RecordSet, "A", "first")
+		_, err := FindRecord(zone, "A", "first")
 		assert.NoError(t, err, "the earlier change is lost")
-		_, err = FindRecord(&zone.RecordSet, "A", "second")
+		_, err = FindRecord(zone, "A", "second")
 		assert.NoError(t, err)
 	})
 	t.Run("deleted", func(t *testing.T) {

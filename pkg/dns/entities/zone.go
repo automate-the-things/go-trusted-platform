@@ -15,6 +15,7 @@ package entities
 
 import (
 	"net"
+	"slices"
 	"strings"
 	"time"
 
@@ -67,7 +68,7 @@ func (z *Zone) SetARecords(records []*ARecord) {
 // holds, with record's TTL, and any further copy of it is dropped.
 func (z *Zone) AddARecord(record *ARecord) {
 	z.RecordSet.ARecords = addOnce(z.RecordSet.ARecords, record, func(held *ARecord) bool {
-		return z.SameOwner(held.Name, record.Name) && sameAddress(held.Value, record.Value)
+		return z.holdsOwner(held.Name, record.Name) && sameAddress(held.Value, record.Value)
 	})
 }
 
@@ -111,7 +112,7 @@ func (z *Zone) SetAAAARecords(records []*AAAARecord) {
 // AddAAAARecord adds an AAAA record to the zone as AddARecord adds an A record.
 func (z *Zone) AddAAAARecord(record *AAAARecord) {
 	z.RecordSet.AAAARecords = addOnce(z.RecordSet.AAAARecords, record, func(held *AAAARecord) bool {
-		return z.SameOwner(held.Name, record.Name) && sameAddress(held.Value, record.Value)
+		return z.holdsOwner(held.Name, record.Name) && sameAddress(held.Value, record.Value)
 	})
 }
 
@@ -192,32 +193,31 @@ func (z *Zone) AddTXTRecord(record *TXTRecord) {
 	z.RecordSet.TXTRecords = append(z.RecordSet.TXTRecords, record)
 }
 
-// Remove methods by record name
-func (z *Zone) RemoveARecord(name string) {
-	for i, record := range z.RecordSet.ARecords {
-		if record.Name == name {
-			z.RecordSet.ARecords = append(z.RecordSet.ARecords[:i], z.RecordSet.ARecords[i+1:]...)
-			break
-		}
+// removeOwned returns records without the one OwnerIndex selects for name.
+func removeOwned[T any](z *Zone, records []*T, name string, ownerOf func(*T) string) []*T {
+	names := make([]string, 0, len(records))
+	for _, record := range records {
+		names = append(names, ownerOf(record))
 	}
+	i := z.OwnerIndex(names, name)
+	if i < 0 {
+		return records
+	}
+	return append(records[:i], records[i+1:]...)
+}
+
+// The Remove methods delete the one record OwnerIndex selects for a name. The
+// DNSSEC types are written by signing and compare the name as it is stored.
+func (z *Zone) RemoveARecord(name string) {
+	z.RecordSet.ARecords = removeOwned(z, z.RecordSet.ARecords, name, func(r *ARecord) string { return r.Name })
 }
 
 func (z *Zone) RemoveAAAARecord(name string) {
-	for i, record := range z.RecordSet.AAAARecords {
-		if record.Name == name {
-			z.RecordSet.AAAARecords = append(z.RecordSet.AAAARecords[:i], z.RecordSet.AAAARecords[i+1:]...)
-			break
-		}
-	}
+	z.RecordSet.AAAARecords = removeOwned(z, z.RecordSet.AAAARecords, name, func(r *AAAARecord) string { return r.Name })
 }
 
 func (z *Zone) RemoveCNAMERecord(name string) {
-	for i, record := range z.RecordSet.CNAMERecords {
-		if record.Name == name {
-			z.RecordSet.CNAMERecords = append(z.RecordSet.CNAMERecords[:i], z.RecordSet.CNAMERecords[i+1:]...)
-			break
-		}
-	}
+	z.RecordSet.CNAMERecords = removeOwned(z, z.RecordSet.CNAMERecords, name, func(r *CNAMERecord) string { return r.Name })
 }
 
 func (z *Zone) RemoveDNSKEYRecord(name string) {
@@ -239,21 +239,11 @@ func (z *Zone) RemoveDSRecord(name string) {
 }
 
 func (z *Zone) RemoveMXRecord(name string) {
-	for i, record := range z.RecordSet.MXRecords {
-		if record.Name == name {
-			z.RecordSet.MXRecords = append(z.RecordSet.MXRecords[:i], z.RecordSet.MXRecords[i+1:]...)
-			break
-		}
-	}
+	z.RecordSet.MXRecords = removeOwned(z, z.RecordSet.MXRecords, name, func(r *MXRecord) string { return r.Name })
 }
 
 func (z *Zone) RemoveNSRecord(name string) {
-	for i, record := range z.RecordSet.NSRecords {
-		if record.Name == name {
-			z.RecordSet.NSRecords = append(z.RecordSet.NSRecords[:i], z.RecordSet.NSRecords[i+1:]...)
-			break
-		}
-	}
+	z.RecordSet.NSRecords = removeOwned(z, z.RecordSet.NSRecords, name, func(r *NSRecord) string { return r.Name })
 }
 
 func (z *Zone) RemoveRRSIGRecord(name string) {
@@ -266,21 +256,11 @@ func (z *Zone) RemoveRRSIGRecord(name string) {
 }
 
 func (z *Zone) RemoveSRVRecord(name string) {
-	for i, record := range z.RecordSet.SRVRecords {
-		if record.Name == name {
-			z.RecordSet.SRVRecords = append(z.RecordSet.SRVRecords[:i], z.RecordSet.SRVRecords[i+1:]...)
-			break
-		}
-	}
+	z.RecordSet.SRVRecords = removeOwned(z, z.RecordSet.SRVRecords, name, func(r *SRVRecord) string { return r.Name })
 }
 
 func (z *Zone) RemoveTXTRecord(name string) {
-	for i, record := range z.RecordSet.TXTRecords {
-		if record.Name == name {
-			z.RecordSet.TXTRecords = append(z.RecordSet.TXTRecords[:i], z.RecordSet.TXTRecords[i+1:]...)
-			break
-		}
-	}
+	z.RecordSet.TXTRecords = removeOwned(z, z.RecordSet.TXTRecords, name, func(r *TXTRecord) string { return r.Name })
 }
 
 // CAARecord methods
@@ -297,12 +277,7 @@ func (z *Zone) AddCAARecord(record *CAARecord) {
 
 // RemoveCAARecord removes a CAA record from the zone by name.
 func (z *Zone) RemoveCAARecord(name string) {
-	for i, record := range z.RecordSet.CAARecords {
-		if record.Name == name {
-			z.RecordSet.CAARecords = append(z.RecordSet.CAARecords[:i], z.RecordSet.CAARecords[i+1:]...)
-			break
-		}
-	}
+	z.RecordSet.CAARecords = removeOwned(z, z.RecordSet.CAARecords, name, func(r *CAARecord) string { return r.Name })
 }
 
 // TLSARecord methods
@@ -317,7 +292,7 @@ func (z *Zone) SetTLSARecords(records []*TLSARecord) {
 // already holds, with record's TTL, and any further copy of it is dropped.
 func (z *Zone) AddTLSARecord(record *TLSARecord) {
 	z.RecordSet.TLSARecords = addOnce(z.RecordSet.TLSARecords, record, func(held *TLSARecord) bool {
-		return z.SameOwner(held.Name, record.Name) && held.SameAssociation(record)
+		return z.holdsOwner(held.Name, record.Name) && held.SameAssociation(record)
 	})
 }
 
@@ -338,6 +313,38 @@ func (z *Zone) SameOwner(a, b string) bool {
 	return strings.EqualFold(z.absoluteName(a), z.absoluteName(b))
 }
 
+// OwnerIndex returns the index of the owner name in names that name denotes,
+// or -1 when there is none. names are record names as the zone stores them. The
+// spelling given comes first, then another spelling of the same owner
+// (SameOwner), then a full name that was stored without its trailing dot.
+func (z *Zone) OwnerIndex(names []string, name string) int {
+	if i := slices.Index(names, name); i >= 0 {
+		return i
+	}
+	if i := slices.IndexFunc(names, func(held string) bool { return z.SameOwner(held, name) }); i >= 0 {
+		return i
+	}
+	return slices.IndexFunc(names, func(held string) bool { return z.isUndotted(held, name) })
+}
+
+// holdsOwner reports whether held, a record name as the zone stores it, is the
+// owner name: the same owner, or the full name stored without its trailing dot.
+func (z *Zone) holdsOwner(held, name string) bool {
+	return z.SameOwner(held, name) || z.isUndotted(held, name)
+}
+
+// isUndotted reports whether held is the full name of this zone that name
+// writes with its trailing dot, stored without that dot.
+func (z *Zone) isUndotted(held, name string) bool {
+	full, dotted := strings.CutSuffix(name, ".")
+	if !dotted || !strings.EqualFold(held, full) {
+		return false
+	}
+	apex := strings.ToLower(strings.TrimRight(z.Name, "."))
+	full = strings.ToLower(full)
+	return full == apex || strings.HasSuffix(full, "."+apex)
+}
+
 // absoluteName resolves a record name against the zone's name. The result has
 // no trailing dot.
 func (z *Zone) absoluteName(name string) string {
@@ -352,12 +359,7 @@ func (z *Zone) absoluteName(name string) string {
 
 // RemoveTLSARecord removes a TLSA record from the zone by name.
 func (z *Zone) RemoveTLSARecord(name string) {
-	for i, record := range z.RecordSet.TLSARecords {
-		if record.Name == name {
-			z.RecordSet.TLSARecords = append(z.RecordSet.TLSARecords[:i], z.RecordSet.TLSARecords[i+1:]...)
-			break
-		}
-	}
+	z.RecordSet.TLSARecords = removeOwned(z, z.RecordSet.TLSARecords, name, func(r *TLSARecord) string { return r.Name })
 }
 
 // NSECRecord methods
