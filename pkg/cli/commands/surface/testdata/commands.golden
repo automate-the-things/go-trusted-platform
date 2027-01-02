@@ -284,6 +284,7 @@ command platformctl bmc console
   flag --bmc-user string default=""
   flag --help -h bool default="false"
   flag --log-file string default=""
+  flag --profile-id string default=""
   flag --send stringArray default="[]"
   flag --send-break bool default="false"
   flag --send-delay duration default="500ms"
