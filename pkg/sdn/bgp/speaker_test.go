@@ -63,6 +63,8 @@ type mockBGPServer struct {
 
 	// resets are the ResetPeer requests in order.
 	resets []*api.ResetPeerRequest
+	// resetErr refuses a reset.
+	resetErr error
 }
 
 func newMockBGPServer() *mockBGPServer {
@@ -210,6 +212,9 @@ func (m *mockBGPServer) ResetPeer(ctx context.Context, req *api.ResetPeerRequest
 
 	if _, exists := m.peers[req.Address]; !exists && req.Address != "all" {
 		return errors.New("peer not found")
+	}
+	if m.resetErr != nil {
+		return m.resetErr
 	}
 	m.resets = append(m.resets, req)
 	return nil

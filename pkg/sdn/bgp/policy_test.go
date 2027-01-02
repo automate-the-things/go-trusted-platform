@@ -210,6 +210,79 @@ func TestPolicySet_DefaultAcceptIsAPeerStatement(t *testing.T) {
 		"the import opt-in does not open export")
 }
 
+// TestPeerStatements_InstalledSetIntersectsAllowlist pins the export gate: a
+// learned unicast path is accepted only from the set of the installed
+// prefixes the peer's allowlist matches, and every other unicast statement
+// accepts only the speaker's own paths. Import, EVPN and a speaker without a
+// route owner are as they were.
+func TestPeerStatements_InstalledSetIntersectsAllowlist(t *testing.T) {
+	listed, open, silent := netip.MustParseAddr("198.51.100.2"), netip.MustParseAddr("198.51.100.3"), netip.MustParseAddr("198.51.100.4")
+	cfg := baseConfig()
+	cfg.Neighbors = []NeighborConfig{
+		{Address: listed, ASN: 65002, Policy: PeerPolicyConfig{
+			ExportAllow: []PrefixMatch{
+				{Prefix: netip.MustParsePrefix("198.18.0.0/16"), MaxLength: 24},
+				{Prefix: netip.MustParsePrefix("2001:db8:1::/48")},
+			},
+			ExportRouteTargets: []string{"65000:200"},
+		}},
+		{Address: open, ASN: 65003, Policy: PeerPolicyConfig{ExportDefaultAccept: true}},
+		{Address: silent, ASN: 65004},
+	}
+	cfg.Announce = nil
+	require.NoError(t, cfg.Validate())
+	s := &Speaker{config: cfg, routeOwner: newFakeOwner(), installed: map[netip.Prefix]struct{}{}}
+	all := []string{"198.18.0.0/16", "198.18.1.0/24", "198.18.1.0/25", "198.19.1.0/24", "2001:db8:1::/48", "2001:db8:1:1::/64"}
+	for _, prefix := range all {
+		s.installed[netip.MustParsePrefix(prefix)] = struct{}{}
+	}
+	set, err := s.policySet()
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{"198.18.0.0/16", "198.18.1.0/24"}, installedSet(t, set, listed, familySuffixV4))
+	assert.Equal(t, []string{"2001:db8:1::/48"}, installedSet(t, set, listed, familySuffixV6))
+	assert.Equal(t, all[:4], installedSet(t, set, open, familySuffixV4), "accept-by-default takes every installed route")
+	assert.Equal(t, all[4:], installedSet(t, set, open, familySuffixV6))
+	assert.Empty(t, installedSet(t, set, silent, familySuffixV4))
+	assert.Empty(t, installedSet(t, set, silent, familySuffixV6))
+
+	for _, peer := range []netip.Addr{listed, open, silent} {
+		name := policyName(policyPrefixExport, peer)
+		learned := map[string]bool{}
+		for _, statement := range statementsFor(t, set, policyPrefixExport, name) {
+			if statement.GetConditions().GetRouteType() != api.Conditions_ROUTE_TYPE_LOCAL {
+				learned[statement.GetName()] = true
+			}
+		}
+		want := map[string]bool{
+			name + installedSetSuffix + familySuffixV4 + "-accept": true,
+			name + installedSetSuffix + familySuffixV6 + "-accept": true,
+		}
+		switch peer {
+		case listed:
+			want[name+routeTargetSuffix+"-accept"] = true
+		case open:
+			want[name+"-default-accept-evpn"] = true
+		}
+		assert.Equal(t, want, learned, "%s: the statements that accept a learned path", peer)
+		for _, statement := range statementsFor(t, set, policyPrefixImport, policyName(policyPrefixImport, peer)) {
+			assert.Equal(t, api.Conditions_ROUTE_TYPE_UNSPECIFIED, statement.GetConditions().GetRouteType())
+		}
+	}
+	for _, statement := range statementsFor(t, set, policyPrefixExport, policyName(policyPrefixExport, open)+"-default-accept-evpn") {
+		require.Len(t, statement.GetConditions().GetAfiSafiIn(), 1)
+		assert.Equal(t, api.Family_AFI_L2VPN, statement.GetConditions().GetAfiSafiIn()[0].GetAfi())
+	}
+
+	s.routeOwner = nil
+	set, err = s.policySet()
+	require.NoError(t, err)
+	for _, statement := range statementsFor(t, set, policyPrefixExport, policyPrefixExport) {
+		assert.Equal(t, api.Conditions_ROUTE_TYPE_UNSPECIFIED, statement.GetConditions().GetRouteType())
+		assert.NotContains(t, statement.GetName(), installedSetSuffix)
+	}
+}
+
 func TestPolicySet_RefusesAnUnvalidatedRouteTarget(t *testing.T) {
 	cfg := baseConfig()
 	cfg.Neighbors = []NeighborConfig{{Address: netip.MustParseAddr("198.51.100.2"), ASN: 65002,
