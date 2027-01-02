@@ -8,6 +8,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	wsdevice "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
+	restdevice "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/router"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
@@ -53,13 +54,16 @@ func (a restScopeAuthorizer) RequireScope(scope string) func(next http.Handler) 
 
 // SetDeviceRouterHandlers mounts the device operator routes (devices,
 // profiles, templates, lifecycle and attestation) at /api/v1 on the daemon
-// REST listener. Every route authenticates through guard and needs the
-// device:* scope the gRPC catalog gives its rpc. The machine-facing routes
-// and the provisioning routes are not mounted here: SetConfigDeliveryHandler
+// REST listener, and the bootstrap seeder's two template routes under
+// /api/v1/platform/devices/templates. Every route authenticates through guard
+// and needs the device:* scope the gRPC catalog gives its rpc. Profiles and
+// templates are held to the tenant of the verified caller; systemTenantID
+// owns those stored without a tenant. The machine-facing routes and the
+// provisioning routes are not mounted here: SetConfigDeliveryHandler
 // serves provisioning. Without the device, profile and template services the
 // router has no handlers, so nothing is mounted. Register it before
 // SetDeviceHandlers: the first matching route wins.
-func (s *RESTServer) SetDeviceRouterHandlers(logger *logging.Logger, deviceSvc device.DeviceService, profileSvc device.DeviceProfileService, templateSvc device.DeviceTemplateService, attestSvc platformv1.DeviceServiceServer, guard *restapi.ScopeGuard) error {
+func (s *RESTServer) SetDeviceRouterHandlers(logger *logging.Logger, deviceSvc device.DeviceService, profileSvc device.DeviceProfileService, templateSvc device.DeviceTemplateService, attestSvc platformv1.DeviceServiceServer, guard *restapi.ScopeGuard, systemTenantID string) error {
 	switch {
 	case logger == nil:
 		return ErrDeviceRESTUnavailable{Reason: "no logger"}
@@ -68,6 +72,8 @@ func (s *RESTServer) SetDeviceRouterHandlers(logger *logging.Logger, deviceSvc d
 	case deviceSvc == nil || profileSvc == nil || templateSvc == nil:
 		return nil
 	}
+	profileSvc = wsdevice.NewTenantProfileService(profileSvc, systemTenantID, deviceTemplateCaller(systemTenantID))
+	templateSvc = tenantDeviceTemplates(templateSvc, systemTenantID)
 	respWriter := response.NewResponseWriter(logger, nil)
 	crudHandler := wsdevice.NewCRUDHandler(logger, respWriter, deviceSvc, profileSvc)
 	templateHandler := wsdevice.NewTemplateHandler(logger, respWriter, templateSvc, profileSvc, deviceSvc)
@@ -84,6 +90,7 @@ func (s *RESTServer) SetDeviceRouterHandlers(logger *logging.Logger, deviceSvc d
 	parent.Use(authz.authorize)
 	// The device router's paths are relative to the /api/v1 parent.
 	deviceRouter.RegisterRoutes(parent)
+	restdevice.NewDeviceRouter(logger, respWriter, templateSvc, profileSvc).RegisterRoutes(parent)
 	s.logger.Info("Device router REST routes registered", "attestation", attestSvc != nil)
 	return nil
 }

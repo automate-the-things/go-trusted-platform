@@ -21,6 +21,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -40,22 +41,14 @@ func (c *countingTokens) AuthorizeToken(ctx context.Context, token, requiredPerm
 	return deviceRESTCallers.AuthorizeToken(ctx, token, requiredPerm, dpopProof, htm, htu)
 }
 
-// deviceRESTProfiles resolves a booting machine's profile by MAC, as
-// ProfileService.FindConfigForDevice does over its DAO.
+// deviceRESTProfiles is a profile service whose stored profiles are profiles.
 type deviceRESTProfiles struct {
 	device.DeviceProfileService
-	byMAC map[string]*entities.DeviceProfile
+	profiles []*entities.DeviceProfile
 }
 
-func (p deviceRESTProfiles) FindConfigForDevice(_ context.Context, ekSerial, mac string) (*entities.DeviceProfile, error) {
-	if ekSerial == "" && mac == "" {
-		return nil, device.ErrDeviceIdentityRequired{}
-	}
-	profile, ok := p.byMAC[mac]
-	if !ok {
-		return nil, device.ErrNoMatchingConfig{EKSerial: ekSerial, MAC: mac}
-	}
-	return profile, nil
+func (p deviceRESTProfiles) Page(context.Context, datastore.PageQuery) (datastore.PageResult[*entities.DeviceProfile], error) {
+	return datastore.PageResult[*entities.DeviceProfile]{Entities: p.profiles}, nil
 }
 
 // recordingLifecycleServer counts the disables that reach it.
@@ -73,13 +66,13 @@ func (s *recordingLifecycleServer) DisableDevice(context.Context, *platformv1.Di
 // profile finder and lifecycle server.
 func deviceRESTServer(t *testing.T, tokens restapi.TokenAuthorizer, lifecycle platformv1.DeviceServiceServer) *RESTServer {
 	t.Helper()
-	profiles := deviceRESTProfiles{byMAC: map[string]*entities.DeviceProfile{
-		"52:54:00:12:34:56": {ID: 7, Name: "edge"},
+	profiles := deviceRESTProfiles{profiles: []*entities.DeviceProfile{
+		{ID: 7, TenantID: iamRESTTenantA, Name: "edge", MACAddress: "52:54:00:12:34:56"},
 	}}
 	s := &RESTServer{router: mux.NewRouter(), logger: slog.Default()}
 	guard := restapi.NewScopeGuard(tokens, nil, nil)
 	require.NoError(t, s.SetDeviceRouterHandlers(logging.DefaultLogger(), routeTableDeviceService{}, profiles,
-		routeTableDeviceTemplates{}, lifecycle, guard))
+		routeTableDeviceTemplates{}, lifecycle, guard, iamRESTSystemTenant))
 	return s
 }
 
@@ -98,7 +91,7 @@ func TestSetDeviceRouterHandlers_RefusesAMissingDependency(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := &RESTServer{router: mux.NewRouter(), logger: slog.Default()}
 			err := s.SetDeviceRouterHandlers(tc.logger, routeTableDeviceService{}, deviceRESTProfiles{},
-				routeTableDeviceTemplates{}, &recordingLifecycleServer{}, tc.guard)
+				routeTableDeviceTemplates{}, &recordingLifecycleServer{}, tc.guard, iamRESTSystemTenant)
 			var unavailable ErrDeviceRESTUnavailable
 			require.ErrorAs(t, err, &unavailable)
 			assert.Equal(t, tc.reason, unavailable.Reason)
@@ -114,7 +107,7 @@ func TestSetDeviceRouterHandlers_MountsNothingWithoutServices(t *testing.T) {
 	s := &RESTServer{router: mux.NewRouter(), logger: slog.Default()}
 	guard := restapi.NewScopeGuard(deviceRESTCallers, nil, nil)
 	require.NoError(t, s.SetDeviceRouterHandlers(logging.DefaultLogger(), routeTableDeviceService{}, deviceRESTProfiles{},
-		nil, &recordingLifecycleServer{}, guard))
+		nil, &recordingLifecycleServer{}, guard, iamRESTSystemTenant))
 	assert.Empty(t, restRouteTemplates(t, s, "/api/v1/"))
 }
 

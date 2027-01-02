@@ -161,7 +161,7 @@ func templateTransportsOver(t *testing.T, systemTenantID string, svcs realTempla
 	}
 	rest := &RESTServer{router: mux.NewRouter(), logger: slog.Default()}
 	require.NoError(t, rest.SetDeviceRouterHandlers(logging.DefaultLogger(), routeTableDeviceService{}, svcs.profiles,
-		held, grpcService, restapi.NewScopeGuard(tokens, nil, nil)))
+		held, grpcService, restapi.NewScopeGuard(tokens, nil, nil), systemTenantID))
 
 	return []templateTransport{
 		{name: "gRPC", verbs: commonTemplateVerbs, call: func(_ *testing.T, caller, verb string, req templateCall) templateAnswer {
