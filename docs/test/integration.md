@@ -534,6 +534,12 @@ it and asserts through the daemon's API over its Unix socket.
 | `TestConfigFile_SectionsMakeTheirObjects` | The start makes the proxy pools, proxy routes and address pools that are missing. The daemon serves the operator's own zone and lists its VLAN on the node's bridge |
 | `TestConfigFile_WritesNoSecondManager` | A proxy route, a proxy pool and an address pool changed through the API are unchanged after a restart with the same file |
 | `TestConfigFile_BuiltinZoneRulesAndOmission` | A built-in zone's rules changed, and an optional built-in zone left out, are served so, both from the file and through the API |
+| `TestConsolePeer_AnotherAccountIsRefused` | A process of another account connects to the daemon's Unix socket and is refused the serial console, with no audit record and nothing sent to the controller; the same process under the daemon's own account has the console |
+
+`TestConsolePeer_AnotherAccountIsRefused` starts the daemon in the test process
+with its Unix listener alone, before a simulated controller, and uses none of
+the runner's variables. It starts its client under another account, so it needs
+root and fails without it.
 
 The address pools are in the `quicbaas` IPAM backend, so they are still stored
 at the next start. The tests run one at a time on one platform directory: the

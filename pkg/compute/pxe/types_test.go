@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestProvisioningState_String(t *testing.T) {
@@ -112,7 +113,7 @@ func TestProvisioningState_CanTransitionTo(t *testing.T) {
 		// Valid transitions from Unknown
 		{"unknown_to_discovered", StateUnknown, StateDiscovered, true},
 		{"unknown_to_failed", StateUnknown, StateFailed, true},
-		{"unknown_to_quarantined", StateUnknown, StateQuarantined, true},
+		{"unknown_to_quarantined", StateUnknown, StateQuarantined, false},
 		{"unknown_to_booting", StateUnknown, StateBooting, false},
 
 		// Valid transitions from Discovered
@@ -338,25 +339,46 @@ func TestDeviceFilter_Matches(t *testing.T) {
 	}
 }
 
-func TestHasPrefix(t *testing.T) {
+// The MAC filter matches a whole address or any leading part of it.
+func TestDeviceFilter_Matches_MACPrefix(t *testing.T) {
+	mac, err := net.ParseMAC("00:11:22:33:44:55")
+	require.NoError(t, err)
+
 	tests := []struct {
 		name     string
-		s        string
+		mac      net.HardwareAddr
 		prefix   string
 		expected bool
 	}{
-		{"exact_match", "hello", "hello", true},
-		{"prefix_match", "hello world", "hello", true},
-		{"no_match", "hello", "world", false},
-		{"empty_prefix", "hello", "", true},
-		{"empty_string", "", "hello", false},
-		{"both_empty", "", "", true},
-		{"prefix_longer_than_string", "hi", "hello", false},
+		{"exact_match", mac, "00:11:22:33:44:55", true},
+		{"prefix_match", mac, "00:11", true},
+		{"no_match", mac, "11:22", false},
+		{"empty_prefix", mac, "", true},
+		{"empty_address", nil, "00:11", false},
+		{"both_empty", nil, "", true},
+		{"prefix_longer_than_address", mac, "00:11:22:33:44:55:66", false},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.expected, hasPrefix(tt.s, tt.prefix))
+			filter := &DeviceFilter{MACAddress: tt.prefix}
+			assert.Equal(t, tt.expected, filter.Matches(&DeviceInfo{MACAddress: tt.mac}))
 		})
+	}
+}
+
+// Every pair of states gets one answer, from the device state and from the
+// state manager alike.
+func TestTransitionTable_OneAnswer(t *testing.T) {
+	states := []ProvisioningState{
+		StateUnknown, StateDiscovered, StateBooting, StateInstalling,
+		StateInstallComplete, StateEnrolling, StateEnrolled,
+		StateAuthorizing, StateAuthorized, StateFailed, StateQuarantined,
+		ProvisioningState("invalid"),
+	}
+	for _, from := range states {
+		for _, to := range states {
+			assert.Equal(t, IsValidTransition(from, to), from.CanTransitionTo(to), "%s to %s", from, to)
+		}
 	}
 }

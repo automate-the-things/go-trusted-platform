@@ -284,3 +284,21 @@ type ProfileStore interface {
 	// Get retrieves a device profile by its ID.
 	Get(ctx context.Context, id uint64) (*Config, error)
 }
+
+// ProfileEndpointStore is a ProfileStore that can name the controller of a
+// profile without its account. A serial console needs one: the console is
+// claimed and audited before the account is read and before anything is sent.
+type ProfileEndpointStore interface {
+	ProfileStore
+
+	// Endpoint returns the address, port and protocol of the profile's
+	// controller. It never contacts the controller, and the account of its
+	// config is not the one to sign in with.
+	Endpoint(ctx context.Context, id uint64) (*Config, error)
+
+	// Account returns the config of the profile with the account to sign in
+	// with, as Get does. It calls check with the controller the profile names
+	// now, before it reads the account or contacts that controller, and
+	// returns check's error.
+	Account(ctx context.Context, id uint64, check func(endpoint *Config) error) (*Config, error)
+}

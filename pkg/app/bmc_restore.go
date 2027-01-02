@@ -299,7 +299,7 @@ func runRestoreCore(
 		NotBefore:    newCert.NotBefore,
 		NotAfter:     newCert.NotAfter,
 		SPKISHA256:   certSPKISHA256(newCert),
-		SHA256:       certDERSHA256(newCert),
+		SHA256:       bmc.CertDERSHA256Hex(newCert),
 		CapturedAt:   time.Now().UTC(),
 	}
 	result.Steps = append(result.Steps, BMCEnrollStep{
@@ -316,7 +316,7 @@ func runRestoreCore(
 	switch {
 	case core.pinUpdater != nil:
 		spki := certSPKISHA256(newCert)
-		if pinErr := core.pinUpdater(ctx, host, int(port), spki, certDERSHA256(newCert)); pinErr != nil {
+		if pinErr := core.pinUpdater(ctx, host, int(port), spki, bmc.CertDERSHA256Hex(newCert)); pinErr != nil {
 			result.Steps = append(result.Steps, BMCEnrollStep{
 				Name:   "pin-update",
 				OK:     false,

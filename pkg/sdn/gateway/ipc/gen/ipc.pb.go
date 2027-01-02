@@ -3180,7 +3180,10 @@ type Route struct {
 	Prefix   string        `protobuf:"bytes,3,opt,name=prefix,proto3" json:"prefix,omitempty"`
 	NextHops []*NextHop    `protobuf:"bytes,4,rep,name=next_hops,json=nextHops,proto3" json:"next_hops,omitempty"`
 	// internal marks a BGP route of an internal peer.
-	Internal      bool `protobuf:"varint,5,opt,name=internal,proto3" json:"internal,omitempty"`
+	Internal bool `protobuf:"varint,5,opt,name=internal,proto3" json:"internal,omitempty"`
+	// advertised says that the producer advertises prefix to a peer while the
+	// route is installed.
+	Advertised    bool `protobuf:"varint,6,opt,name=advertised,proto3" json:"advertised,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3246,6 +3249,13 @@ func (x *Route) GetNextHops() []*NextHop {
 func (x *Route) GetInternal() bool {
 	if x != nil {
 		return x.Internal
+	}
+	return false
+}
+
+func (x *Route) GetAdvertised() bool {
+	if x != nil {
+		return x.Advertised
 	}
 	return false
 }
@@ -3496,9 +3506,16 @@ func (*RegisterRequest) Descriptor() ([]byte, []int) {
 }
 
 type RegisterResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// preserved are the families whose kernel routes behind the prefixes the
+	// producer had advertised stayed untouched since its loss. It is empty for
+	// a producer that did not send originated at its last EndOfSync.
+	Preserved []AddressFamily `protobuf:"varint,1,rep,packed,name=preserved,proto3,enum=gatewayd.ipc.v1.AddressFamily" json:"preserved,omitempty"`
+	// deadline_boottime_nano is the CLOCK_BOOTTIME instant in nanoseconds by
+	// which the producer has to send EndOfSync.
+	DeadlineBoottimeNano int64 `protobuf:"varint,2,opt,name=deadline_boottime_nano,json=deadlineBoottimeNano,proto3" json:"deadline_boottime_nano,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *RegisterResponse) Reset() {
@@ -3529,6 +3546,20 @@ func (x *RegisterResponse) ProtoReflect() protoreflect.Message {
 // Deprecated: Use RegisterResponse.ProtoReflect.Descriptor instead.
 func (*RegisterResponse) Descriptor() ([]byte, []int) {
 	return file_ipc_proto_rawDescGZIP(), []int{60}
+}
+
+func (x *RegisterResponse) GetPreserved() []AddressFamily {
+	if x != nil {
+		return x.Preserved
+	}
+	return nil
+}
+
+func (x *RegisterResponse) GetDeadlineBoottimeNano() int64 {
+	if x != nil {
+		return x.DeadlineBoottimeNano
+	}
+	return 0
 }
 
 type SyncRoutesRequest struct {
@@ -3822,7 +3853,12 @@ func (*WithdrawRoutesResponse) Descriptor() ([]byte, []int) {
 }
 
 type EndOfSyncRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// originated are the prefixes the producer advertises without a route of
+	// its own. Absent, no family of the producer is preserved after its loss.
+	// The producer sends EndOfSync again when the set changes: before it
+	// advertises a new prefix, and after it has withdrawn an old one.
+	Originated    *OriginatedPrefixes `protobuf:"bytes,1,opt,name=originated,proto3" json:"originated,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3857,6 +3893,57 @@ func (*EndOfSyncRequest) Descriptor() ([]byte, []int) {
 	return file_ipc_proto_rawDescGZIP(), []int{67}
 }
 
+func (x *EndOfSyncRequest) GetOriginated() *OriginatedPrefixes {
+	if x != nil {
+		return x.Originated
+	}
+	return nil
+}
+
+type OriginatedPrefixes struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Prefixes      []string               `protobuf:"bytes,1,rep,name=prefixes,proto3" json:"prefixes,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *OriginatedPrefixes) Reset() {
+	*x = OriginatedPrefixes{}
+	mi := &file_ipc_proto_msgTypes[68]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OriginatedPrefixes) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OriginatedPrefixes) ProtoMessage() {}
+
+func (x *OriginatedPrefixes) ProtoReflect() protoreflect.Message {
+	mi := &file_ipc_proto_msgTypes[68]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use OriginatedPrefixes.ProtoReflect.Descriptor instead.
+func (*OriginatedPrefixes) Descriptor() ([]byte, []int) {
+	return file_ipc_proto_rawDescGZIP(), []int{68}
+}
+
+func (x *OriginatedPrefixes) GetPrefixes() []string {
+	if x != nil {
+		return x.Prefixes
+	}
+	return nil
+}
+
 type EndOfSyncResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -3865,7 +3952,7 @@ type EndOfSyncResponse struct {
 
 func (x *EndOfSyncResponse) Reset() {
 	*x = EndOfSyncResponse{}
-	mi := &file_ipc_proto_msgTypes[68]
+	mi := &file_ipc_proto_msgTypes[69]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3877,7 +3964,7 @@ func (x *EndOfSyncResponse) String() string {
 func (*EndOfSyncResponse) ProtoMessage() {}
 
 func (x *EndOfSyncResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[68]
+	mi := &file_ipc_proto_msgTypes[69]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3890,7 +3977,7 @@ func (x *EndOfSyncResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EndOfSyncResponse.ProtoReflect.Descriptor instead.
 func (*EndOfSyncResponse) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{68}
+	return file_ipc_proto_rawDescGZIP(), []int{69}
 }
 
 type WatchInstalledRequest struct {
@@ -3901,7 +3988,7 @@ type WatchInstalledRequest struct {
 
 func (x *WatchInstalledRequest) Reset() {
 	*x = WatchInstalledRequest{}
-	mi := &file_ipc_proto_msgTypes[69]
+	mi := &file_ipc_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3913,7 +4000,7 @@ func (x *WatchInstalledRequest) String() string {
 func (*WatchInstalledRequest) ProtoMessage() {}
 
 func (x *WatchInstalledRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[69]
+	mi := &file_ipc_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3926,7 +4013,7 @@ func (x *WatchInstalledRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchInstalledRequest.ProtoReflect.Descriptor instead.
 func (*WatchInstalledRequest) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{69}
+	return file_ipc_proto_rawDescGZIP(), []int{70}
 }
 
 type SnapshotEnd struct {
@@ -3937,7 +4024,7 @@ type SnapshotEnd struct {
 
 func (x *SnapshotEnd) Reset() {
 	*x = SnapshotEnd{}
-	mi := &file_ipc_proto_msgTypes[70]
+	mi := &file_ipc_proto_msgTypes[71]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3949,7 +4036,7 @@ func (x *SnapshotEnd) String() string {
 func (*SnapshotEnd) ProtoMessage() {}
 
 func (x *SnapshotEnd) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[70]
+	mi := &file_ipc_proto_msgTypes[71]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3962,7 +4049,7 @@ func (x *SnapshotEnd) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SnapshotEnd.ProtoReflect.Descriptor instead.
 func (*SnapshotEnd) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{70}
+	return file_ipc_proto_rawDescGZIP(), []int{71}
 }
 
 type WatchInstalledResponse struct {
@@ -3974,6 +4061,7 @@ type WatchInstalledResponse struct {
 	//	*WatchInstalledResponse_Route
 	//	*WatchInstalledResponse_SnapshotEnd
 	//	*WatchInstalledResponse_Removed
+	//	*WatchInstalledResponse_PreservedLost
 	Event         isWatchInstalledResponse_Event `protobuf_oneof:"event"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -3981,7 +4069,7 @@ type WatchInstalledResponse struct {
 
 func (x *WatchInstalledResponse) Reset() {
 	*x = WatchInstalledResponse{}
-	mi := &file_ipc_proto_msgTypes[71]
+	mi := &file_ipc_proto_msgTypes[72]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3993,7 +4081,7 @@ func (x *WatchInstalledResponse) String() string {
 func (*WatchInstalledResponse) ProtoMessage() {}
 
 func (x *WatchInstalledResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[71]
+	mi := &file_ipc_proto_msgTypes[72]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4006,7 +4094,7 @@ func (x *WatchInstalledResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchInstalledResponse.ProtoReflect.Descriptor instead.
 func (*WatchInstalledResponse) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{71}
+	return file_ipc_proto_rawDescGZIP(), []int{72}
 }
 
 func (x *WatchInstalledResponse) GetSequence() uint64 {
@@ -4050,6 +4138,15 @@ func (x *WatchInstalledResponse) GetRemoved() *RouteKey {
 	return nil
 }
 
+func (x *WatchInstalledResponse) GetPreservedLost() AddressFamily {
+	if x != nil {
+		if x, ok := x.Event.(*WatchInstalledResponse_PreservedLost); ok {
+			return x.PreservedLost
+		}
+	}
+	return AddressFamily_ADDRESS_FAMILY_UNSPECIFIED
+}
+
 type isWatchInstalledResponse_Event interface {
 	isWatchInstalledResponse_Event()
 }
@@ -4069,11 +4166,19 @@ type WatchInstalledResponse_Removed struct {
 	Removed *RouteKey `protobuf:"bytes,4,opt,name=removed,proto3,oneof"`
 }
 
+type WatchInstalledResponse_PreservedLost struct {
+	// preserved_lost is a family of RegisterResponse.preserved whose kernel
+	// routes changed since. It is sent once and never taken back.
+	PreservedLost AddressFamily `protobuf:"varint,5,opt,name=preserved_lost,json=preservedLost,proto3,enum=gatewayd.ipc.v1.AddressFamily,oneof"`
+}
+
 func (*WatchInstalledResponse_Route) isWatchInstalledResponse_Event() {}
 
 func (*WatchInstalledResponse_SnapshotEnd) isWatchInstalledResponse_Event() {}
 
 func (*WatchInstalledResponse_Removed) isWatchInstalledResponse_Event() {}
+
+func (*WatchInstalledResponse_PreservedLost) isWatchInstalledResponse_Event() {}
 
 type ListRoutesRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -4083,7 +4188,7 @@ type ListRoutesRequest struct {
 
 func (x *ListRoutesRequest) Reset() {
 	*x = ListRoutesRequest{}
-	mi := &file_ipc_proto_msgTypes[72]
+	mi := &file_ipc_proto_msgTypes[73]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4095,7 +4200,7 @@ func (x *ListRoutesRequest) String() string {
 func (*ListRoutesRequest) ProtoMessage() {}
 
 func (x *ListRoutesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[72]
+	mi := &file_ipc_proto_msgTypes[73]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4108,7 +4213,7 @@ func (x *ListRoutesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListRoutesRequest.ProtoReflect.Descriptor instead.
 func (*ListRoutesRequest) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{72}
+	return file_ipc_proto_rawDescGZIP(), []int{73}
 }
 
 type ListRoutesResponse struct {
@@ -4120,7 +4225,7 @@ type ListRoutesResponse struct {
 
 func (x *ListRoutesResponse) Reset() {
 	*x = ListRoutesResponse{}
-	mi := &file_ipc_proto_msgTypes[73]
+	mi := &file_ipc_proto_msgTypes[74]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4132,7 +4237,7 @@ func (x *ListRoutesResponse) String() string {
 func (*ListRoutesResponse) ProtoMessage() {}
 
 func (x *ListRoutesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[73]
+	mi := &file_ipc_proto_msgTypes[74]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4145,7 +4250,7 @@ func (x *ListRoutesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListRoutesResponse.ProtoReflect.Descriptor instead.
 func (*ListRoutesResponse) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{73}
+	return file_ipc_proto_rawDescGZIP(), []int{74}
 }
 
 func (x *ListRoutesResponse) GetRoutes() []*RouteState {
@@ -4325,13 +4430,16 @@ const file_ipc_proto_rawDesc = "" +
 	"\x03ino\x18\x02 \x01(\x04R\x03ino\"A\n" +
 	"\aNextHop\x12\x18\n" +
 	"\agateway\x18\x01 \x01(\tR\agateway\x12\x1c\n" +
-	"\tinterface\x18\x02 \x01(\tR\tinterface\"\xc0\x01\n" +
+	"\tinterface\x18\x02 \x01(\tR\tinterface\"\xe0\x01\n" +
 	"\x05Route\x126\n" +
 	"\x06family\x18\x01 \x01(\x0e2\x1e.gatewayd.ipc.v1.AddressFamilyR\x06family\x12\x14\n" +
 	"\x05table\x18\x02 \x01(\rR\x05table\x12\x16\n" +
 	"\x06prefix\x18\x03 \x01(\tR\x06prefix\x125\n" +
 	"\tnext_hops\x18\x04 \x03(\v2\x18.gatewayd.ipc.v1.NextHopR\bnextHops\x12\x1a\n" +
-	"\binternal\x18\x05 \x01(\bR\binternal\"p\n" +
+	"\binternal\x18\x05 \x01(\bR\binternal\x12\x1e\n" +
+	"\n" +
+	"advertised\x18\x06 \x01(\bR\n" +
+	"advertised\"p\n" +
 	"\bRouteKey\x126\n" +
 	"\x06family\x18\x01 \x01(\x0e2\x1e.gatewayd.ipc.v1.AddressFamilyR\x06family\x12\x14\n" +
 	"\x05table\x18\x02 \x01(\rR\x05table\x12\x16\n" +
@@ -4348,8 +4456,10 @@ const file_ipc_proto_rawDesc = "" +
 	"\tinstalled\x18\x03 \x01(\bR\tinstalled\x12\x14\n" +
 	"\x05stale\x18\x04 \x01(\bR\x05stale\x12\x16\n" +
 	"\x06reason\x18\x05 \x01(\tR\x06reason\"\x11\n" +
-	"\x0fRegisterRequest\"\x12\n" +
-	"\x10RegisterResponse\"\x8b\x01\n" +
+	"\x0fRegisterRequest\"\x86\x01\n" +
+	"\x10RegisterResponse\x12<\n" +
+	"\tpreserved\x18\x01 \x03(\x0e2\x1e.gatewayd.ipc.v1.AddressFamilyR\tpreserved\x124\n" +
+	"\x16deadline_boottime_nano\x18\x02 \x01(\x03R\x14deadlineBoottimeNano\"\x8b\x01\n" +
 	"\x11SyncRoutesRequest\x12\x14\n" +
 	"\x05table\x18\x01 \x01(\rR\x05table\x12.\n" +
 	"\x06routes\x18\x02 \x03(\v2\x16.gatewayd.ipc.v1.RouteR\x06routes\x120\n" +
@@ -4364,16 +4474,22 @@ const file_ipc_proto_rawDesc = "" +
 	"\x15WithdrawRoutesRequest\x121\n" +
 	"\x06routes\x18\x01 \x03(\v2\x19.gatewayd.ipc.v1.RouteKeyR\x06routes\x120\n" +
 	"\x05rules\x18\x02 \x03(\v2\x1a.gatewayd.ipc.v1.RouteRuleR\x05rules\"\x18\n" +
-	"\x16WithdrawRoutesResponse\"\x12\n" +
-	"\x10EndOfSyncRequest\"\x13\n" +
+	"\x16WithdrawRoutesResponse\"W\n" +
+	"\x10EndOfSyncRequest\x12C\n" +
+	"\n" +
+	"originated\x18\x01 \x01(\v2#.gatewayd.ipc.v1.OriginatedPrefixesR\n" +
+	"originated\"0\n" +
+	"\x12OriginatedPrefixes\x12\x1a\n" +
+	"\bprefixes\x18\x01 \x03(\tR\bprefixes\"\x13\n" +
 	"\x11EndOfSyncResponse\"\x17\n" +
 	"\x15WatchInstalledRequest\"\r\n" +
-	"\vSnapshotEnd\"\xec\x01\n" +
+	"\vSnapshotEnd\"\xb5\x02\n" +
 	"\x16WatchInstalledResponse\x12\x1a\n" +
 	"\bsequence\x18\x01 \x01(\x04R\bsequence\x123\n" +
 	"\x05route\x18\x02 \x01(\v2\x1b.gatewayd.ipc.v1.RouteStateH\x00R\x05route\x12A\n" +
 	"\fsnapshot_end\x18\x03 \x01(\v2\x1c.gatewayd.ipc.v1.SnapshotEndH\x00R\vsnapshotEnd\x125\n" +
-	"\aremoved\x18\x04 \x01(\v2\x19.gatewayd.ipc.v1.RouteKeyH\x00R\aremovedB\a\n" +
+	"\aremoved\x18\x04 \x01(\v2\x19.gatewayd.ipc.v1.RouteKeyH\x00R\aremoved\x12G\n" +
+	"\x0epreserved_lost\x18\x05 \x01(\x0e2\x1e.gatewayd.ipc.v1.AddressFamilyH\x00R\rpreservedLostB\a\n" +
 	"\x05event\"\x13\n" +
 	"\x11ListRoutesRequest\"I\n" +
 	"\x12ListRoutesResponse\x123\n" +
@@ -4478,7 +4594,7 @@ func file_ipc_proto_rawDescGZIP() []byte {
 }
 
 var file_ipc_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_ipc_proto_msgTypes = make([]protoimpl.MessageInfo, 74)
+var file_ipc_proto_msgTypes = make([]protoimpl.MessageInfo, 75)
 var file_ipc_proto_goTypes = []any{
 	(ProcessState)(0),                 // 0: gatewayd.ipc.v1.ProcessState
 	(VPNPeerRefusalClass)(0),          // 1: gatewayd.ipc.v1.VPNPeerRefusalClass
@@ -4552,12 +4668,13 @@ var file_ipc_proto_goTypes = []any{
 	(*WithdrawRoutesRequest)(nil),     // 69: gatewayd.ipc.v1.WithdrawRoutesRequest
 	(*WithdrawRoutesResponse)(nil),    // 70: gatewayd.ipc.v1.WithdrawRoutesResponse
 	(*EndOfSyncRequest)(nil),          // 71: gatewayd.ipc.v1.EndOfSyncRequest
-	(*EndOfSyncResponse)(nil),         // 72: gatewayd.ipc.v1.EndOfSyncResponse
-	(*WatchInstalledRequest)(nil),     // 73: gatewayd.ipc.v1.WatchInstalledRequest
-	(*SnapshotEnd)(nil),               // 74: gatewayd.ipc.v1.SnapshotEnd
-	(*WatchInstalledResponse)(nil),    // 75: gatewayd.ipc.v1.WatchInstalledResponse
-	(*ListRoutesRequest)(nil),         // 76: gatewayd.ipc.v1.ListRoutesRequest
-	(*ListRoutesResponse)(nil),        // 77: gatewayd.ipc.v1.ListRoutesResponse
+	(*OriginatedPrefixes)(nil),        // 72: gatewayd.ipc.v1.OriginatedPrefixes
+	(*EndOfSyncResponse)(nil),         // 73: gatewayd.ipc.v1.EndOfSyncResponse
+	(*WatchInstalledRequest)(nil),     // 74: gatewayd.ipc.v1.WatchInstalledRequest
+	(*SnapshotEnd)(nil),               // 75: gatewayd.ipc.v1.SnapshotEnd
+	(*WatchInstalledResponse)(nil),    // 76: gatewayd.ipc.v1.WatchInstalledResponse
+	(*ListRoutesRequest)(nil),         // 77: gatewayd.ipc.v1.ListRoutesRequest
+	(*ListRoutesResponse)(nil),        // 78: gatewayd.ipc.v1.ListRoutesResponse
 }
 var file_ipc_proto_depIdxs = []int32{
 	55, // 0: gatewayd.ipc.v1.BGPStatusResponse.refusal:type_name -> gatewayd.ipc.v1.ServiceRefusal
@@ -4592,85 +4709,88 @@ var file_ipc_proto_depIdxs = []int32{
 	58, // 29: gatewayd.ipc.v1.Route.next_hops:type_name -> gatewayd.ipc.v1.NextHop
 	3,  // 30: gatewayd.ipc.v1.RouteKey.family:type_name -> gatewayd.ipc.v1.AddressFamily
 	59, // 31: gatewayd.ipc.v1.RouteState.route:type_name -> gatewayd.ipc.v1.Route
-	59, // 32: gatewayd.ipc.v1.SyncRoutesRequest.routes:type_name -> gatewayd.ipc.v1.Route
-	61, // 33: gatewayd.ipc.v1.SyncRoutesRequest.rules:type_name -> gatewayd.ipc.v1.RouteRule
-	62, // 34: gatewayd.ipc.v1.SyncRoutesResponse.not_installed:type_name -> gatewayd.ipc.v1.RouteState
-	59, // 35: gatewayd.ipc.v1.AddRoutesRequest.routes:type_name -> gatewayd.ipc.v1.Route
-	61, // 36: gatewayd.ipc.v1.AddRoutesRequest.rules:type_name -> gatewayd.ipc.v1.RouteRule
-	62, // 37: gatewayd.ipc.v1.AddRoutesResponse.not_installed:type_name -> gatewayd.ipc.v1.RouteState
-	60, // 38: gatewayd.ipc.v1.WithdrawRoutesRequest.routes:type_name -> gatewayd.ipc.v1.RouteKey
-	61, // 39: gatewayd.ipc.v1.WithdrawRoutesRequest.rules:type_name -> gatewayd.ipc.v1.RouteRule
-	62, // 40: gatewayd.ipc.v1.WatchInstalledResponse.route:type_name -> gatewayd.ipc.v1.RouteState
-	74, // 41: gatewayd.ipc.v1.WatchInstalledResponse.snapshot_end:type_name -> gatewayd.ipc.v1.SnapshotEnd
-	60, // 42: gatewayd.ipc.v1.WatchInstalledResponse.removed:type_name -> gatewayd.ipc.v1.RouteKey
-	62, // 43: gatewayd.ipc.v1.ListRoutesResponse.routes:type_name -> gatewayd.ipc.v1.RouteState
-	14, // 44: gatewayd.ipc.v1.ProcessControlService.Status:input_type -> gatewayd.ipc.v1.StatusRequest
-	17, // 45: gatewayd.ipc.v1.ProcessControlService.Snapshot:input_type -> gatewayd.ipc.v1.SnapshotRequest
-	20, // 46: gatewayd.ipc.v1.ProcessControlService.SetPeers:input_type -> gatewayd.ipc.v1.SetPeersRequest
-	22, // 47: gatewayd.ipc.v1.DatapathService.ApplyDesired:input_type -> gatewayd.ipc.v1.ApplyDesiredRequest
-	25, // 48: gatewayd.ipc.v1.VPNPlaneService.InstallVPNPeer:input_type -> gatewayd.ipc.v1.InstallVPNPeerRequest
-	27, // 49: gatewayd.ipc.v1.VPNPlaneService.RemoveVPNPeer:input_type -> gatewayd.ipc.v1.RemoveVPNPeerRequest
-	29, // 50: gatewayd.ipc.v1.VPNPlaneService.ReconcileVPNPeers:input_type -> gatewayd.ipc.v1.ReconcileVPNPeersRequest
-	31, // 51: gatewayd.ipc.v1.VPNPlaneService.RenewVPNPeer:input_type -> gatewayd.ipc.v1.RenewVPNPeerRequest
-	35, // 52: gatewayd.ipc.v1.GatewayServicesService.LBStatus:input_type -> gatewayd.ipc.v1.LBStatusRequest
-	37, // 53: gatewayd.ipc.v1.GatewayServicesService.ListVIPs:input_type -> gatewayd.ipc.v1.ListVIPsRequest
-	39, // 54: gatewayd.ipc.v1.GatewayServicesService.GetVIP:input_type -> gatewayd.ipc.v1.GetVIPRequest
-	41, // 55: gatewayd.ipc.v1.GatewayServicesService.AddVIP:input_type -> gatewayd.ipc.v1.AddVIPRequest
-	43, // 56: gatewayd.ipc.v1.GatewayServicesService.RemoveVIP:input_type -> gatewayd.ipc.v1.RemoveVIPRequest
-	45, // 57: gatewayd.ipc.v1.GatewayServicesService.SetVIPBackends:input_type -> gatewayd.ipc.v1.SetVIPBackendsRequest
-	47, // 58: gatewayd.ipc.v1.GatewayServicesService.NAT64Status:input_type -> gatewayd.ipc.v1.NAT64StatusRequest
-	49, // 59: gatewayd.ipc.v1.GatewayServicesService.PerfFlows:input_type -> gatewayd.ipc.v1.PerfFlowsRequest
-	51, // 60: gatewayd.ipc.v1.GatewayServicesService.PerfDatapath:input_type -> gatewayd.ipc.v1.PerfDatapathRequest
-	53, // 61: gatewayd.ipc.v1.GatewayServicesService.PerfConntrack:input_type -> gatewayd.ipc.v1.PerfConntrackRequest
-	4,  // 62: gatewayd.ipc.v1.GatewayServicesService.BGPStatus:input_type -> gatewayd.ipc.v1.BGPStatusRequest
-	6,  // 63: gatewayd.ipc.v1.GatewayServicesService.BGPPeers:input_type -> gatewayd.ipc.v1.BGPPeersRequest
-	8,  // 64: gatewayd.ipc.v1.GatewayServicesService.BGPPrefixes:input_type -> gatewayd.ipc.v1.BGPPrefixesRequest
-	10, // 65: gatewayd.ipc.v1.GatewayServicesService.BGPAnnounce:input_type -> gatewayd.ipc.v1.BGPAnnounceRequest
-	12, // 66: gatewayd.ipc.v1.GatewayServicesService.BGPWithdraw:input_type -> gatewayd.ipc.v1.BGPWithdrawRequest
-	56, // 67: gatewayd.ipc.v1.GatewayServicesService.RoutingProcess:input_type -> gatewayd.ipc.v1.RoutingProcessRequest
-	63, // 68: gatewayd.ipc.v1.RouteService.Register:input_type -> gatewayd.ipc.v1.RegisterRequest
-	65, // 69: gatewayd.ipc.v1.RouteService.SyncRoutes:input_type -> gatewayd.ipc.v1.SyncRoutesRequest
-	67, // 70: gatewayd.ipc.v1.RouteService.AddRoutes:input_type -> gatewayd.ipc.v1.AddRoutesRequest
-	69, // 71: gatewayd.ipc.v1.RouteService.WithdrawRoutes:input_type -> gatewayd.ipc.v1.WithdrawRoutesRequest
-	71, // 72: gatewayd.ipc.v1.RouteService.EndOfSync:input_type -> gatewayd.ipc.v1.EndOfSyncRequest
-	73, // 73: gatewayd.ipc.v1.RouteService.WatchInstalled:input_type -> gatewayd.ipc.v1.WatchInstalledRequest
-	76, // 74: gatewayd.ipc.v1.RouteService.ListRoutes:input_type -> gatewayd.ipc.v1.ListRoutesRequest
-	16, // 75: gatewayd.ipc.v1.ProcessControlService.Status:output_type -> gatewayd.ipc.v1.StatusResponse
-	18, // 76: gatewayd.ipc.v1.ProcessControlService.Snapshot:output_type -> gatewayd.ipc.v1.SnapshotResponse
-	21, // 77: gatewayd.ipc.v1.ProcessControlService.SetPeers:output_type -> gatewayd.ipc.v1.SetPeersResponse
-	23, // 78: gatewayd.ipc.v1.DatapathService.ApplyDesired:output_type -> gatewayd.ipc.v1.ApplyDesiredResponse
-	26, // 79: gatewayd.ipc.v1.VPNPlaneService.InstallVPNPeer:output_type -> gatewayd.ipc.v1.InstallVPNPeerResponse
-	28, // 80: gatewayd.ipc.v1.VPNPlaneService.RemoveVPNPeer:output_type -> gatewayd.ipc.v1.RemoveVPNPeerResponse
-	30, // 81: gatewayd.ipc.v1.VPNPlaneService.ReconcileVPNPeers:output_type -> gatewayd.ipc.v1.ReconcileVPNPeersResponse
-	32, // 82: gatewayd.ipc.v1.VPNPlaneService.RenewVPNPeer:output_type -> gatewayd.ipc.v1.RenewVPNPeerResponse
-	36, // 83: gatewayd.ipc.v1.GatewayServicesService.LBStatus:output_type -> gatewayd.ipc.v1.LBStatusResponse
-	38, // 84: gatewayd.ipc.v1.GatewayServicesService.ListVIPs:output_type -> gatewayd.ipc.v1.ListVIPsResponse
-	40, // 85: gatewayd.ipc.v1.GatewayServicesService.GetVIP:output_type -> gatewayd.ipc.v1.GetVIPResponse
-	42, // 86: gatewayd.ipc.v1.GatewayServicesService.AddVIP:output_type -> gatewayd.ipc.v1.AddVIPResponse
-	44, // 87: gatewayd.ipc.v1.GatewayServicesService.RemoveVIP:output_type -> gatewayd.ipc.v1.RemoveVIPResponse
-	46, // 88: gatewayd.ipc.v1.GatewayServicesService.SetVIPBackends:output_type -> gatewayd.ipc.v1.SetVIPBackendsResponse
-	48, // 89: gatewayd.ipc.v1.GatewayServicesService.NAT64Status:output_type -> gatewayd.ipc.v1.NAT64StatusResponse
-	50, // 90: gatewayd.ipc.v1.GatewayServicesService.PerfFlows:output_type -> gatewayd.ipc.v1.PerfFlowsResponse
-	52, // 91: gatewayd.ipc.v1.GatewayServicesService.PerfDatapath:output_type -> gatewayd.ipc.v1.PerfDatapathResponse
-	54, // 92: gatewayd.ipc.v1.GatewayServicesService.PerfConntrack:output_type -> gatewayd.ipc.v1.PerfConntrackResponse
-	5,  // 93: gatewayd.ipc.v1.GatewayServicesService.BGPStatus:output_type -> gatewayd.ipc.v1.BGPStatusResponse
-	7,  // 94: gatewayd.ipc.v1.GatewayServicesService.BGPPeers:output_type -> gatewayd.ipc.v1.BGPPeersResponse
-	9,  // 95: gatewayd.ipc.v1.GatewayServicesService.BGPPrefixes:output_type -> gatewayd.ipc.v1.BGPPrefixesResponse
-	11, // 96: gatewayd.ipc.v1.GatewayServicesService.BGPAnnounce:output_type -> gatewayd.ipc.v1.BGPAnnounceResponse
-	13, // 97: gatewayd.ipc.v1.GatewayServicesService.BGPWithdraw:output_type -> gatewayd.ipc.v1.BGPWithdrawResponse
-	57, // 98: gatewayd.ipc.v1.GatewayServicesService.RoutingProcess:output_type -> gatewayd.ipc.v1.RoutingProcessResponse
-	64, // 99: gatewayd.ipc.v1.RouteService.Register:output_type -> gatewayd.ipc.v1.RegisterResponse
-	66, // 100: gatewayd.ipc.v1.RouteService.SyncRoutes:output_type -> gatewayd.ipc.v1.SyncRoutesResponse
-	68, // 101: gatewayd.ipc.v1.RouteService.AddRoutes:output_type -> gatewayd.ipc.v1.AddRoutesResponse
-	70, // 102: gatewayd.ipc.v1.RouteService.WithdrawRoutes:output_type -> gatewayd.ipc.v1.WithdrawRoutesResponse
-	72, // 103: gatewayd.ipc.v1.RouteService.EndOfSync:output_type -> gatewayd.ipc.v1.EndOfSyncResponse
-	75, // 104: gatewayd.ipc.v1.RouteService.WatchInstalled:output_type -> gatewayd.ipc.v1.WatchInstalledResponse
-	77, // 105: gatewayd.ipc.v1.RouteService.ListRoutes:output_type -> gatewayd.ipc.v1.ListRoutesResponse
-	75, // [75:106] is the sub-list for method output_type
-	44, // [44:75] is the sub-list for method input_type
-	44, // [44:44] is the sub-list for extension type_name
-	44, // [44:44] is the sub-list for extension extendee
-	0,  // [0:44] is the sub-list for field type_name
+	3,  // 32: gatewayd.ipc.v1.RegisterResponse.preserved:type_name -> gatewayd.ipc.v1.AddressFamily
+	59, // 33: gatewayd.ipc.v1.SyncRoutesRequest.routes:type_name -> gatewayd.ipc.v1.Route
+	61, // 34: gatewayd.ipc.v1.SyncRoutesRequest.rules:type_name -> gatewayd.ipc.v1.RouteRule
+	62, // 35: gatewayd.ipc.v1.SyncRoutesResponse.not_installed:type_name -> gatewayd.ipc.v1.RouteState
+	59, // 36: gatewayd.ipc.v1.AddRoutesRequest.routes:type_name -> gatewayd.ipc.v1.Route
+	61, // 37: gatewayd.ipc.v1.AddRoutesRequest.rules:type_name -> gatewayd.ipc.v1.RouteRule
+	62, // 38: gatewayd.ipc.v1.AddRoutesResponse.not_installed:type_name -> gatewayd.ipc.v1.RouteState
+	60, // 39: gatewayd.ipc.v1.WithdrawRoutesRequest.routes:type_name -> gatewayd.ipc.v1.RouteKey
+	61, // 40: gatewayd.ipc.v1.WithdrawRoutesRequest.rules:type_name -> gatewayd.ipc.v1.RouteRule
+	72, // 41: gatewayd.ipc.v1.EndOfSyncRequest.originated:type_name -> gatewayd.ipc.v1.OriginatedPrefixes
+	62, // 42: gatewayd.ipc.v1.WatchInstalledResponse.route:type_name -> gatewayd.ipc.v1.RouteState
+	75, // 43: gatewayd.ipc.v1.WatchInstalledResponse.snapshot_end:type_name -> gatewayd.ipc.v1.SnapshotEnd
+	60, // 44: gatewayd.ipc.v1.WatchInstalledResponse.removed:type_name -> gatewayd.ipc.v1.RouteKey
+	3,  // 45: gatewayd.ipc.v1.WatchInstalledResponse.preserved_lost:type_name -> gatewayd.ipc.v1.AddressFamily
+	62, // 46: gatewayd.ipc.v1.ListRoutesResponse.routes:type_name -> gatewayd.ipc.v1.RouteState
+	14, // 47: gatewayd.ipc.v1.ProcessControlService.Status:input_type -> gatewayd.ipc.v1.StatusRequest
+	17, // 48: gatewayd.ipc.v1.ProcessControlService.Snapshot:input_type -> gatewayd.ipc.v1.SnapshotRequest
+	20, // 49: gatewayd.ipc.v1.ProcessControlService.SetPeers:input_type -> gatewayd.ipc.v1.SetPeersRequest
+	22, // 50: gatewayd.ipc.v1.DatapathService.ApplyDesired:input_type -> gatewayd.ipc.v1.ApplyDesiredRequest
+	25, // 51: gatewayd.ipc.v1.VPNPlaneService.InstallVPNPeer:input_type -> gatewayd.ipc.v1.InstallVPNPeerRequest
+	27, // 52: gatewayd.ipc.v1.VPNPlaneService.RemoveVPNPeer:input_type -> gatewayd.ipc.v1.RemoveVPNPeerRequest
+	29, // 53: gatewayd.ipc.v1.VPNPlaneService.ReconcileVPNPeers:input_type -> gatewayd.ipc.v1.ReconcileVPNPeersRequest
+	31, // 54: gatewayd.ipc.v1.VPNPlaneService.RenewVPNPeer:input_type -> gatewayd.ipc.v1.RenewVPNPeerRequest
+	35, // 55: gatewayd.ipc.v1.GatewayServicesService.LBStatus:input_type -> gatewayd.ipc.v1.LBStatusRequest
+	37, // 56: gatewayd.ipc.v1.GatewayServicesService.ListVIPs:input_type -> gatewayd.ipc.v1.ListVIPsRequest
+	39, // 57: gatewayd.ipc.v1.GatewayServicesService.GetVIP:input_type -> gatewayd.ipc.v1.GetVIPRequest
+	41, // 58: gatewayd.ipc.v1.GatewayServicesService.AddVIP:input_type -> gatewayd.ipc.v1.AddVIPRequest
+	43, // 59: gatewayd.ipc.v1.GatewayServicesService.RemoveVIP:input_type -> gatewayd.ipc.v1.RemoveVIPRequest
+	45, // 60: gatewayd.ipc.v1.GatewayServicesService.SetVIPBackends:input_type -> gatewayd.ipc.v1.SetVIPBackendsRequest
+	47, // 61: gatewayd.ipc.v1.GatewayServicesService.NAT64Status:input_type -> gatewayd.ipc.v1.NAT64StatusRequest
+	49, // 62: gatewayd.ipc.v1.GatewayServicesService.PerfFlows:input_type -> gatewayd.ipc.v1.PerfFlowsRequest
+	51, // 63: gatewayd.ipc.v1.GatewayServicesService.PerfDatapath:input_type -> gatewayd.ipc.v1.PerfDatapathRequest
+	53, // 64: gatewayd.ipc.v1.GatewayServicesService.PerfConntrack:input_type -> gatewayd.ipc.v1.PerfConntrackRequest
+	4,  // 65: gatewayd.ipc.v1.GatewayServicesService.BGPStatus:input_type -> gatewayd.ipc.v1.BGPStatusRequest
+	6,  // 66: gatewayd.ipc.v1.GatewayServicesService.BGPPeers:input_type -> gatewayd.ipc.v1.BGPPeersRequest
+	8,  // 67: gatewayd.ipc.v1.GatewayServicesService.BGPPrefixes:input_type -> gatewayd.ipc.v1.BGPPrefixesRequest
+	10, // 68: gatewayd.ipc.v1.GatewayServicesService.BGPAnnounce:input_type -> gatewayd.ipc.v1.BGPAnnounceRequest
+	12, // 69: gatewayd.ipc.v1.GatewayServicesService.BGPWithdraw:input_type -> gatewayd.ipc.v1.BGPWithdrawRequest
+	56, // 70: gatewayd.ipc.v1.GatewayServicesService.RoutingProcess:input_type -> gatewayd.ipc.v1.RoutingProcessRequest
+	63, // 71: gatewayd.ipc.v1.RouteService.Register:input_type -> gatewayd.ipc.v1.RegisterRequest
+	65, // 72: gatewayd.ipc.v1.RouteService.SyncRoutes:input_type -> gatewayd.ipc.v1.SyncRoutesRequest
+	67, // 73: gatewayd.ipc.v1.RouteService.AddRoutes:input_type -> gatewayd.ipc.v1.AddRoutesRequest
+	69, // 74: gatewayd.ipc.v1.RouteService.WithdrawRoutes:input_type -> gatewayd.ipc.v1.WithdrawRoutesRequest
+	71, // 75: gatewayd.ipc.v1.RouteService.EndOfSync:input_type -> gatewayd.ipc.v1.EndOfSyncRequest
+	74, // 76: gatewayd.ipc.v1.RouteService.WatchInstalled:input_type -> gatewayd.ipc.v1.WatchInstalledRequest
+	77, // 77: gatewayd.ipc.v1.RouteService.ListRoutes:input_type -> gatewayd.ipc.v1.ListRoutesRequest
+	16, // 78: gatewayd.ipc.v1.ProcessControlService.Status:output_type -> gatewayd.ipc.v1.StatusResponse
+	18, // 79: gatewayd.ipc.v1.ProcessControlService.Snapshot:output_type -> gatewayd.ipc.v1.SnapshotResponse
+	21, // 80: gatewayd.ipc.v1.ProcessControlService.SetPeers:output_type -> gatewayd.ipc.v1.SetPeersResponse
+	23, // 81: gatewayd.ipc.v1.DatapathService.ApplyDesired:output_type -> gatewayd.ipc.v1.ApplyDesiredResponse
+	26, // 82: gatewayd.ipc.v1.VPNPlaneService.InstallVPNPeer:output_type -> gatewayd.ipc.v1.InstallVPNPeerResponse
+	28, // 83: gatewayd.ipc.v1.VPNPlaneService.RemoveVPNPeer:output_type -> gatewayd.ipc.v1.RemoveVPNPeerResponse
+	30, // 84: gatewayd.ipc.v1.VPNPlaneService.ReconcileVPNPeers:output_type -> gatewayd.ipc.v1.ReconcileVPNPeersResponse
+	32, // 85: gatewayd.ipc.v1.VPNPlaneService.RenewVPNPeer:output_type -> gatewayd.ipc.v1.RenewVPNPeerResponse
+	36, // 86: gatewayd.ipc.v1.GatewayServicesService.LBStatus:output_type -> gatewayd.ipc.v1.LBStatusResponse
+	38, // 87: gatewayd.ipc.v1.GatewayServicesService.ListVIPs:output_type -> gatewayd.ipc.v1.ListVIPsResponse
+	40, // 88: gatewayd.ipc.v1.GatewayServicesService.GetVIP:output_type -> gatewayd.ipc.v1.GetVIPResponse
+	42, // 89: gatewayd.ipc.v1.GatewayServicesService.AddVIP:output_type -> gatewayd.ipc.v1.AddVIPResponse
+	44, // 90: gatewayd.ipc.v1.GatewayServicesService.RemoveVIP:output_type -> gatewayd.ipc.v1.RemoveVIPResponse
+	46, // 91: gatewayd.ipc.v1.GatewayServicesService.SetVIPBackends:output_type -> gatewayd.ipc.v1.SetVIPBackendsResponse
+	48, // 92: gatewayd.ipc.v1.GatewayServicesService.NAT64Status:output_type -> gatewayd.ipc.v1.NAT64StatusResponse
+	50, // 93: gatewayd.ipc.v1.GatewayServicesService.PerfFlows:output_type -> gatewayd.ipc.v1.PerfFlowsResponse
+	52, // 94: gatewayd.ipc.v1.GatewayServicesService.PerfDatapath:output_type -> gatewayd.ipc.v1.PerfDatapathResponse
+	54, // 95: gatewayd.ipc.v1.GatewayServicesService.PerfConntrack:output_type -> gatewayd.ipc.v1.PerfConntrackResponse
+	5,  // 96: gatewayd.ipc.v1.GatewayServicesService.BGPStatus:output_type -> gatewayd.ipc.v1.BGPStatusResponse
+	7,  // 97: gatewayd.ipc.v1.GatewayServicesService.BGPPeers:output_type -> gatewayd.ipc.v1.BGPPeersResponse
+	9,  // 98: gatewayd.ipc.v1.GatewayServicesService.BGPPrefixes:output_type -> gatewayd.ipc.v1.BGPPrefixesResponse
+	11, // 99: gatewayd.ipc.v1.GatewayServicesService.BGPAnnounce:output_type -> gatewayd.ipc.v1.BGPAnnounceResponse
+	13, // 100: gatewayd.ipc.v1.GatewayServicesService.BGPWithdraw:output_type -> gatewayd.ipc.v1.BGPWithdrawResponse
+	57, // 101: gatewayd.ipc.v1.GatewayServicesService.RoutingProcess:output_type -> gatewayd.ipc.v1.RoutingProcessResponse
+	64, // 102: gatewayd.ipc.v1.RouteService.Register:output_type -> gatewayd.ipc.v1.RegisterResponse
+	66, // 103: gatewayd.ipc.v1.RouteService.SyncRoutes:output_type -> gatewayd.ipc.v1.SyncRoutesResponse
+	68, // 104: gatewayd.ipc.v1.RouteService.AddRoutes:output_type -> gatewayd.ipc.v1.AddRoutesResponse
+	70, // 105: gatewayd.ipc.v1.RouteService.WithdrawRoutes:output_type -> gatewayd.ipc.v1.WithdrawRoutesResponse
+	73, // 106: gatewayd.ipc.v1.RouteService.EndOfSync:output_type -> gatewayd.ipc.v1.EndOfSyncResponse
+	76, // 107: gatewayd.ipc.v1.RouteService.WatchInstalled:output_type -> gatewayd.ipc.v1.WatchInstalledResponse
+	78, // 108: gatewayd.ipc.v1.RouteService.ListRoutes:output_type -> gatewayd.ipc.v1.ListRoutesResponse
+	78, // [78:109] is the sub-list for method output_type
+	47, // [47:78] is the sub-list for method input_type
+	47, // [47:47] is the sub-list for extension type_name
+	47, // [47:47] is the sub-list for extension extendee
+	0,  // [0:47] is the sub-list for field type_name
 }
 
 func init() { file_ipc_proto_init() }
@@ -4678,10 +4798,11 @@ func file_ipc_proto_init() {
 	if File_ipc_proto != nil {
 		return
 	}
-	file_ipc_proto_msgTypes[71].OneofWrappers = []any{
+	file_ipc_proto_msgTypes[72].OneofWrappers = []any{
 		(*WatchInstalledResponse_Route)(nil),
 		(*WatchInstalledResponse_SnapshotEnd)(nil),
 		(*WatchInstalledResponse_Removed)(nil),
+		(*WatchInstalledResponse_PreservedLost)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -4689,7 +4810,7 @@ func file_ipc_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_ipc_proto_rawDesc), len(file_ipc_proto_rawDesc)),
 			NumEnums:      4,
-			NumMessages:   74,
+			NumMessages:   75,
 			NumExtensions: 0,
 			NumServices:   5,
 		},

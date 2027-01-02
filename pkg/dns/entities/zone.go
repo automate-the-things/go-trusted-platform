@@ -14,6 +14,7 @@
 package entities
 
 import (
+	"net"
 	"strings"
 	"time"
 
@@ -61,8 +62,45 @@ func (z *Zone) SetARecords(records []*ARecord) {
 	z.RecordSet.ARecords = records
 }
 
+// AddARecord adds an A record to the zone. The zone holds one A record for an
+// owner name and address: record takes the place of the one the zone already
+// holds, with record's TTL, and any further copy of it is dropped.
 func (z *Zone) AddARecord(record *ARecord) {
-	z.RecordSet.ARecords = append(z.RecordSet.ARecords, record)
+	z.RecordSet.ARecords = addOnce(z.RecordSet.ARecords, record, func(held *ARecord) bool {
+		return z.SameOwner(held.Name, record.Name) && sameAddress(held.Value, record.Value)
+	})
+}
+
+// addOnce returns records with record in the place of the first one same
+// selects and without the others it selects, or at the end when there is none.
+func addOnce[T any](records []*T, record *T, same func(held *T) bool) []*T {
+	result := make([]*T, 0, len(records)+1)
+	added := false
+	for _, held := range records {
+		if !same(held) {
+			result = append(result, held)
+			continue
+		}
+		if !added {
+			result = append(result, record)
+			added = true
+		}
+	}
+	if !added {
+		result = append(result, record)
+	}
+	return result
+}
+
+// sameAddress reports whether two record values are the same IP address, in
+// whatever form each is written. A value that is not an address, as a macro
+// of a zone template, is compared as text.
+func sameAddress(a, b string) bool {
+	if a == b {
+		return true
+	}
+	first, second := net.ParseIP(a), net.ParseIP(b)
+	return first != nil && first.Equal(second)
 }
 
 // AAAARecord methods
@@ -70,8 +108,11 @@ func (z *Zone) SetAAAARecords(records []*AAAARecord) {
 	z.RecordSet.AAAARecords = records
 }
 
+// AddAAAARecord adds an AAAA record to the zone as AddARecord adds an A record.
 func (z *Zone) AddAAAARecord(record *AAAARecord) {
-	z.RecordSet.AAAARecords = append(z.RecordSet.AAAARecords, record)
+	z.RecordSet.AAAARecords = addOnce(z.RecordSet.AAAARecords, record, func(held *AAAARecord) bool {
+		return z.SameOwner(held.Name, record.Name) && sameAddress(held.Value, record.Value)
+	})
 }
 
 // CNAMERecord methods
@@ -275,22 +316,9 @@ func (z *Zone) SetTLSARecords(records []*TLSARecord) {
 // for an owner name and association: record takes the place of the one the zone
 // already holds, with record's TTL, and any further copy of it is dropped.
 func (z *Zone) AddTLSARecord(record *TLSARecord) {
-	records := make([]*TLSARecord, 0, len(z.RecordSet.TLSARecords)+1)
-	added := false
-	for _, held := range z.RecordSet.TLSARecords {
-		if !z.SameOwner(held.Name, record.Name) || !held.SameAssociation(record) {
-			records = append(records, held)
-			continue
-		}
-		if !added {
-			records = append(records, record)
-			added = true
-		}
-	}
-	if !added {
-		records = append(records, record)
-	}
-	z.RecordSet.TLSARecords = records
+	z.RecordSet.TLSARecords = addOnce(z.RecordSet.TLSARecords, record, func(held *TLSARecord) bool {
+		return z.SameOwner(held.Name, record.Name) && held.SameAssociation(record)
+	})
 }
 
 // SameAssociation reports whether two TLSA records carry the same association:

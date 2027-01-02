@@ -462,7 +462,7 @@ answers another exchange), `ErrUDPSend`, `ErrUDPRecv`,
 `ErrFRURead{Reason, Cause}`, `ErrBMCResetTimeout{Cause}`.
 
 SOL: `ErrSOLActivateFailed`, `ErrSOLDeactivateFailed`, `ErrSOLSessionClosed`,
-`ErrSOLTimeout`.
+`ErrSOLTimeout`, `ErrSOLStalePacket{Sequence}`.
 
 Discovery: `ErrMACNotFound`, `ErrProtocolDetectionFailed`,
 `ErrMACDiscoveryUnsupported`, `ErrOEMMACParse`, `ErrOEMMACCommand`.
@@ -688,7 +688,13 @@ Non-negotiable, and enforced by signature rather than convention:
   owns the socket's reads (which is why `openSOLConsole` in `pkg/bootstrap`
   and the CLI console open a client dedicated to the console), and
   `Deactivate` waits for the loop to return (`loopDone`) before it sends
-  Deactivate Payload, so that command's response is not swallowed. The IPMI-derived hardware identity is an `atomic.Pointer`
+  Deactivate Payload, so that command's response is not swallowed. The console
+  takes a packet only when it belongs to its session, is protected as the
+  session agreed, and has a newer session sequence number than the last one
+  taken; `Deactivate` takes only the answer to its own command. When the reader
+  falls behind, the loop goes on taking the BMC's acknowledgements and leaves
+  the output it has no room for unacknowledged, so the BMC sends it again.
+  The IPMI-derived hardware identity is an `atomic.Pointer`
   filled with `CompareAndSwap` (§10).
 - `AutoCertManager` guards `resolveBackends`, `Backend()` and `Close()` with a
   `sync.Mutex`. Its lazily-built managers are shared once resolved.

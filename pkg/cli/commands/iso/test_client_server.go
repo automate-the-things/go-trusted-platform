@@ -30,9 +30,9 @@ import (
 	"strings"
 	"syscall"
 	"time"
-	"unsafe"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 	"gopkg.in/yaml.v3"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
@@ -45,16 +45,9 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/trust"
 )
 
-// isTerminalFD checks if the given file descriptor is a terminal
-func isTerminalFD(fd uintptr) bool {
-	var termios syscall.Termios
-	_, _, err := syscall.Syscall6(syscall.SYS_IOCTL, fd, syscall.TCGETS, uintptr(unsafe.Pointer(&termios)), 0, 0, 0)
-	return err == 0
-}
-
 // hasInteractiveTTYCS returns true if stdin and stdout are both terminals
 func hasInteractiveTTYCS() bool {
-	return isTerminalFD(os.Stdin.Fd()) && isTerminalFD(os.Stdout.Fd())
+	return term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
 }
 
 // clientServerFlags holds all flags for the client-server test command

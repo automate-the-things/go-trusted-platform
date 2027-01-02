@@ -204,10 +204,9 @@ func (c *Client) Disconnect() error {
 
 	// Close connection — unblocks any pending decoder.Decode in the dispatcher
 	if c.conn != nil {
-		if err := c.conn.Close(); err != nil {
-			// Log but continue cleanup - connection may already be closed
-			_ = err // best-effort close during shutdown
-		}
+		// The error is dropped: the connection may already be closed, and
+		// the rest of the cleanup runs either way.
+		_ = c.conn.Close()
 	}
 
 	// Wait for the dispatcher goroutine to exit
@@ -215,12 +214,8 @@ func (c *Client) Disconnect() error {
 
 	// Close all OpenFlow clients
 	c.ofClientsMu.Lock()
-	for name, ofClient := range c.ofClients {
-		if err := ofClient.Close(); err != nil {
-			// Log but continue cleanup for remaining clients
-			_ = err // best-effort close during shutdown
-		}
-		delete(c.ofClients, name)
+	for name := range c.ofClients {
+		c.closeOpenFlowClientLocked(name)
 	}
 	c.ofClientsMu.Unlock()
 
@@ -567,11 +562,9 @@ func (c *Client) getOpenFlowClient(ctx context.Context, bridgeName string) (*ope
 		if ofClient.IsConnected() {
 			return ofClient, nil
 		}
-		// Disconnect stale client
-		if err := ofClient.Close(); err != nil {
-			// Log but continue - we're replacing this client anyway
-			_ = err // best-effort close of stale client
-		}
+		// Disconnect the stale client. The error is dropped: this client is
+		// replaced either way.
+		_ = ofClient.Close()
 	}
 
 	// Create new OpenFlow client
@@ -603,16 +596,24 @@ func (c *Client) sendPortMod(ctx context.Context, bridgeName string, portNo uint
 	return ofClient.SetPortDown(ctx, portNo, hwAddr, down)
 }
 
-// closeOpenFlowClient closes the OpenFlow client for a specific bridge
+// closeOpenFlowClient closes the OpenFlow client of a bridge and forgets it,
+// so the next use of that bridge name connects anew. A bridge without a
+// client is left as it is.
 func (c *Client) closeOpenFlowClient(bridgeName string) {
 	c.ofClientsMu.Lock()
 	defer c.ofClientsMu.Unlock()
+	c.closeOpenFlowClientLocked(bridgeName)
+}
 
-	if ofClient, ok := c.ofClients[bridgeName]; ok {
-		if err := ofClient.Close(); err != nil {
-			// Best-effort close during cleanup
-			_ = err
-		}
-		delete(c.ofClients, bridgeName)
+// closeOpenFlowClientLocked is closeOpenFlowClient for a caller that holds
+// ofClientsMu for writing.
+func (c *Client) closeOpenFlowClientLocked(bridgeName string) {
+	ofClient, ok := c.ofClients[bridgeName]
+	if !ok {
+		return
 	}
+	// The error is dropped: the client is forgotten whether or not its
+	// close succeeds, and the caller has nothing left to undo.
+	_ = ofClient.Close()
+	delete(c.ofClients, bridgeName)
 }

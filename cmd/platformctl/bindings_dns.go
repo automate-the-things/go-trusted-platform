@@ -18,6 +18,7 @@ import (
 
 	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	dnssvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/dns"
 )
 
 // DNSBinding exposes DNS service methods to the Wails frontend.
@@ -262,10 +263,15 @@ func (e *UnsupportedRecordTypeError) Error() string {
 	return "unsupported record type for simple add: " + e.Type
 }
 
-// parseRecordType converts a record type string to the protobuf enum.
+// parseRecordType converts a record type string to the protobuf enum. It
+// accepts the short name ("A") and the full enum name ("RECORD_TYPE_A"), and
+// refuses a value that names no record type.
 func parseRecordType(input string) (platformv1.RecordType, error) {
-	return parseEnum[platformv1.RecordType](input, platformv1.RecordType_value, "RECORD_TYPE_",
-		&InvalidRecordTypeError{Input: input})
+	recordType, ok := dnssvc.ParseRecordType(input)
+	if !ok || recordType == platformv1.RecordType_RECORD_TYPE_UNSPECIFIED {
+		return platformv1.RecordType_RECORD_TYPE_UNSPECIFIED, &InvalidRecordTypeError{Input: input}
+	}
+	return recordType, nil
 }
 
 // buildRecord constructs a Record protobuf message with the correct oneof

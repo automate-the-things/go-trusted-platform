@@ -20,6 +20,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -42,9 +43,9 @@ func failOutputClose(t *testing.T) {
 // body and serves the others whole.
 func cuttingMirror(t *testing.T, cuts int, body string) *httptest.Server {
 	t.Helper()
+	var answers atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if cuts > 0 {
-			cuts--
+		if answers.Add(1) <= int64(cuts) {
 			w.Header().Set("Content-Length", "100")
 			_, _ = w.Write([]byte(body[:3]))
 			return

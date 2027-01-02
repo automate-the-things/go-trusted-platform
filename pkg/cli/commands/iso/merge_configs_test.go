@@ -189,24 +189,28 @@ func TestMergeConfigs_DynamicConfigFlagsWin(t *testing.T) {
 }
 
 // =============================================================================
-// isTerminalFD
+// hasInteractiveTTYCS
 // =============================================================================
-
-func TestIsTerminalFD_Stdout(t *testing.T) {
-	// In test environment, stdout is typically not a terminal (it's a pipe)
-	result := isTerminalFD(os.Stdout.Fd())
-	assert.IsType(t, false, result)
-}
-
-func TestIsTerminalFD_InvalidFD(t *testing.T) {
-	result := isTerminalFD(99999)
-	assert.False(t, result)
-}
 
 func TestHasInteractiveTTYCS(t *testing.T) {
 	// In test environment, should return false (pipes, not terminal)
 	result := hasInteractiveTTYCS()
 	assert.False(t, result)
+
+	stdin, stdout := os.Stdin, os.Stdout
+	t.Cleanup(func() { os.Stdin, os.Stdout = stdin, stdout })
+
+	devNull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, devNull.Close()) })
+
+	for name, file := range map[string]*os.File{
+		"null device":                 devNull,
+		"descriptor that is not open": os.NewFile(99999, "not-open"),
+	} {
+		os.Stdin, os.Stdout = file, file
+		assert.False(t, hasInteractiveTTYCS(), name)
+	}
 }
 
 // =============================================================================

@@ -32,6 +32,15 @@ service BMCService {
   // from its controller. It changes nothing.
   rpc DiscoverMACs(BMCDiscoverMACsRequest) returns (BMCDiscoverMACsResponse);
 
+  // Serial console
+  // AttachConsole opens the serial console of the machine over IPMI Serial
+  // over LAN. The first input names the profile; the later ones carry what is
+  // typed, or a serial break. The first output is empty and says that the
+  // console is open. A machine has one console session at a time. The call is
+  // served on gRPC, the Unix socket and the embedded client; REST, QUIC and
+  // MCP carry no bidirectional method.
+  rpc AttachConsole(stream BMCConsoleInput) returns (stream BMCConsoleOutput);
+
   // Orchestrated provisioning
   rpc Provision(BMCProvisionRequest) returns (BMCProvisionResponse);
   rpc ProvisionStatus(BMCProvisionStatusRequest) returns (BMCProvisionStatusResponse);
@@ -99,6 +108,26 @@ enum BMCUserPrivilege {
   BMC_USER_PRIVILEGE_OPERATOR = 3;
   BMC_USER_PRIVILEGE_ADMINISTRATOR = 4;
   BMC_USER_PRIVILEGE_NO_ACCESS = 15;
+}
+
+// Serial console messages
+
+// BMCConsoleInput is one message of the caller on a serial console.
+message BMCConsoleInput {
+  oneof input {
+    // profile_id names the device profile. It is the first message of the
+    // stream and only that one.
+    uint64 profile_id = 1;
+    // data is typed on the console.
+    bytes data = 2;
+    // serial_break holds the serial line in the break condition once.
+    bool serial_break = 3;
+  }
+}
+
+// BMCConsoleOutput is what the machine wrote to its serial console.
+message BMCConsoleOutput {
+  bytes data = 1;
 }
 
 // Power messages

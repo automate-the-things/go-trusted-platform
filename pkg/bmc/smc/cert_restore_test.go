@@ -343,12 +343,12 @@ func TestSMCCertDERSHA256Hex(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetWebCertificate: %v", err)
 	}
-	h := certDERSHA256Hex(cert)
+	h := bmc.CertDERSHA256Hex(cert)
 	if len(h) != 64 {
 		t.Errorf("expected 64 hex chars, got %d: %s", len(h), h)
 	}
 	// Idempotent.
-	if certDERSHA256Hex(cert) != h {
+	if bmc.CertDERSHA256Hex(cert) != h {
 		t.Error("certDERSHA256Hex not deterministic")
 	}
 }

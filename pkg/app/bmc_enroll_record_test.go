@@ -92,7 +92,7 @@ func TestRunEnrollCore_ReenrollOtherCertificate(t *testing.T) {
 		t.Fatalf("runEnrollCore: %v", err)
 	}
 	got := dev.BMCEnrollment
-	if got.PinSPKISHA256 != certSPKISHA256(served) || got.FactoryCertSHA256 != certDERSHA256(served) {
+	if got.PinSPKISHA256 != certSPKISHA256(served) || got.FactoryCertSHA256 != bmc.CertDERSHA256Hex(served) {
 		t.Errorf("pin = %q, factory = %q, want those of the served certificate", got.PinSPKISHA256, got.FactoryCertSHA256)
 	}
 	if got.CertSerial != "" || !got.CertNotAfter.IsZero() || got.TLSAPublished {

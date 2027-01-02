@@ -16,6 +16,7 @@ package pxe
 import (
 	"context"
 	"net"
+	"strings"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
@@ -81,33 +82,10 @@ func (s ProvisioningState) IsTerminal() bool {
 	return s == StateAuthorized || s == StateFailed || s == StateQuarantined
 }
 
-// CanTransitionTo checks if a transition to the target state is valid
+// CanTransitionTo reports whether ValidTransitions allows a move from s to the
+// target state.
 func (s ProvisioningState) CanTransitionTo(target ProvisioningState) bool {
-	validTransitions := map[ProvisioningState][]ProvisioningState{
-		StateUnknown:         {StateDiscovered, StateFailed, StateQuarantined},
-		StateDiscovered:      {StateBooting, StateFailed, StateQuarantined},
-		StateBooting:         {StateInstalling, StateFailed, StateQuarantined},
-		StateInstalling:      {StateInstallComplete, StateFailed, StateQuarantined},
-		StateInstallComplete: {StateEnrolling, StateFailed, StateQuarantined},
-		StateEnrolling:       {StateEnrolled, StateFailed, StateQuarantined},
-		StateEnrolled:        {StateAuthorizing, StateFailed, StateQuarantined},
-		StateAuthorizing:     {StateAuthorized, StateFailed, StateQuarantined},
-		StateAuthorized:      {StateQuarantined},
-		StateFailed:          {StateDiscovered, StateQuarantined},
-		StateQuarantined:     {StateDiscovered},
-	}
-
-	allowed, exists := validTransitions[s]
-	if !exists {
-		return false
-	}
-
-	for _, state := range allowed {
-		if state == target {
-			return true
-		}
-	}
-	return false
+	return IsValidTransition(s, target)
 }
 
 // DeviceInfo tracks a device through the provisioning workflow
@@ -195,7 +173,7 @@ func (f *DeviceFilter) Matches(device *DeviceInfo) bool {
 
 	if f.MACAddress != "" {
 		macStr := device.MACAddress.String()
-		if macStr != f.MACAddress && !hasPrefix(macStr, f.MACAddress) {
+		if !strings.HasPrefix(macStr, f.MACAddress) {
 			return false
 		}
 	}
@@ -205,11 +183,6 @@ func (f *DeviceFilter) Matches(device *DeviceInfo) bool {
 	}
 
 	return true
-}
-
-// hasPrefix checks if s starts with prefix
-func hasPrefix(s, prefix string) bool {
-	return len(s) >= len(prefix) && s[:len(prefix)] == prefix
 }
 
 // ProvisioningEventType represents the type of provisioning event
