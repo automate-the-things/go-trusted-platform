@@ -1078,8 +1078,9 @@ func TestService_Delete_Error(t *testing.T) {
 	ctx := context.Background()
 	zone := &entities.Zone{ID: 1, Name: "test.com.", TenantID: "platform"}
 
+	storeBareZone(t, svc, zone)
 	err := svc.Delete(ctx, zone)
-	assert.Error(t, err)
+	assert.ErrorIs(t, err, expectedErr)
 	assert.Contains(t, err.Error(), "failed to delete zone")
 }
 
@@ -2175,6 +2176,7 @@ func TestService_Delete_AuthorizesAccess(t *testing.T) {
 			TenantID: "tenant-A",
 		}
 
+		storeBareZone(t, svc, zone)
 		err := svc.Delete(ctx, zone)
 		require.NoError(t, err)
 	})

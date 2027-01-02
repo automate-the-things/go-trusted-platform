@@ -335,25 +335,41 @@ func (s *Service) DNSSECService() *DNSSECService {
 	return s.dnssecSvc
 }
 
-// Delete deletes a zone from the datastore. Authorization is checked to ensure
-// the caller owns the zone. A change of the zone through ChangeZone or a record
+// Delete deletes a zone from the datastore. The caller must own zone and the
+// zone that is stored under its ID now: a zone that changed hands since it was
+// read is ErrUnauthorizedZoneAccess, and for one that is not stored any more
+// there is nothing to do. A change of the zone through ChangeZone or a record
 // call is saved before the delete, or finds no zone after it.
 func (s *Service) Delete(ctx context.Context, zone *entities.Zone) error {
 	zoneChangeMu.Lock()
 	defer zoneChangeMu.Unlock()
-	return s.deleteLocked(ctx, zone)
+
+	// The given zone comes first: a caller that does not own it learns
+	// nothing about what is stored.
+	if err := s.authorizeZoneAccess(zone, "delete"); err != nil {
+		return err
+	}
+	stored, err := s.readStored(ctx, zone.ID)
+	if isConfirmedMiss(err) {
+		return nil
+	}
+	if err != nil {
+		return &ZoneError{Op: "look up", Zone: zone.Name, Err: err}
+	}
+	return s.deleteLocked(ctx, stored)
 }
 
-// deleteLocked is Delete for a caller that holds zoneChangeMu.
-func (s *Service) deleteLocked(ctx context.Context, zone *entities.Zone) error {
+// deleteLocked deletes stored, a zone the caller read from the store since it
+// took zoneChangeMu, which it still holds.
+func (s *Service) deleteLocked(ctx context.Context, stored *entities.Zone) error {
 	// Authorize access to the zone - must be owner to delete
-	if err := s.authorizeZoneAccess(zone, "delete"); err != nil {
+	if err := s.authorizeZoneAccess(stored, "delete"); err != nil {
 		return err
 	}
 
 	// A stored zone has no claim: a claim found here belongs to a create in
 	// progress, which releases it itself.
-	if err := s.zoneDAO.Delete(ctx, zone); err != nil {
+	if err := s.zoneDAO.Delete(ctx, stored); err != nil {
 		return &WrappedError{Msg: "failed to delete zone", Err: err}
 	}
 	return nil
@@ -382,6 +398,9 @@ func (s *Service) zoneFrom(
 	read func(context.Context, uint64) (*entities.Zone, error)) (*entities.Zone, error) {
 
 	zone, err := read(ctx, util.NewID([]byte(absoluteZoneName(zoneName))))
+	if isConfirmedMiss(err) {
+		return nil, &SentinelCauseError{Sentinel: ErrZoneNotFound, Cause: err}
+	}
 	if err != nil {
 		return nil, &WrappedError{Msg: "failed to get zone", Err: err}
 	}

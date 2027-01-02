@@ -195,6 +195,9 @@ func (m *mockDNSService) DeleteZone(ctx context.Context, zoneName string) error 
 	if m.deleteErr != nil {
 		return m.deleteErr
 	}
+	if _, ok := m.zones[zoneName]; !ok {
+		return dns.ErrZoneNotFound
+	}
 	delete(m.zones, zoneName)
 	return nil
 }
@@ -521,6 +524,29 @@ func TestDNSServiceServer_DeleteZone_DeleteError(t *testing.T) {
 	st, ok := status.FromError(err)
 	require.True(t, ok)
 	assert.Equal(t, codes.Internal, st.Code())
+}
+
+// staleDeleteService is a service whose delete by object trusts the object and
+// whose DeleteZone refuses, as the DNS service does once the stored zone
+// belongs to another tenant.
+type staleDeleteService struct{ *mockDNSService }
+
+func (*staleDeleteService) DeleteZone(context.Context, string) error {
+	return dns.ErrUnauthorizedZoneAccess
+}
+
+// TestDNSServiceServer_DeleteZone_ChecksTheStoredOwner: the call deletes
+// through the service's DeleteZone, which checks the owner it reads under the
+// lock, and does not tell another tenant's zone from a missing one.
+func TestDNSServiceServer_DeleteZone_ChecksTheStoredOwner(t *testing.T) {
+	mock := newMockDNSService()
+	mock.zones["example.com."] = &entities.Zone{ID: 1, Name: "example.com."}
+	server := NewDNSServiceServer(&staleDeleteService{mock}, testLogger())
+
+	_, err := server.DeleteZone(context.Background(), &platformv1.DeleteZoneRequest{Name: "example.com."})
+
+	assert.Equal(t, codes.NotFound, status.Code(err))
+	assert.Contains(t, mock.zones, "example.com.", "the zone is deleted by an object read before the lock")
 }
 
 func TestDNSServiceServer_ListZones_Success(t *testing.T) {
