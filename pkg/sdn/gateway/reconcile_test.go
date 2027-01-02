@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/loadbalancer"
 	gwstate "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/state"
 )
 
@@ -135,6 +136,109 @@ func TestApply_VIPsOfBothFamilies(t *testing.T) {
 	assert.Len(t, controller.installs, installs, "no flow is installed again")
 	assert.Len(t, bridge.strictDeletes, deletes, "no flow is deleted")
 	assert.True(t, maps.Equal(programmed, groups.groups), "no group is programmed again")
+}
+
+// markBackendsDown reports the first backend of every VIP of doc as down. A
+// VIP that is removed and added again loses the mark.
+func markBackendsDown(t *testing.T, gw *Gateway, doc *gwstate.DesiredConfig) *loadbalancer.Service {
+	t.Helper()
+	svc, ok := gw.LBService()
+	require.True(t, ok)
+	for _, vip := range doc.LoadBalancer.VIPs {
+		backend := vip.Backends[0]
+		require.NoError(t, svc.SetBackendHealth(context.Background(), vip.Protocol,
+			netip.AddrPortFrom(netip.MustParseAddr(vip.Address), vip.Port),
+			netip.AddrPortFrom(netip.MustParseAddr(backend.Address), backend.Port), false))
+	}
+	return svc
+}
+
+// TestApply_VIPsOfBothFamiliesWithoutAnAlgorithm: a service gets an address of
+// each family and names no algorithm. A later document that writes the same
+// IPv6 addresses another way changes neither VIP.
+func TestApply_VIPsOfBothFamiliesWithoutAnAlgorithm(t *testing.T) {
+	gw := startGateway(t, reconcileGatewayConfig())
+	defer gw.Stop(context.Background())
+	doc := func(version, vip, backend string) *gwstate.DesiredConfig {
+		d := desiredDoc(version)
+		d.LoadBalancer.VIPs = append(d.LoadBalancer.VIPs[:1], gwstate.DesiredVIP{
+			Address: vip, Port: 443, Protocol: "tcp",
+			Backends: []gwstate.DesiredBackend{{Address: backend, Port: 8443}},
+		})
+		return d
+	}
+	first := doc("rev-1", "2001:db8::10", "2001:db8:1::5")
+	require.NoError(t, gw.Apply(context.Background(), first))
+	require.Equal(t, map[string]int{"198.51.100.10:443": 2, "[2001:db8::10]:443": 1}, vipAddrs(gw))
+	svc := markBackendsDown(t, gw, first)
+	before := svc.ListVIPs()
+
+	require.NoError(t, gw.Apply(context.Background(), doc("rev-2", "2001:DB8:0:0::10", "2001:0db8:0001::0005")))
+	assert.Equal(t, "rev-2", gw.DesiredConfigState().Version)
+	assert.ElementsMatch(t, before, svc.ListVIPs())
+}
+
+// TestApply_AVIPWithoutAnAlgorithmFollowsTheConfiguredDefault: with
+// round-robin as the configured default, a VIP that names no algorithm stays
+// as it is under a new document version, also when that version names the
+// default.
+func TestApply_AVIPWithoutAnAlgorithmFollowsTheConfiguredDefault(t *testing.T) {
+	cfg := reconcileGatewayConfig()
+	cfg.LoadBalancer.Algorithm = loadbalancer.AlgorithmRoundRobin
+	gw := startGateway(t, cfg)
+	defer gw.Stop(context.Background())
+	first := desiredDoc("rev-1")
+	require.NoError(t, gw.Apply(context.Background(), first))
+	svc := markBackendsDown(t, gw, first)
+	before := svc.ListVIPs()
+	require.Len(t, before, 2)
+	for _, status := range before {
+		require.Equal(t, loadbalancer.AlgorithmRoundRobin, status.VIP.Algorithm)
+	}
+	bridge := cfg.Runtime.OVS.(*fakeOVSClient)
+	deletes := len(bridge.strictDeletes)
+
+	require.NoError(t, gw.Apply(context.Background(), desiredDoc("rev-2")))
+	assert.Equal(t, "rev-2", gw.DesiredConfigState().Version)
+	assert.ElementsMatch(t, before, svc.ListVIPs())
+
+	named := desiredDoc("rev-3")
+	named.LoadBalancer.VIPs[0].Algorithm = loadbalancer.AlgorithmRoundRobin
+	require.NoError(t, gw.Apply(context.Background(), named))
+	assert.Equal(t, "rev-3", gw.DesiredConfigState().Version)
+	assert.ElementsMatch(t, before, svc.ListVIPs())
+	assert.Len(t, bridge.strictDeletes, deletes, "no flow is deleted")
+}
+
+// TestApply_AChangedAlgorithmReplacesTheVIP: a document that names another
+// algorithm than the one a VIP runs with replaces that VIP and no other, and
+// one that names none again brings the default back.
+func TestApply_AChangedAlgorithmReplacesTheVIP(t *testing.T) {
+	cfg := reconcileGatewayConfig()
+	cfg.LoadBalancer.Algorithm = loadbalancer.AlgorithmRoundRobin
+	gw := startGateway(t, cfg)
+	defer gw.Stop(context.Background())
+	first := desiredDoc("rev-1")
+	require.NoError(t, gw.Apply(context.Background(), first))
+	svc := markBackendsDown(t, gw, first)
+	changed, other := netip.MustParseAddrPort("198.51.100.10:443"), netip.MustParseAddrPort("198.51.100.20:80")
+	untouched, err := svc.GetVIP(loadbalancer.ProtocolTCP, other)
+	require.NoError(t, err)
+
+	for _, step := range []struct{ version, named, want string }{
+		{"rev-2", loadbalancer.AlgorithmHash, loadbalancer.AlgorithmHash},
+		{"rev-3", "", loadbalancer.AlgorithmRoundRobin},
+	} {
+		next := desiredDoc(step.version)
+		next.LoadBalancer.VIPs[0].Algorithm = step.named
+		require.NoError(t, gw.Apply(context.Background(), next))
+		status, err := svc.GetVIP(loadbalancer.ProtocolTCP, changed)
+		require.NoError(t, err)
+		assert.Equal(t, step.want, status.VIP.Algorithm, step.version)
+		got, err := svc.GetVIP(loadbalancer.ProtocolTCP, other)
+		require.NoError(t, err)
+		assert.Equal(t, untouched, got, step.version)
+	}
 }
 
 func TestApply_SameVersionIsANoOp(t *testing.T) {
