@@ -2499,8 +2499,11 @@ pins the bare `nat` argument of the table-20 divert.
   install takes back the group and any flows of the refused batch.
 - **SetBackends** installs the new set's flows (its reply diverts among them)
   before the group can select a new backend, and deletes the removed
-  backends' flows after it no longer can. A removed backend's established
-  connections stop being translated, as a removed VIP's do.
+  backends' flows after it no longer can. Then it removes the conntrack entries
+  of the removed backends' connections. A backend that is only unhealthy keeps
+  its connections.
+- **RemoveVIP** deletes the VIP's flows, then its group, then the conntrack
+  entries of its connections.
 - **Stop** cancels probing, strict-deletes the gate first (traffic falls back
   to the base pipeline), removes all LB flows in one cookie-masked delete,
   removes the groups and releases both conntrack zones.
@@ -2514,6 +2517,49 @@ lookups (`+est+trk -> goto_table:28 -> goto_table:30`, plus one lookup in the
 hairpin zone for a hairpin client) and are megaflow-cache and offload
 friendly. A backend's reply costs two conntrack lookups, the hairpin zone then
 the connection zone, each a recirculation.
+
+#### Connections of a removed VIP or backend
+
+The connections of a removed VIP or backend end with it. An entry left in
+conntrack would outlive them: the ICMP flows belong to no VIP, and would still
+translate an error about the old connection and send it on. `conntrack.go`
+selects the entries to remove. Every VIP shares the two zones, so neither zone
+is ever flushed.
+
+| Removed | In `Zconn` | In `Zhairpin` |
+|---|---|---|
+| A VIP | The original destination is the VIP's protocol, address and port | The original destination is one of its backends, and the replies go to the VIP |
+| A backend | The same, and the replies come from the backend | The same, for that backend |
+
+The entries go last, when no flow and no bucket can make a new one. An error
+from the client's side that arrives later is about no known connection. It is
+dropped while another VIP has the address, and is otherwise sent on
+untranslated. An error that the old backend sends to the client is that host's
+own traffic. It is not translated either, so it names the backend's address and
+matches no connection of the client.
+
+When a step fails, the call returns an `OpError` (operation `conntrack` for the
+entries), and `VIPStatus.RemovalPending` is set:
+
+- After a failed removal of a VIP, the VIP stays listed, without backends.
+  `RemoveVIP`, `Reconcile` and the next desired-config document complete the
+  removal. `AddVIP` and `SetBackends` complete it and install the VIP again.
+- After a failed removal of a backend, the new set already serves the VIP.
+  `SetBackends`, `Reconcile`, `RemoveVIP` and the next desired-config document
+  complete the removal.
+- No other VIP of the protocol can use the old backend until then
+  (`ErrBackendInUse`).
+
+Limits:
+
+- The switch drops its cached flows shortly after the OpenFlow flows are gone. A
+  connection that opens in that moment can still leave an entry.
+- The entries are removed from the kernel's table, which the kernel datapath
+  uses. The userspace datapath (`netdev`) has a table of its own.
+- `Stop` removes no entries, and `Start` none of a VIP that left the
+  configuration while gatewayd was down. They expire.
+- A desired-config document that changes a VIP's algorithm replaces the VIP, so
+  its connections end.
 
 #### Health probing
 
@@ -2551,8 +2597,10 @@ overrides the runtime bridge. The operator-facing example is in
 [user.md](user.md#load-balancing).
 
 The service needs the daemon-injected `GatewayRuntime` (flow controller, OVS
-client, group client, conntrack zone allocator), assembled by `gatewayd serve`
-from its `sdn:` section. Enabling `load-balancer:` without `sdn:` fails
+client, group client, conntrack zone allocator, conntrack table), assembled by
+`gatewayd serve` from its `sdn:` section. The conntrack table is the kernel's
+(`loadbalancer.NewKernelConntrack`), and removing an entry needs
+`CAP_NET_ADMIN`. Enabling `load-balancer:` without `sdn:` fails
 assembly with `ErrSDNRequiredForService`; a runtime-less `Start` fails with
 `ErrRuntimeMissing`. `gateway.Gateway` exposes `AddVIP`, `RemoveVIP`, `GetVIP`,
 `ListVIPs`, `SetVIPBackends` and `LBStatus`, plus the `LBHealth()` and
@@ -2602,6 +2650,10 @@ them. It also sends errors of its own and compares what each end receives: addre
 ports and checksums. It asserts that an unknown
 error reaches no backend, that errors leave the conntrack entries as they were,
 that the host's own errors and echoes pass, and how many lookups one error takes.
+At the end it removes a backend, a VIP and a hairpin VIP, each with an open
+connection. It asserts that no entry of the connection is left in either zone,
+that a late error about it is translated for neither end, and that the
+connection to another service on the same address goes on.
 
 ## 5a. The overlay mode handler in `modes/`
 
