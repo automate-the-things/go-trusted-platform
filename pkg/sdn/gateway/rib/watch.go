@@ -74,8 +74,9 @@ type kernelWatch interface {
 	// there, or with errWatchClosed after close.
 	wait() error
 	// receive returns the next notifications, or errWatchDrained with
-	// nothing there. After close it returns errWatchClosed; every other
-	// error means that notifications are lost.
+	// nothing there, and never blocks, not even while another goroutine is in
+	// wait. One goroutine at a time may call it. After close it returns
+	// errWatchClosed; every other error means that notifications are lost.
 	receive() ([]kernelNotice, error)
 	close()
 }
@@ -132,9 +133,10 @@ func (s *notificationSocket) receive() ([]kernelNotice, error) {
 		from    unix.Sockaddr
 		recvErr error
 	)
-	if err := s.conn.Read(func(fd uintptr) bool {
-		n, from, recvErr = unix.Recvfrom(int(fd), s.buf, unix.MSG_TRUNC)
-		return true
+	// Not conn.Read: a wait in another goroutine keeps its lock until the
+	// kernel's next notification. Control keeps the descriptor open meanwhile.
+	if err := s.conn.Control(func(fd uintptr) {
+		n, from, recvErr = unix.Recvfrom(int(fd), s.buf, unix.MSG_TRUNC|unix.MSG_DONTWAIT)
 	}); err != nil {
 		return nil, errWatchClosed
 	}
