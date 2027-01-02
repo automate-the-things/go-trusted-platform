@@ -307,6 +307,8 @@ func (r *RIB) readLocked(watch kernelWatch) (more bool) {
 	case errors.Is(err, errWatchClosed):
 		return false
 	case errors.Is(err, errWatchDrained):
+		clear(r.ownPuts)
+		clear(r.ownDeletes)
 		if r.suspected {
 			r.compareNowLocked(r.linkSuspected)
 			r.suspected, r.linkSuspected = false, false

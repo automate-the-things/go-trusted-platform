@@ -92,6 +92,43 @@ type carrier struct {
 	source netip.Addr
 }
 
+// ownWrite names a route that rib wrote or deleted in the kernel.
+type ownWrite struct {
+	key      kernelKey
+	protocol int
+}
+
+// ownDeleteLocked notes that rib deleted a route of the producer and left
+// another one of it in its place. Without one the place has changed, and the
+// notification says so.
+func (r *RIB) ownDeleteLocked(key RouteKey, metric int, p Producer) {
+	for other, holder := range r.installed[key] {
+		if other != metric && holder == p {
+			r.ownDeletes[ownWrite{kernelKey{RouteKey: key, metric: metric}, p.protocol()}]++
+			return
+		}
+	}
+}
+
+// isOwnLocked reports whether the notice is about a write of rib itself. Each
+// delete has one notification, so one more is another program's. A write can
+// have none, if it changes nothing, or several, one for each next hop.
+func (r *RIB) isOwnLocked(n *kernelNotice) bool {
+	if n.linkLost {
+		return false
+	}
+	write := ownWrite{n.key, n.protocol}
+	if !n.deleted {
+		_, own := r.ownPuts[write]
+		return own
+	}
+	if r.ownDeletes[write] == 0 {
+		return false
+	}
+	r.ownDeletes[write]--
+	return true
+}
+
 // watches reports whether a change at key is evidence.
 func (ev *evidence) watches(key RouteKey) bool {
 	_, learned := ev.learned[key]
@@ -100,10 +137,12 @@ func (ev *evidence) watches(key RouteKey) bool {
 }
 
 // touchedBy reports whether the notice can mean a change of a watched route
-// of the family. A lost link that is not named can be any.
-func (ev *evidence) touchedBy(n *kernelNotice, family Family) bool {
+// of the family. A lost link that is not named can be any. own tells a write of
+// rib, which is no evidence if it is for the producer: wroteLocked has counted
+// it where it is one.
+func (ev *evidence) touchedBy(n *kernelNotice, family Family, own bool) bool {
 	if !n.linkLost {
-		if ev.resent[n.key.RouteKey] && !n.deleted && n.protocol == ev.protocol {
+		if own && n.protocol == ev.protocol {
 			return false
 		}
 		return ev.watches(n.key.RouteKey) && addressFamily(n.key.Prefix) == family
@@ -254,14 +293,15 @@ func (r *RIB) witnessLocked(notices []kernelNotice) {
 	now := r.clock.now()
 	for i := range notices {
 		n := &notices[i]
+		own := r.isOwnLocked(n)
 		for _, family := range families {
 			for p, ev := range r.evidence {
-				if ev.touchedBy(n, family) {
+				if ev.touchedBy(n, family, own) {
 					r.loseFamilyLocked(p, ev, family)
 				}
 			}
 			for p := range r.originated {
-				if !r.changesAdvertisedLocked(p, n, family) {
+				if !r.changesAdvertisedLocked(p, n, family, own) {
 					continue
 				}
 				if r.changedAt[p] == nil {
@@ -279,12 +319,12 @@ func (r *RIB) witnessGapLocked() { r.witnessLocked([]kernelNotice{{linkLost: tru
 
 // changesAdvertisedLocked reports whether the notice can mean that the route
 // behind an advertised prefix of a producer in sync changed. A write with the
-// producer's own protocol number is its own.
-func (r *RIB) changesAdvertisedLocked(p Producer, n *kernelNotice, family Family) bool {
+// producer's own protocol number is its own, and so is a delete of rib for it.
+func (r *RIB) changesAdvertisedLocked(p Producer, n *kernelNotice, family Family, own bool) bool {
 	switch {
 	case n.linkLost:
 		return true
-	case addressFamily(n.key.Prefix) != family, !n.deleted && n.protocol == p.protocol():
+	case addressFamily(n.key.Prefix) != family, (own || !n.deleted) && n.protocol == p.protocol():
 		return false
 	}
 	if e, ok := r.routes[n.key.RouteKey][p]; ok && e.route.Advertised {
