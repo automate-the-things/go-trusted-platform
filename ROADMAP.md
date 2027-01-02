@@ -200,6 +200,7 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **vm-network-attach** — attach a running or stopped virtual machine to a further network and detach it, on every transport — [#4115](../../issues/4115) — open
 - **sdn-topology** — one read call for hosts, bridges, ports, links and counts, on every transport; the console's topology view draws from it — [#4116](../../issues/4116) — open
 - **compute-logs-rest** — the logs of a machine and of a container as a paged REST read; the console stays a gRPC stream — [#4117](../../issues/4117) — open
+- **nts-server-key** — the time server's key made and held by go-xkms on each node, used by chronyd through the PKCS#11 module; cookie keys replaced daily and never on disk — [#4306](../../issues/4306), [docs/plans/4306.md](docs/plans/4306.md) — open
 - **relay-tunnel-ikev2** — the gateway's IPsec tunnels to its transit relays keyed by IKEv2, through the service the overlay has — [#4118](../../issues/4118) — open
 - **tenant-quota-store** — a tenant's platform quotas stored once for the cluster and checked in every create path — [#4112](../../issues/4112), [docs/plans/4112.md](docs/plans/4112.md) — open
 - **reference-standards** — every pinned standard at its publisher's current version, and the implementing packages on that text — [#4104](../../issues/4104) — open
