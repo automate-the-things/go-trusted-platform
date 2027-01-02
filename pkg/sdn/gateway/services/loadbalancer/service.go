@@ -494,8 +494,9 @@ func (s *Service) groupIDFor(key vipKey) (uint32, error) {
 	return 0, ErrGroupIDExhausted
 }
 
-// effectiveAlgorithm resolves a VIP's algorithm against the service default.
-func (s *Service) effectiveAlgorithm(vip VIP) string {
+// EffectiveAlgorithm resolves a VIP's algorithm against the service default:
+// the algorithm a VIPStatus reports.
+func (s *Service) EffectiveAlgorithm(vip VIP) string {
 	if vip.Algorithm != "" {
 		return vip.Algorithm
 	}
@@ -1109,7 +1110,7 @@ func (s *Service) Health() Health {
 // statusLocked builds the status snapshot for a VIP. The caller holds s.mu.
 func (s *Service) statusLocked(state *vipState) VIPStatus {
 	vip := state.vip
-	vip.Algorithm = s.effectiveAlgorithm(vip)
+	vip.Algorithm = s.EffectiveAlgorithm(vip)
 	status := VIPStatus{
 		VIP:      vip,
 		CTZone:   s.connectionZone,

@@ -195,7 +195,7 @@ func (g *Gateway) applyLoadBalancer(ctx context.Context, desired *gwstate.Desire
 			if err := svc.AddVIP(ctx, vip); err != nil {
 				return err
 			}
-		case !strings.EqualFold(current.VIP.Algorithm, vip.Algorithm):
+		case !strings.EqualFold(current.VIP.Algorithm, svc.EffectiveAlgorithm(vip)):
 			// The algorithm is part of the group definition; replace the VIP.
 			if err := svc.RemoveVIP(ctx, vip.Protocol, netip.AddrPortFrom(vip.Address, vip.Port)); err != nil {
 				return err

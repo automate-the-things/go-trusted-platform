@@ -356,6 +356,17 @@ func TestProber_DialsAnIPv6Backend(t *testing.T) {
 	if healthy || target.backend != netip.MustParseAddrPort("[2001:db8:18:1::6]:8443") {
 		t.Errorf("transition = %v healthy=%v, want [2001:db8:18:1::6]:8443 unhealthy", target.backend, healthy)
 	}
+
+	// The backend returns once it answers.
+	h.setReachable("[2001:db8:18:1::6]:8443", true)
+	h.prober.probeAll(context.Background())
+	if got := h.transitionCount(); got != 2 {
+		t.Fatalf("transitions = %d, want the backend's return as the second", got)
+	}
+	target, healthy = h.lastTransition()
+	if !healthy || target.backend != netip.MustParseAddrPort("[2001:db8:18:1::6]:8443") {
+		t.Errorf("transition = %v healthy=%v, want [2001:db8:18:1::6]:8443 healthy", target.backend, healthy)
+	}
 }
 
 // TestServiceProbeTransitionRebuildsGroup exercises the full path from a
