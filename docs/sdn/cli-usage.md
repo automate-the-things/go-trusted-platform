@@ -519,6 +519,7 @@ Options:
 # Update pool
 platformctl sdn ipam pool update --id <pool-id> [--name ...] [--gateway ...] [--zone ...]
   [--description ...] [--lease-seconds ...] [--reserved ...] [--range-start ...] [--range-end ...]
+  --lease-seconds  Default lease duration in seconds (0 = never expire, omit to keep the current value)
 
 # Delete pool
 platformctl sdn ipam pool delete --id <pool-id>

@@ -143,9 +143,22 @@ func (e errUnknownDaemonService) Error() string {
 	return fmt.Sprintf("unknown daemon service: %s", e.Service)
 }
 
+// errNegativeDuration indicates an IPAM pool update whose lease time is
+// negative and not the -1 that keeps it. It is unexported: the adapter hands
+// it back as a codes.InvalidArgument status naming the field.
+type errNegativeDuration struct {
+	Field string
+}
+
+// Error implements the error interface.
+func (e errNegativeDuration) Error() string {
+	return fmt.Sprintf("QUIC cannot set %s to a negative duration (send 0 to clear it, -1 to keep it)", e.Field)
+}
+
 // ErrDurationClearNotSupported is returned when an IPAM pool update asks to
-// set a duration to zero over QUIC. The QUIC update keeps a zero duration,
-// so a clear cannot be expressed; send -1 to keep the value instead.
+// set the inactivity timeout to zero over QUIC. The QUIC update keeps a zero
+// inactivity timeout, so a clear cannot be expressed; send -1 to keep the
+// value instead. A lease time of zero is sent.
 type ErrDurationClearNotSupported struct {
 	Field string
 }

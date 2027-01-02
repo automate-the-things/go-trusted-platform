@@ -113,10 +113,12 @@ func encodeCreateIPAMPoolRequest(in *platformv1.CreateIPAMPoolRequest) (interfac
 
 // encodeUpdateIPAMPoolRequest converts the gRPC update to the QUIC one. The
 // QUIC update is merge-style: an empty string or a zero duration keeps the
-// current value. gRPC keeps a duration with -1 and clears it with 0; the
-// clear has no QUIC form, so it is refused rather than silently kept.
+// current value. gRPC keeps a duration with -1 and clears it with 0. The
+// request says when its lease time is set, so a zero lease time is sent; the
+// clear of the inactivity timeout has no QUIC form, so it is refused rather
+// than silently kept.
 func encodeUpdateIPAMPoolRequest(in *platformv1.UpdateIPAMPoolRequest) (interface{}, error) {
-	lease, err := quicUpdateDuration("default_lease_duration_nanos", in.GetDefaultLeaseDurationNanos())
+	lease, setLease, err := quicUpdateLease(in.GetDefaultLeaseDurationNanos())
 	if err != nil {
 		return nil, err
 	}
@@ -125,18 +127,33 @@ func encodeUpdateIPAMPoolRequest(in *platformv1.UpdateIPAMPoolRequest) (interfac
 		return nil, err
 	}
 	return &quicwire.GatewayUpdateIPAMPoolRequest{
-		PoolID:            in.GetId(),
-		Name:              in.GetName(),
-		Gateway:           in.GetGateway(),
-		Zone:              in.GetZone(),
-		Description:       in.GetDescription(),
-		LeaseDuration:     lease,
-		InactivityTimeout: inactivity,
-		UpdateWindow:      in.GetUpdateWindow(),
-		Reserved:          in.GetReserved(),
-		RangeStart:        in.GetRangeStart(),
-		RangeEnd:          in.GetRangeEnd(),
+		PoolID:              in.GetId(),
+		Name:                in.GetName(),
+		Gateway:             in.GetGateway(),
+		Zone:                in.GetZone(),
+		Description:         in.GetDescription(),
+		LeaseDuration:       lease,
+		UpdateLeaseDuration: setLease,
+		InactivityTimeout:   inactivity,
+		UpdateWindow:        in.GetUpdateWindow(),
+		Reserved:            in.GetReserved(),
+		RangeStart:          in.GetRangeStart(),
+		RangeEnd:            in.GetRangeEnd(),
 	}, nil
+}
+
+// quicUpdateLease maps a gRPC update lease time to its QUIC value and to
+// whether the request sets it: -1 (keep) is not set, zero (never expires) and
+// a positive value are, and any other negative value is refused.
+func quicUpdateLease(nanos int64) (int64, bool, error) {
+	switch {
+	case nanos == keepDuration:
+		return 0, false, nil
+	case nanos >= 0:
+		return nanos, true, nil
+	default:
+		return 0, false, errNegativeDuration{Field: "default_lease_duration_nanos"}
+	}
 }
 
 // quicUpdateDuration maps a gRPC update duration to its QUIC value: -1

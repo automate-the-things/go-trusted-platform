@@ -16,6 +16,7 @@ package main
 import (
 	"encoding/base64"
 	"log/slog"
+	"strings"
 
 	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -253,6 +254,10 @@ func parseKeyAlgorithm(input string) (platformv1.KeyAlgorithm, error) {
 // It accepts both short names (e.g., "key_compromise") and full enum names
 // (e.g., "REVOCATION_REASON_KEY_COMPROMISE").
 func parseRevocationReason(input string) (platformv1.RevocationReason, error) {
-	return parseEnum[platformv1.RevocationReason](input, platformv1.RevocationReason_value, "REVOCATION_REASON_",
-		&InvalidInputError{Field: "reason", Reason: "unknown revocation reason: " + input})
+	reason, ok := casvc.ParseRevocationReason(input)
+	if !ok || strings.TrimSpace(input) == "" {
+		return platformv1.RevocationReason_REVOCATION_REASON_UNSPECIFIED,
+			&InvalidInputError{Field: "reason", Reason: "unknown revocation reason: " + input}
+	}
+	return casvc.RevocationReasonToProto(reason), nil
 }

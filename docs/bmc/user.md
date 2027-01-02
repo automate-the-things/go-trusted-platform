@@ -60,7 +60,7 @@ defaults and putting them under the platform's control.
 system-info and mac commands reject both flag sets together, and reject neither. The
 `cert` and `user` commands run standalone whenever `--bmc-host` is set.
 
-One command is standalone-only: `bmc console`. Three are daemon-only: `bmc provision`, `bmc enroll` and `bmc cert restore`.
+`bmc console` takes `--profile-id` or `--bmc-host`, not both. Three commands are daemon-only: `bmc provision`, `bmc enroll` and `bmc cert restore`.
 
 The commands that take `--server-url` identify you by a client certificate:
 pass `--client-cert`, `--client-key` and `--ca-cert`, or set
@@ -203,6 +203,18 @@ platformctl bmc unmount-iso --server-url https://platform.example.com:8443 --pro
 
 ## Watching a machine boot
 
+Through `platformd`, with the device profile:
+
+```bash
+platformctl bmc console --profile-id 42
+```
+
+You need the `bmc:console` scope. The BMC password stays in `platformd`, and the
+audit trail records the session. A machine has one console session at a time, so
+a second one is refused.
+
+Directly, without `platformd`:
+
 ```bash
 platformctl bmc console \
     --bmc-host bmc.example.com --bmc-user ADMIN \
@@ -242,8 +254,12 @@ as literal text.
 `--send-break` sends a single serial break and exits, which is often enough to
 unstick a firmware menu.
 
-The console is **standalone only**. There is no way to reach it through
-`platformd`, because a serial stream is not a request and a response.
+`--log-file`, `--send` and `--send-break` work the same with `--profile-id`.
+
+The console needs a transport that carries a stream in both directions: `unix`,
+`grpc` or `embedded`. If your context uses `rest`, `quic` or `mcp`, the command
+says so and does not connect; add `--transport grpc` and the gRPC address in
+`--server`.
 
 ---
 
@@ -485,7 +501,7 @@ certificate manager was never constructed — check that both `certificate:` and
 Almost always the wrong SOL payload instance. Some boards route serial output to
 instance `0x02` instead of the usual `0x01`, and activating the wrong one
 *succeeds* — the BMC accepts the command and then streams nothing. Try
-`--sol-instance 2`. If that fixes it, the board needs a quirk entry so nobody
+`--sol-instance 2` with `--bmc-host`. If that fixes it, the board needs a quirk entry so nobody
 has to discover it again.
 
 **A node ignores the boot override and boots from disk anyway.**
@@ -559,16 +575,17 @@ other than 623).
 
 **Every BMC operation needs a scope.** `bmc:read` observes, `bmc:write` powers on
 and sets the boot device, `bmc:power` powers off, resets and cycles, `bmc:media`
-mounts images, and `bmc:admin` changes certificates and accounts, enrolls and
-provisions. REST, gRPC, QUIC and MCP check the same scopes. `bmc:media`,
-`bmc:power` and `bmc:admin` are close to physical access, so restrict who holds
+mounts images, `bmc:console` opens the serial console, and `bmc:admin` changes
+certificates and accounts, enrolls and provisions. REST, gRPC, QUIC and MCP check the same scopes. `bmc:media`,
+`bmc:power`, `bmc:console` and `bmc:admin` are close to physical access, so restrict who holds
 them. The full table is in [api.md](api.md) §8.
 
 **`--transport embedded` reaches only the SDK-path verbs** (`cert`, `enroll`,
 `user`), through a `platformd` hosted in the `platformctl` process. If you need
 to work without a daemon at all, that is what standalone mode is for.
 
-**MCP clients reach every BMC operation gRPC does.** That includes
+**MCP clients reach every BMC operation gRPC does, except the serial
+console** ([api.md](api.md) §2.1). That includes
 `platform_bmc_create_user` and `platform_bmc_set_user_password`, whose
 arguments carry the password, and `platform_bmc_replace_web_certificate`, whose
 arguments carry the private key. Grant `bmc:admin` to an AI or MCP client only

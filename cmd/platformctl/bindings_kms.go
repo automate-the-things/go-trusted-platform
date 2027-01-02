@@ -19,6 +19,7 @@ import (
 
 	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	kmssvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/kms"
 )
 
 // KMSBinding exposes Key Management Service methods to the Wails frontend.
@@ -289,6 +290,10 @@ func parseKMSKeyAlgorithm(input string) (platformv1.KMSKeyAlgorithm, error) {
 // It accepts both short names (e.g., "sha256") and full enum names
 // (e.g., "HASH_ALGORITHM_SHA256").
 func parseHashAlgorithm(input string) (platformv1.HashAlgorithm, error) {
-	return parseEnum[platformv1.HashAlgorithm](input, platformv1.HashAlgorithm_value, "HASH_ALGORITHM_",
-		&InvalidInputError{Field: "hashAlgorithm", Reason: "unknown hash algorithm: " + input})
+	algorithm, err := kmssvc.ParseHashAlgorithm(input)
+	if err != nil {
+		return platformv1.HashAlgorithm_HASH_ALGORITHM_UNSPECIFIED,
+			&InvalidInputError{Field: "hashAlgorithm", Reason: "unknown hash algorithm: " + input}
+	}
+	return kmssvc.HashAlgorithmToProto(algorithm), nil
 }

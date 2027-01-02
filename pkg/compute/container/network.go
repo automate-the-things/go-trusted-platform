@@ -23,6 +23,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
 )
 
 // Protocol constants for OpenFlow rules.
@@ -536,7 +538,7 @@ type SDNNetworkManager struct {
 // NewSDNNetworkManager creates a new SDNNetworkManager.
 func NewSDNNetworkManager(config NetworkManagerConfig, ovs OVSClient, ofCtrl OpenFlowController, sgMgr SecurityGroupManager) (*SDNNetworkManager, error) {
 	if err := config.Validate(); err != nil {
-		return nil, &WrappedError{Msg: "invalid network manager config", Err: err}
+		return nil, &compute.WrappedError{Msg: "invalid network manager config", Err: err}
 	}
 
 	if ovs == nil {
@@ -665,13 +667,13 @@ func (nm *SDNNetworkManager) setupSDNNetwork(ctx context.Context, containerID st
 	// Ensure OVS is connected
 	if !nm.ovs.IsConnected() {
 		if err := nm.ovs.Connect(ctx); err != nil {
-			return nil, &SentinelCauseError{Sentinel: ErrOVSConnectionFailed, Cause: &MessageError{Msg: fmt.Sprintf("failed to connect to OVS: %v", err)}}
+			return nil, &compute.SentinelCauseError{Sentinel: ErrOVSConnectionFailed, Cause: &compute.MessageError{Msg: fmt.Sprintf("failed to connect to OVS: %v", err)}}
 		}
 	}
 
 	// Create OVS port
 	if err := nm.ovs.AddPort(ctx, bridgeName, portName); err != nil {
-		return nil, &SentinelCauseError{Sentinel: ErrNetworkSetupFailed, Cause: &MessageError{Msg: fmt.Sprintf("failed to add OVS port %s: %v", portName, err)}}
+		return nil, &compute.SentinelCauseError{Sentinel: ErrNetworkSetupFailed, Cause: &compute.MessageError{Msg: fmt.Sprintf("failed to add OVS port %s: %v", portName, err)}}
 	}
 
 	// Set VLAN tag
@@ -684,7 +686,7 @@ func (nm *SDNNetworkManager) setupSDNNetwork(ctx context.Context, containerID st
 		if err := nm.ovs.SetPortVLAN(ctx, portName, vlanID); err != nil {
 			// Cleanup port on failure
 			nm.ovs.DeletePort(ctx, bridgeName, portName)
-			return nil, &SentinelCauseError{Sentinel: ErrVLANConfigFailed, Cause: &MessageError{Msg: fmt.Sprintf("failed to set VLAN %d on port %s: %v", vlanID, portName, err)}}
+			return nil, &compute.SentinelCauseError{Sentinel: ErrVLANConfigFailed, Cause: &compute.MessageError{Msg: fmt.Sprintf("failed to set VLAN %d on port %s: %v", vlanID, portName, err)}}
 		}
 	}
 
@@ -692,7 +694,7 @@ func (nm *SDNNetworkManager) setupSDNNetwork(ctx context.Context, containerID st
 	ofPort, err := nm.ovs.GetOFPort(ctx, portName)
 	if err != nil {
 		nm.ovs.DeletePort(ctx, bridgeName, portName)
-		return nil, &SentinelCauseError{Sentinel: ErrNetworkSetupFailed, Cause: &MessageError{Msg: fmt.Sprintf("failed to get OpenFlow port: %v", err)}}
+		return nil, &compute.SentinelCauseError{Sentinel: ErrNetworkSetupFailed, Cause: &compute.MessageError{Msg: fmt.Sprintf("failed to get OpenFlow port: %v", err)}}
 	}
 
 	info := &ContainerNetworkInfo{
@@ -781,21 +783,21 @@ func (nm *SDNNetworkManager) teardownContainerNetworkInternal(ctx context.Contex
 	// Remove OpenFlow rules for this container
 	if nm.ofCtrl != nil && info.OFPort > 0 {
 		if err := nm.ofCtrl.DeleteFlowsByPort(ctx, info.PortName, info.OFPort); err != nil {
-			errs = append(errs, &SentinelCauseError{Sentinel: ErrNetworkTeardownFailed, Cause: &MessageError{Msg: fmt.Sprintf("failed to delete OpenFlow rules for port %s: %v", info.PortName, err)}})
+			errs = append(errs, &compute.SentinelCauseError{Sentinel: ErrNetworkTeardownFailed, Cause: &compute.MessageError{Msg: fmt.Sprintf("failed to delete OpenFlow rules for port %s: %v", info.PortName, err)}})
 		}
 	}
 
 	// Also delete via OVS client if available
 	if nm.ovs != nil && nm.ovs.IsConnected() && info.OFPort > 0 {
 		if err := nm.ovs.DeleteFlowsByPort(ctx, info.BridgeName, info.PortName, info.OFPort); err != nil {
-			errs = append(errs, &SentinelCauseError{Sentinel: ErrNetworkTeardownFailed, Cause: &MessageError{Msg: fmt.Sprintf("failed to delete OVS flows for port %s: %v", info.PortName, err)}})
+			errs = append(errs, &compute.SentinelCauseError{Sentinel: ErrNetworkTeardownFailed, Cause: &compute.MessageError{Msg: fmt.Sprintf("failed to delete OVS flows for port %s: %v", info.PortName, err)}})
 		}
 	}
 
 	// Remove OVS port
 	if nm.ovs != nil && nm.ovs.IsConnected() && info.PortName != "" {
 		if err := nm.ovs.DeletePort(ctx, info.BridgeName, info.PortName); err != nil {
-			errs = append(errs, &SentinelCauseError{Sentinel: ErrNetworkTeardownFailed, Cause: &MessageError{Msg: fmt.Sprintf("failed to delete OVS port %s: %v", info.PortName, err)}})
+			errs = append(errs, &compute.SentinelCauseError{Sentinel: ErrNetworkTeardownFailed, Cause: &compute.MessageError{Msg: fmt.Sprintf("failed to delete OVS port %s: %v", info.PortName, err)}})
 		}
 	}
 
@@ -1074,7 +1076,7 @@ func (nm *SDNNetworkManager) applySecurityGroupFlows(ctx context.Context, contai
 
 	sg, err := nm.sgMgr.GetSecurityGroup(ctx, sgName)
 	if err != nil {
-		return 0, &WrappedError{Msg: fmt.Sprintf("failed to get security group %s", sgName), Err: err}
+		return 0, &compute.WrappedError{Msg: fmt.Sprintf("failed to get security group %s", sgName), Err: err}
 	}
 
 	flows := nm.sgMgr.SecurityGroupToFlows(sg, portName, ofPort, vlanID)
@@ -1139,7 +1141,7 @@ func (nm *SDNNetworkManager) removeSecurityGroupFlows(ctx context.Context, conta
 		match := nm.buildSecurityRuleMatch(ofPort, 0, &rule)
 		if nm.ovs != nil {
 			if err := nm.ovs.DeleteFlow(ctx, bridgeName, match); err != nil {
-				return &SentinelCauseError{Sentinel: ErrNetworkTeardownFailed, Cause: &MessageError{Msg: fmt.Sprintf("failed to delete security group %s flow %q: %v", sgName, match, err)}}
+				return &compute.SentinelCauseError{Sentinel: ErrNetworkTeardownFailed, Cause: &compute.MessageError{Msg: fmt.Sprintf("failed to delete security group %s flow %q: %v", sgName, match, err)}}
 			}
 		}
 	}

@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"testing"
 
 	"github.com/gorilla/mux"
@@ -89,6 +90,11 @@ func restSecretsTransport(t *testing.T, client sdk.SecretsClient) secretsTranspo
 			code := call(ctx, http.MethodGet, "/"+url.PathEscape(id), nil, &got)
 			return got.Value, code
 		},
+		version: func(ctx context.Context, id string, version int) ([]byte, codes.Code) {
+			var got restkms.SecretVersionResponse
+			code := call(ctx, http.MethodGet, "/"+url.PathEscape(id)+"/versions/"+strconv.Itoa(version), nil, &got)
+			return got.Value, code
+		},
 		// The list route takes no limit, so the page is cut here.
 		list: func(ctx context.Context, limit int) ([]string, codes.Code) {
 			ids, code := list(ctx, "")
@@ -136,6 +142,35 @@ func TestRESTSecrets_StoreKeepsTheOtherTenantsValue(t *testing.T) {
 		return
 	}
 	t.Fatal("the fixture serves no REST transport")
+}
+
+// TestRESTSecrets_VersionStoredByEachTransport checks REST reads back every
+// version's bytes, whichever transport stored or rotated the secret.
+func TestRESTSecrets_VersionStoredByEachTransport(t *testing.T) {
+	f := newSecretsFixture(t)
+	rest := f.transports[len(f.transports)-1]
+	require.NotNil(t, rest.version, "the fixture's last transport is REST")
+	stored := []byte{0, 1, 2, 255}
+	for _, tr := range f.transports {
+		t.Run(tr.name, func(t *testing.T) {
+			id := "versions/" + tr.name
+			require.Equal(t, codes.OK, tr.store(tr.caller("tenant-a"), id, stored))
+			rotated := false
+			for _, verb := range tr.named {
+				if verb.name == "rotate" {
+					require.Equal(t, codes.OK, verb.call(tr.caller("tenant-a"), id))
+					rotated = true
+				}
+			}
+			require.True(t, rotated, "the transport has a rotate verb")
+
+			for version, want := range map[int][]byte{1: stored, 2: []byte("rotated")} {
+				got, code := rest.version(rest.caller("tenant-a"), id, version)
+				require.Equal(t, codes.OK, code, "version %d", version)
+				assert.Equal(t, want, got, "version %d", version)
+			}
+		})
+	}
 }
 
 func TestNewTenantSecretsClient_NoClient(t *testing.T) {

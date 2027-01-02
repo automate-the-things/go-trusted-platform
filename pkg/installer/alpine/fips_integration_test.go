@@ -285,7 +285,7 @@ func TestFIPSInstaller_generateFIPSModuleConfig_WithOpenSSL(t *testing.T) {
 	fipsInstaller := installer.(*FIPSInstaller)
 
 	// This should fail when running openssl fipsinstall
-	err = fipsInstaller.generateFIPSModuleConfig()
+	err = fipsInstaller.generateFIPSModuleConfig(context.Background())
 	if err == nil {
 		t.Error("expected error when openssl fipsinstall fails")
 	}
@@ -330,7 +330,7 @@ func TestFIPSInstaller_configureOpenSSLFIPS_Success(t *testing.T) {
 
 	// This will fail at generateFIPSModuleConfig due to missing openssl
 	// but tests the configureOpenSSLFIPS function entry
-	err = fipsInstaller.configureOpenSSLFIPS()
+	err = fipsInstaller.configureOpenSSLFIPS(context.Background())
 	if err == nil {
 		t.Error("expected error due to missing openssl binary")
 	}

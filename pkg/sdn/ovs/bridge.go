@@ -144,11 +144,15 @@ func (c *Client) CreateBridgeWithOptions(ctx context.Context, name string, opts 
 	return c.GetBridge(ctx, name)
 }
 
-// DeleteBridge deletes an OVS bridge
+// DeleteBridge deletes an OVS bridge and closes the OpenFlow client held for
+// it. The client of a bridge created again under the same name meanwhile stays
+// open, and a delete that fails keeps the client.
 func (c *Client) DeleteBridge(ctx context.Context, name string) error {
 	if name == "" {
 		return ErrInvalidBridgeName
 	}
+
+	ofClient := c.heldOpenFlowClient(name)
 
 	// Get bridge to ensure it exists
 	bridge, err := c.GetBridge(ctx, name)
@@ -184,6 +188,7 @@ func (c *Client) DeleteBridge(ctx context.Context, name string) error {
 		return &WrappedError{Msg: "failed to delete bridge", Err: err}
 	}
 
+	c.forgetOpenFlowClient(name, ofClient)
 	return nil
 }
 
@@ -193,11 +198,14 @@ func (c *Client) DeleteBridge(ctx context.Context, name string) error {
 // a failed read never lets the delete through. The occupancy check and the
 // delete are one step: the deleting transaction starts with a wait (timeout
 // 0) asserting the bridge's port set is still the one read, so a port
-// attached after the read aborts the delete with ErrBridgeOccupied.
+// attached after the read aborts the delete with ErrBridgeOccupied. The
+// OpenFlow client held for the bridge is closed once it is deleted, and kept
+// when the delete is refused or fails.
 func (c *Client) DeleteBridgeIfUnoccupied(ctx context.Context, name string) error {
 	if name == "" {
 		return ErrInvalidBridgeName
 	}
+	ofClient := c.heldOpenFlowClient(name)
 	bridge, err := c.GetBridge(ctx, name)
 	if err != nil {
 		return err
@@ -249,6 +257,8 @@ func (c *Client) DeleteBridgeIfUnoccupied(ctx context.Context, name string) erro
 		}
 		return &WrappedError{Msg: "failed to delete bridge", Err: err}
 	}
+
+	c.forgetOpenFlowClient(name, ofClient)
 	return nil
 }
 

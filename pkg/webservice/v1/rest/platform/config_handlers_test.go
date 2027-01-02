@@ -136,6 +136,31 @@ func TestGetConfig_SectionNotFound(t *testing.T) {
 	}
 }
 
+// Two keys JSON cannot tell apart answer 500, not a 200 that lacks one of
+// them, and the error carries no config value.
+func TestGetConfig_KeyCollision(t *testing.T) {
+	viper.Reset()
+	defer viper.Reset()
+	viper.Set("ok", map[string]interface{}{"items": []map[interface{}]interface{}{{7: "x"}}})
+	viper.Set("box", map[string]interface{}{"items": []map[interface{}]interface{}{{7: "value-a", "7": "value-b"}}})
+
+	h := newTestHandlers(t)
+	rec := httptest.NewRecorder()
+	h.GetConfig(rec, httptest.NewRequest(http.MethodGet, "/config", nil))
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("status = %d, want 500", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), "value-") {
+		t.Errorf("the error carries a config value: %s", rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	h.GetConfig(rec, httptest.NewRequest(http.MethodGet, "/config?section=ok", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"7":"x"`) {
+		t.Errorf("section without a collision: status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestReloadConfig_Unconfigured(t *testing.T) {
 	h := newTestHandlers(t)
 	req := httptest.NewRequest(http.MethodPost, "/config/reload", nil)

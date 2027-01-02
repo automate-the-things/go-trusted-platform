@@ -581,7 +581,7 @@ func runEnrollCore(
 		}
 		factoryPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: factoryCert.Raw})
 		spki := certSPKISHA256(factoryCert)
-		certFP := certDERSHA256(factoryCert)
+		certFP := bmc.CertDERSHA256Hex(factoryCert)
 		result.FactoryCertPEM = factoryPEM
 		result.PinSPKISHA256 = spki
 		result.FactoryCertMeta = BMCFactoryCertMeta{
@@ -662,7 +662,7 @@ func runEnrollCore(
 		// Update the TOFU pin store so future connections verify the new cert.
 		pinDetail := fmt.Sprintf("cert replaced: spki=%s", newSPKI)
 		if core.pinUpdater != nil {
-			if pinErr := core.pinUpdater(ctx, host, int(bmcTrustPort(endpoint)), newSPKI, certDERSHA256(leaf)); pinErr != nil {
+			if pinErr := core.pinUpdater(ctx, host, int(bmcTrustPort(endpoint)), newSPKI, bmc.CertDERSHA256Hex(leaf)); pinErr != nil {
 				// Non-fatal: the resolver will reacquire via TOFU on the next
 				// connection. Log as detail rather than failing the ceremony.
 				pinDetail = fmt.Sprintf("cert replaced but TOFU pin update failed (non-fatal): %v", pinErr)
@@ -1007,12 +1007,6 @@ func (app *App) saveDeviceForEnroll(ctx context.Context, d *entities.Device) err
 // SubjectPublicKeyInfo DER block.
 func certSPKISHA256(cert *x509.Certificate) string {
 	sum := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
-	return hex.EncodeToString(sum[:])
-}
-
-// certDERSHA256 returns the hex-encoded SHA-256 of the full certificate DER.
-func certDERSHA256(cert *x509.Certificate) string {
-	sum := sha256.Sum256(cert.Raw)
 	return hex.EncodeToString(sum[:])
 }
 

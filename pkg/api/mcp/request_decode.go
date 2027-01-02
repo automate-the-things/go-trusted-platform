@@ -23,12 +23,14 @@ import (
 // exactNumberArgs names, per tool, the arguments whose JSON number must reach
 // the tool as the caller wrote it. The default decoder rounds a number to a
 // float64, so a fraction close enough to an integer becomes that integer
-// before the tool can refuse it; for these tools it would name a keyslot the
-// caller did not.
+// before the tool can refuse it; for these tools it would name a keyslot or a
+// lease time the caller did not.
 var exactNumberArgs = map[string][]string{
 	"platform_luks_remove_key":        {"slot"},
 	"platform_luks_test_unlock":       {"slot"},
 	"platform_luks_change_passphrase": {"slot"},
+	"gateway_ipam_pool_create":        {leaseSecondsArg},
+	"gateway_ipam_pool_update":        {leaseSecondsArg},
 }
 
 // wireRequest is a JSON-RPC request whose params are not decoded yet.

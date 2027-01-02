@@ -14,39 +14,30 @@
 package nexus
 
 import (
+	"cmp"
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"slices"
 	"sync/atomic"
 
-	secure "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/secure"
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ssh/keys"
-	knownhosts "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ssh/knownhosts"
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ssh/scope"
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ssh/session"
-	filestorage "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/storage/file"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/fabric"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/switch/transport"
 )
 
 const vendorName = "cisco-nexus"
-
-// hostKeyOwnerScope is the scope under which Nexus host-key pins are
-// stored. Switches are infrastructure assets, so service scope is the
-// natural fit; the switch ID acts as the owner so each switch's pin is
-// addressed independently.
-const hostKeyOwnerScope = scope.Service
 
 func init() {
 	fabric.RegisterDriver(vendorName, NewDriver)
 }
 
-// Result captures the outcome of running a single NX-OS command on the
+// Result captures the outcome of running a single NX-OS command line on the
 // switch. It is the protocol-shaped output owned by the driver and
 // exposed to executor implementations and tests.
 type Result struct {
-	// Command is the NX-OS command line that was executed.
+	// Command is the NX-OS command line that was executed. It holds every
+	// command of an operation that was sent as one line.
 	Command string
 
 	// Stdout is the captured standard output.
@@ -59,32 +50,52 @@ type Result struct {
 	Err error
 }
 
-// Executor abstracts SSH command execution for testability. The real
+// Executor abstracts command execution for testability. The real
 // implementation is sessionExecutor (driver-internal); tests inject
 // their own mockExecutor.
 type Executor interface {
+	// Execute sends one command.
 	Execute(ctx context.Context, command string) (stdout string, stderr string, err error)
+	// ExecuteBatch runs the commands of one configuration operation in
+	// their order, in one configuration session: the mode and the interface
+	// a command selects hold for the ones after it. sessionExecutor sends
+	// them as one command line and gives one result for the line. An
+	// executor that can tell the commands' answers apart may give one
+	// result for each. A failure on the switch is in a result; the error
+	// says that the operation has no complete answer.
 	ExecuteBatch(ctx context.Context, commands []string) ([]Result, error)
 }
 
 // nexusDriver implements fabric.Driver for Cisco Nexus NX-OS switches.
 type nexusDriver struct {
-	config    fabric.SwitchConfig
-	logger    *slog.Logger
-	sshSess   session.Session
-	executor  Executor
+	config fabric.SwitchConfig
+	logger *slog.Logger
+	// carrier is the transport the config names.
+	carrier  transport.Transport
+	sess     transport.Session
+	executor Executor
+	// injected says that executor came from NewDriverWithExecutor, so
+	// Connect opens no session.
+	injected  bool
 	connected atomic.Bool
 }
 
-// NewDriver creates a new Nexus fabric driver for the given switch config.
+// NewDriver creates a new Nexus fabric driver for the given switch config. It
+// refuses a config that names a transport nobody registered.
 func NewDriver(cfg fabric.SwitchConfig, logger *slog.Logger) (fabric.Driver, error) {
 	if cfg.MgmtIP == "" {
 		return nil, ErrInvalidConfig{Reason: "mgmt-ip is required"}
 	}
 
+	carrier, err := transport.Configured(cfg.Transport)
+	if err != nil {
+		return nil, fmt.Errorf("nexus: %w", err)
+	}
+
 	return &nexusDriver{
-		config: cfg,
-		logger: logger,
+		config:  cfg,
+		logger:  logger,
+		carrier: carrier,
 	}, nil
 }
 
@@ -95,61 +106,38 @@ func NewDriverWithExecutor(cfg fabric.SwitchConfig, logger *slog.Logger, exec Ex
 		config:   cfg,
 		logger:   logger,
 		executor: exec,
+		injected: true,
 	}
 }
 
-// Connect establishes an SSH session to the Nexus switch. The session
-// is built on top of the xkms enclave-backed key + pinned host-key
-// stack: the SSH private key is sealed into a secure.Buffer before
-// being parsed, and host-key verification is rooted in a
-// known_hosts.BackendStore — there is no trust-on-first-use path.
+// Connect opens a session to the switch over its transport. The transport
+// proves the switch before it sends a credential; for SSH that is the host key
+// pinned under the switch's ID, and a switch without a pin is not dialed.
 func (d *nexusDriver) Connect(ctx context.Context) error {
 	if d.connected.Load() {
 		return nil
 	}
 
 	// If an executor was injected (testing), mark connected and return.
-	if d.executor != nil {
+	if d.injected {
 		d.connected.Store(true)
 		return nil
 	}
 
-	if d.config.SSHKeyPath == "" {
-		return ErrInvalidConfig{Reason: "ssh-key-path is required"}
-	}
-	if d.config.KnownHostsPath == "" {
-		return ErrInvalidConfig{Reason: "known-hosts-path is required"}
-	}
-
-	key, err := loadSSHKey(ctx, d.config.SSHKeyPath)
-	if err != nil {
-		return ErrSSHKeyLoad{Path: d.config.SSHKeyPath, Cause: err}
-	}
-
-	hosts, err := newKnownHostsStore(d.config.KnownHostsPath)
-	if err != nil {
-		key.Destroy()
-		return ErrSSHKeyLoad{Path: d.config.KnownHostsPath, Cause: err}
-	}
-
-	sess, err := session.Dial(ctx, session.DialRequest{
-		Host:            d.config.MgmtIP,
-		Port:            d.config.SSHPort,
-		User:            d.config.SSHUser,
-		Key:             key,
-		HostKeyScope:    hostKeyOwnerScope,
-		HostKeyOwner:    d.config.ID,
-		KnownHostsStore: hosts,
+	sess, err := d.carrier.Open(ctx, transport.Target{
+		Host:           d.config.MgmtIP,
+		Port:           d.config.SSHPort,
+		User:           d.config.SSHUser,
+		KeyPath:        d.config.SSHKeyPath,
+		KnownHostsPath: d.config.KnownHostsPath,
+		PinOwner:       d.config.ID,
 	})
 	if err != nil {
-		// Dial does not consume Key on the error path; the caller owns
-		// destruction.
-		key.Destroy()
-		return ErrCommandExec{Command: "connect", Cause: err}
+		return connectError(err)
 	}
 
-	d.sshSess = sess
-	d.executor = &sessionExecutor{sess: sess}
+	d.sess = sess
+	d.executor = newSessionExecutor(sess)
 	d.connected.Store(true)
 
 	d.logger.Info("nexus: connected",
@@ -159,12 +147,40 @@ func (d *nexusDriver) Connect(ctx context.Context) error {
 	return nil
 }
 
-// Close releases the SSH session.
+// settingKeys names the setting of a fabric's switch behind a field of the
+// transport's target.
+var settingKeys = map[string]string{
+	"ssh_key":          "ssh-key-path",
+	"known_hosts_path": "known-hosts-path",
+}
+
+// connectError says a transport's refusal in this package's terms.
+func connectError(err error) error {
+	var invalid transport.ErrInvalidTarget
+	if errors.As(err, &invalid) {
+		setting, ok := settingKeys[invalid.Field]
+		if !ok {
+			setting = invalid.Field
+		}
+		return ErrInvalidConfig{Reason: setting + ": " + invalid.Reason}
+	}
+	var key transport.ErrKeyLoad
+	if errors.As(err, &key) {
+		return ErrSSHKeyLoad{Path: key.Path, Cause: key.Cause}
+	}
+	var pins transport.ErrPinStore
+	if errors.As(err, &pins) {
+		return ErrSSHKeyLoad{Path: pins.Path, Cause: pins.Cause}
+	}
+	return ErrCommandExec{Command: "connect", Cause: err}
+}
+
+// Close ends the session, which destroys the credential it holds.
 func (d *nexusDriver) Close() error {
 	d.connected.Store(false)
-	if d.sshSess != nil {
-		err := d.sshSess.Close()
-		d.sshSess = nil
+	if d.sess != nil {
+		err := d.sess.Close()
+		d.sess = nil
 		return err
 	}
 	return nil
@@ -190,6 +206,9 @@ func (d *nexusDriver) EnsureVLAN(ctx context.Context, vlan uint16, name string) 
 	if !d.connected.Load() {
 		return ErrNotConnected{}
 	}
+	if err := checkCommandText("vlan name", name); err != nil {
+		return err
+	}
 
 	// Check if VLAN already exists.
 	stdout, _, err := d.executor.Execute(ctx, showVLANCommand(vlan))
@@ -212,6 +231,24 @@ func (d *nexusDriver) EnsureLAG(ctx context.Context, lag fabric.LAGConfig) error
 	if !d.connected.Load() {
 		return ErrNotConnected{}
 	}
+	if err := checkCommandText("lacp-mode", lag.LACPMode); err != nil {
+		return err
+	}
+	if err := checkCommandText("lacp-rate", lag.LACPRate); err != nil {
+		return err
+	}
+
+	// Collect member ports that belong to this switch.
+	var memberPorts []string
+	for _, m := range lag.Members {
+		if m.SwitchID != d.config.ID {
+			continue
+		}
+		if err := checkCommandText("port", m.Port); err != nil {
+			return err
+		}
+		memberPorts = append(memberPorts, m.Port)
+	}
 
 	// Check if port-channel already exists.
 	stdout, _, err := d.executor.Execute(ctx, showPortChannelSummaryCommand())
@@ -220,14 +257,6 @@ func (d *nexusDriver) EnsureLAG(ctx context.Context, lag fabric.LAGConfig) error
 			slog.String("switch", d.config.ID),
 			slog.Uint64("port-channel", uint64(lag.PortChannelID)))
 		return nil
-	}
-
-	// Collect member ports that belong to this switch.
-	var memberPorts []string
-	for _, m := range lag.Members {
-		if m.SwitchID == d.config.ID {
-			memberPorts = append(memberPorts, m.Port)
-		}
 	}
 
 	cmds := createLAGCommands(lag.PortChannelID, memberPorts, lag.LACPMode, lag.LACPRate, lag.MCLAG)
@@ -239,6 +268,9 @@ func (d *nexusDriver) EnsureLAG(ctx context.Context, lag fabric.LAGConfig) error
 func (d *nexusDriver) SetPortAccess(ctx context.Context, port fabric.PortRef, vlan uint16, mtu int) error {
 	if !d.connected.Load() {
 		return ErrNotConnected{}
+	}
+	if err := checkCommandText("port", port.Port); err != nil {
+		return err
 	}
 	if cur, ok := d.interfaceConfig(ctx, port); ok &&
 		cur.mode == "access" && cur.accessVLAN == vlan && mtuMatches(cur, mtu) && !cur.shutdown {
@@ -258,6 +290,9 @@ func (d *nexusDriver) SetPortTrunk(ctx context.Context, port fabric.PortRef, all
 	if !d.connected.Load() {
 		return ErrNotConnected{}
 	}
+	if err := checkCommandText("port", port.Port); err != nil {
+		return err
+	}
 	want := slices.Clone(allowed)
 	slices.Sort(want)
 	if cur, ok := d.interfaceConfig(ctx, port); ok &&
@@ -276,6 +311,9 @@ func (d *nexusDriver) SetPortTrunk(ctx context.Context, port fabric.PortRef, all
 func (d *nexusDriver) DisablePort(ctx context.Context, port fabric.PortRef) error {
 	if !d.connected.Load() {
 		return ErrNotConnected{}
+	}
+	if err := checkCommandText("port", port.Port); err != nil {
+		return err
 	}
 	if cur, ok := d.interfaceConfig(ctx, port); ok && cur.shutdown {
 		return nil
@@ -313,7 +351,7 @@ func (d *nexusDriver) executeBatch(ctx context.Context, cmds []string, operation
 		if r.Err != nil {
 			return ErrCommandExec{
 				Command: r.Command,
-				Output:  r.Stderr,
+				Output:  cmp.Or(r.Stderr, r.Stdout),
 				Cause:   r.Err,
 			}
 		}
@@ -333,74 +371,72 @@ func (d *nexusDriver) executeBatch(ctx context.Context, cmds []string, operation
 	return nil
 }
 
-// sessionExecutor is the production Executor. It runs each command as
-// its own SSH exec channel against the session.Session — this matches
-// NX-OS's preferred non-interactive command model and keeps each
-// command's stdout/stderr cleanly separated.
+// errNoResult is returned when a transport does not give one result for the
+// command line it was given.
+var errNoResult = errors.New("nexus: the transport did not give one result for the command line")
+
+// sessionExecutor is the production Executor. It sends the commands over a
+// transport's session and gives back what the switch answered.
 type sessionExecutor struct {
-	sess session.Session
+	sess transport.Session
+	// slot lets one call at a time use the session: a session must not be
+	// used concurrently, and the fabric manager may be.
+	slot chan struct{}
+}
+
+func newSessionExecutor(sess transport.Session) *sessionExecutor {
+	return &sessionExecutor{sess: sess, slot: make(chan struct{}, 1)}
 }
 
 // Execute implements Executor.Execute.
 func (e *sessionExecutor) Execute(ctx context.Context, command string) (string, string, error) {
-	stdout, stderr, err := e.sess.Run(ctx, command)
-	return string(stdout), string(stderr), err
+	results, err := e.run(ctx, command)
+	if err != nil {
+		return "", "", err
+	}
+	return results[0].Stdout, results[0].Stderr, results[0].Err
 }
 
-// ExecuteBatch implements Executor.ExecuteBatch. Per-command failures
-// are surfaced inside the returned []Result; only an outer error
-// (e.g., context cancellation between commands) returns a non-nil
-// error.
+// ExecuteBatch implements Executor.ExecuteBatch. It sends the commands as one
+// line, so there is one result, and a failure of the line is in it. The outer
+// error says that the line has no answer, or that ctx ended before the answer
+// was in: then it is not known how much of the line the switch ran.
 func (e *sessionExecutor) ExecuteBatch(ctx context.Context, commands []string) ([]Result, error) {
-	results := make([]Result, 0, len(commands))
-	for _, cmd := range commands {
-		if err := ctx.Err(); err != nil {
-			return results, err
-		}
-		stdout, stderr, runErr := e.sess.Run(ctx, cmd)
+	if len(commands) == 0 {
+		return nil, nil
+	}
+	results, err := e.run(ctx, commandLine(commands))
+	if err != nil {
+		return results, err
+	}
+	return results, ctx.Err()
+}
+
+// run sends one command line over the session and gives back its one result.
+func (e *sessionExecutor) run(ctx context.Context, line string) ([]Result, error) {
+	select {
+	case e.slot <- struct{}{}:
+		defer func() { <-e.slot }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	answers, err := e.sess.Execute(ctx, []string{line})
+	results := make([]Result, 0, len(answers))
+	for _, a := range answers {
 		results = append(results, Result{
-			Command: cmd,
-			Stdout:  string(stdout),
-			Stderr:  string(stderr),
-			Err:     runErr,
+			Command: a.Command,
+			Stdout:  string(a.Stdout),
+			Stderr:  string(a.Stderr),
+			Err:     a.Err,
 		})
 	}
+	if err != nil {
+		return results, err
+	}
+	if len(results) != 1 {
+		return results, errNoResult
+	}
 	return results, nil
-}
-
-// loadSSHKey reads the PEM-encoded private key at path, seals it into
-// an enclave-backed Buffer, and parses it via keys.ParsePEM. The
-// returned *keys.Key owns its enclave; callers MUST Destroy on any
-// failure path that does not hand the key to a Session.
-func loadSSHKey(ctx context.Context, path string) (*keys.Key, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	buf, err := secure.NewBufferFromBytes(data)
-	if err != nil {
-		return nil, err
-	}
-	defer buf.Destroy()
-	return keys.ParsePEM(ctx, buf, nil)
-}
-
-// newKnownHostsStore constructs a known_hosts.BackendStore rooted in
-// the directory containing the configured KnownHostsPath. The legacy
-// flat OpenSSH known_hosts file is not consumed by the new
-// known_hosts API (which expects per-pin envelopes); operators must
-// pre-populate the directory with pin envelopes via deployer-pin
-// --owner <switch id> (docs/sdn/fabric/configuration.md).
-func newKnownHostsStore(path string) (knownhosts.Store, error) {
-	dir := filepath.Dir(path)
-	if dir == "" {
-		dir = "."
-	}
-	backend, err := filestorage.New(dir)
-	if err != nil {
-		return nil, err
-	}
-	return knownhosts.NewBackendStore(backend)
 }
 
 // Compile-time interface check.

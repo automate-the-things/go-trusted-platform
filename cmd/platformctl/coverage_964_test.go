@@ -657,6 +657,9 @@ func TestCov964_BadInputIsRefusedBeforeTheCall(t *testing.T) {
 		{"DNS.AddRecord type", func() error { return cov964Err(s.dns.AddRecord("z.", "w", "ZZZ", "v", 1)) }, isRecord},
 		{"DNS.AddRecord unspecified", func() error {
 			return cov964Err(s.dns.AddRecord("z.", "w", "RECORD_TYPE_UNSPECIFIED", "v", 1))
+		}, isRecord},
+		{"DNS.AddRecord read-only type", func() error {
+			return cov964Err(s.dns.AddRecord("z.", "w", "SOA", "v", 1))
 		}, cov964Is[*UnsupportedRecordTypeError]},
 		{"DNS.DeleteRecord", func() error { return cov964Err(s.dns.DeleteRecord("z.", "ZZZ", "w")) }, isRecord},
 		{"DNS.ListRecords", func() error { return cov964Err(s.dns.ListRecords("z.", "ZZZ")) }, isRecord},

@@ -199,7 +199,7 @@ func TestInvoke_IPAMPoolVerbs_ReachTheServerShape(t *testing.T) {
 		var sent quicwire.GatewayUpdateIPAMPoolRequest
 		decodeSent(t, sender, quicwire.OpGatewayUpdateIPAMPool, &sent)
 		// -1 (keep) becomes the QUIC wire's zero, which the server keeps.
-		if sent.PoolID != "pool-1" || sent.Zone != "dmz" || sent.LeaseDuration != 0 ||
+		if sent.PoolID != "pool-1" || sent.Zone != "dmz" || sent.LeaseDuration != 0 || sent.UpdateLeaseDuration ||
 			sent.InactivityTimeout != int64(time.Minute) || !sent.UpdateWindow ||
 			sent.RangeStart != "192.0.2.50" || sent.RangeEnd != "192.0.2.60" {
 			t.Fatalf("sent = %+v, want the update with the lease kept", sent)
@@ -394,12 +394,39 @@ func TestInvoke_IPAMListsPageThroughEveryEntry(t *testing.T) {
 	}
 }
 
-// TestInvoke_UpdateIPAMPool_RefusesAZeroDuration: gRPC clears a duration
-// with 0, but the QUIC update keeps a zero, so the adapter refuses rather
-// than silently keeping the value the caller asked to clear.
-func TestInvoke_UpdateIPAMPool_RefusesAZeroDuration(t *testing.T) {
+// TestInvoke_UpdateIPAMPool_SaysWhenTheLeaseIsSet: the QUIC update keeps a zero
+// lease time unless the request says that it is set, so the adapter says so
+// for every lease time but the one to keep.
+func TestInvoke_UpdateIPAMPool_SaysWhenTheLeaseIsSet(t *testing.T) {
+	for _, tt := range []struct {
+		lease, wantLease int64
+		wantSet          bool
+	}{
+		{lease: 0, wantLease: 0, wantSet: true},
+		{lease: int64(time.Hour), wantLease: int64(time.Hour), wantSet: true},
+		{lease: keepDuration, wantLease: 0, wantSet: false},
+	} {
+		sender := gatewayCallRecorder(t, platformv1.GatewayService_UpdateIPAMPool_FullMethodName,
+			&platformv1.UpdateIPAMPoolRequest{
+				Id: "pool-1", DefaultLeaseDurationNanos: tt.lease, InactivityTimeoutNanos: keepDuration,
+			}, &platformv1.UpdateIPAMPoolResponse{},
+			&quicwire.GatewayUpdateIPAMPoolResponse{Pool: &quicwire.IPAMPoolInfo{}})
+		var sent quicwire.GatewayUpdateIPAMPoolRequest
+		decodeSent(t, sender, quicwire.OpGatewayUpdateIPAMPool, &sent)
+		if sent.LeaseDuration != tt.wantLease || sent.UpdateLeaseDuration != tt.wantSet {
+			t.Errorf("lease %d sent as %d (set %v), want %d (set %v)",
+				tt.lease, sent.LeaseDuration, sent.UpdateLeaseDuration, tt.wantLease, tt.wantSet)
+		}
+	}
+}
+
+// TestInvoke_UpdateIPAMPool_RefusesADurationItCannotCarry: gRPC clears the
+// inactivity timeout with 0, but the QUIC update keeps a zero, so the adapter
+// refuses rather than silently keeping the value the caller asked to clear. A
+// negative lease time other than the one to keep is refused as well.
+func TestInvoke_UpdateIPAMPool_RefusesADurationItCannotCarry(t *testing.T) {
 	for _, req := range []*platformv1.UpdateIPAMPoolRequest{
-		{Id: "pool-1", DefaultLeaseDurationNanos: 0, InactivityTimeoutNanos: keepDuration},
+		{Id: "pool-1", DefaultLeaseDurationNanos: -2, InactivityTimeoutNanos: keepDuration},
 		{Id: "pool-1", DefaultLeaseDurationNanos: keepDuration, InactivityTimeoutNanos: 0},
 	} {
 		sender := &recordingSender{}
@@ -426,6 +453,14 @@ func TestInvoke_GatewayVerb_RefusesTheWrongRequestType(t *testing.T) {
 	}
 }
 
+func TestQuicUpdateLease_RefusesANegativeValue(t *testing.T) {
+	_, set, err := quicUpdateLease(-2)
+	want := "QUIC cannot set default_lease_duration_nanos to a negative duration (send 0 to clear it, -1 to keep it)"
+	if set || err == nil || err.Error() != want {
+		t.Fatalf("quicUpdateLease(-2) = set %v, %v; want the error %q", set, err, want)
+	}
+}
+
 func TestQuicUpdateDuration(t *testing.T) {
 	tests := []struct {
 		nanos   int64
@@ -438,10 +473,10 @@ func TestQuicUpdateDuration(t *testing.T) {
 		{nanos: -2, refused: true},
 	}
 	for _, tt := range tests {
-		got, err := quicUpdateDuration("default_lease_duration_nanos", tt.nanos)
+		got, err := quicUpdateDuration("inactivity_timeout_nanos", tt.nanos)
 		var clearErr ErrDurationClearNotSupported
 		if tt.refused {
-			if !errors.As(err, &clearErr) || clearErr.Field != "default_lease_duration_nanos" {
+			if !errors.As(err, &clearErr) || clearErr.Field != "inactivity_timeout_nanos" {
 				t.Fatalf("quicUpdateDuration(%d) = %v, want ErrDurationClearNotSupported naming the field", tt.nanos, err)
 			}
 			continue

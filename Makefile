@@ -1475,7 +1475,7 @@ test-sdk-go:
 
 # The packages that own public names (publicNamesOwners in
 # pkg/arch/publicnames_test.go).
-PUBLIC_NAMES_PKGS := ./pkg/app/ ./pkg/cli/ ./pkg/sdn/gateway/commands/ ./pkg/api/grpc/ ./pkg/api/quic/ ./pkg/api/mcp/ ./pkg/webservice/v1/response/ ./pkg/sdn/gateway/proxysvc/ ./pkg/metrics/ ./pkg/sdn/gateway/
+PUBLIC_NAMES_PKGS := ./pkg/app/ ./pkg/cli/ ./pkg/sdn/gateway/commands/ ./pkg/api/grpc/ ./pkg/api/quic/ ./pkg/api/mcp/ ./pkg/api/daemon/ ./pkg/webservice/v1/response/ ./pkg/sdn/gateway/proxysvc/ ./pkg/metrics/ ./pkg/sdn/gateway/
 
 .PHONY: update-public-surface
 ## update-public-surface: Rewrite the public-surface golden files from the code; review and commit the diff
@@ -3249,6 +3249,17 @@ test-race:
 	@set -e; \
 	$(RACE_PKGS_DISCOVER); \
 	go test -race -tags "$(BUILD_TAGS)" -skip "$(TEST_SKIP)" -timeout 20m $$pkgs
+	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-compute-providers)
+
+.PHONY: test-compute-providers
+## test-compute-providers: Unit tests of the AWS, GCP and Azure compute providers under the race detector, against fakes (SPEC row release-readiness)
+#
+# The default BUILD_TAGS carry none of awscompute, gcpcompute and azurecompute,
+# so test-race's package list compiles no provider. test-race runs this once, on
+# shard 0. No test here reaches a cloud or reads credentials; test-cloud-compute-aws,
+# test-cloud-compute-gcp and test-cloud-compute-azure are the live suites.
+test-compute-providers:
+	go test -race -count=1 -tags "$(BUILD_TAGS) awscompute gcpcompute azurecompute" -skip "$(TEST_SKIP)" ./pkg/compute/aws/ ./pkg/compute/gcp/ ./pkg/compute/azure/
 
 ## print-race-pkgs: Print test-race's package set on one line (batch.yml race-full and bench read it)
 #

@@ -451,7 +451,7 @@ func (app *App) bmcRenewalHooks(
 		// Step 1: update TOFU SPKI pin (keyed by host and port, independent of DNS).
 		if bmcHost != "" && pinUpdater != nil {
 			spki := certSPKISHA256(leaf)
-			fp := certDERSHA256(leaf)
+			fp := bmc.CertDERSHA256Hex(leaf)
 			if err := pinUpdater(deployedCtx, bmcHost, int(trustPort), spki, fp); err != nil {
 				if app.Logger != nil {
 					app.Logger.Errorf("bmc-cert renewal: TOFU pin update failed: host=%s err=%v",

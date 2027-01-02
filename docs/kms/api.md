@@ -304,7 +304,11 @@ secrets client JSON-encodes the data map, so the `value` a store wrote comes
 back from its `Get` as base64 text. The handler decodes it with
 `common.DecodeSecretValue`, the function `platformctl kms secrets get` uses, and
 `value` in the response is the base64 of the bytes that were stored. A stored
-value that is not base64 text answers 500 with `ErrMalformedSecretValue`.
+value that is not base64 text answers 500 with `ErrMalformedSecretValue`. A
+secret stored through gRPC or QUIC holds its bytes under `_raw`, which the
+handler decodes the same way. `GET /api/v1/kms/secrets/{name}/versions/{version}`
+also answers a version that holds bare bytes, as a gRPC, QUIC or MCP rotation
+writes them.
 
 **QUIC DEK subs `0x08`–`0x10` carry the quicbaas.kms.v1 messages.** Their
 payload after the sub-opcode byte is the `DEKManagement` request message and

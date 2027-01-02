@@ -67,11 +67,11 @@ func TestIsValidTransition(t *testing.T) {
 		{"authorizing_to_quarantined", StateAuthorizing, StateQuarantined, true},
 		{"authorizing_to_failed", StateAuthorizing, StateFailed, true},
 		{"authorized_to_quarantined", StateAuthorized, StateQuarantined, true},
-		{"authorized_to_failed", StateAuthorized, StateFailed, true},
+		{"authorized_to_failed", StateAuthorized, StateFailed, false},
 		{"failed_to_discovered", StateFailed, StateDiscovered, true},
 		{"failed_to_quarantined", StateFailed, StateQuarantined, true},
 		{"quarantined_to_discovered", StateQuarantined, StateDiscovered, true},
-		{"quarantined_to_failed", StateQuarantined, StateFailed, true},
+		{"quarantined_to_failed", StateQuarantined, StateFailed, false},
 
 		// Invalid transitions
 		{"unknown_to_authorized", StateUnknown, StateAuthorized, false},

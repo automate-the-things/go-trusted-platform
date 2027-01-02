@@ -30,6 +30,24 @@ func TestRegister_UnknownNameRefused(t *testing.T) {
 	}
 }
 
+func TestConfigured(t *testing.T) {
+	ssh, err := Get(SSH)
+	if err != nil {
+		t.Fatalf("Get(%q) error = %v", SSH, err)
+	}
+	for _, setting := range []string{"", SSH} {
+		got, err := Configured(setting)
+		if err != nil || got != ssh {
+			t.Fatalf("Configured(%q) = %v, %v, want the SSH transport", setting, got, err)
+		}
+	}
+	got, err := Configured("netconf")
+	var unknown ErrUnknownTransport
+	if !errors.As(err, &unknown) || unknown.Name != "netconf" || got != nil {
+		t.Fatalf("Configured() = %v, %T %v, want ErrUnknownTransport", got, err, err)
+	}
+}
+
 func TestRegister_SecondRegistrationRefused(t *testing.T) {
 	r := newTestRegistry()
 	first, second := &namedTransport{name: "first"}, &namedTransport{name: "second"}

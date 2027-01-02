@@ -20,7 +20,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -47,6 +49,12 @@ type callRequest struct {
 type callResult struct {
 	response *JSONRPCResponse
 	err      error
+}
+
+// openFlowDial is one attempt to connect to the OpenFlow socket of a bridge.
+type openFlowDial struct {
+	client *openflow.Client
+	done   chan struct{} // closed when the attempt has ended
 }
 
 // Client represents an OVSDB client connection.
@@ -78,6 +86,10 @@ type Client struct {
 
 	// OpenFlow clients per bridge (pure Go implementation)
 	ofClients map[string]*openflow.Client
+	// ofDials holds, per bridge, the connection attempt in progress.
+	// ofClientsMu guards it and ofClients, and is never held during I/O: a
+	// bridge that does not answer holds up only the requests for itself.
+	ofDials map[string]*openFlowDial
 	// portMod sets or clears OFPPC_PORT_DOWN on a bridge's OpenFlow port
 	// (sendPortMod); tests replace it to stand in for the switch.
 	portMod     func(ctx context.Context, bridgeName string, portNo uint32, hwAddr net.HardwareAddr, down bool) error
@@ -125,6 +137,7 @@ func NewClient(socketPath string, opts ...ClientOption) (*Client, error) {
 		timeout:      30 * time.Second,
 		done:         make(chan struct{}),
 		ofClients:    make(map[string]*openflow.Client),
+		ofDials:      make(map[string]*openFlowDial),
 		ofSocketDir:  "/var/run/openvswitch",
 		appctlRunDir: DefaultAppCtlRunDir,
 	}
@@ -204,25 +217,21 @@ func (c *Client) Disconnect() error {
 
 	// Close connection — unblocks any pending decoder.Decode in the dispatcher
 	if c.conn != nil {
-		if err := c.conn.Close(); err != nil {
-			// Log but continue cleanup - connection may already be closed
-			_ = err // best-effort close during shutdown
-		}
+		// The error is dropped: the connection may already be closed, and
+		// the rest of the cleanup runs either way.
+		_ = c.conn.Close()
 	}
 
 	// Wait for the dispatcher goroutine to exit
 	c.wg.Wait()
 
-	// Close all OpenFlow clients
+	// Close all OpenFlow clients, and give up the ones still connecting
 	c.ofClientsMu.Lock()
-	for name, ofClient := range c.ofClients {
-		if err := ofClient.Close(); err != nil {
-			// Log but continue cleanup for remaining clients
-			_ = err // best-effort close during shutdown
-		}
-		delete(c.ofClients, name)
-	}
+	names := slices.AppendSeq(slices.Collect(maps.Keys(c.ofClients)), maps.Keys(c.ofDials))
 	c.ofClientsMu.Unlock()
+	for _, name := range names {
+		c.closeOpenFlowClient(name)
+	}
 
 	return nil
 }
@@ -545,52 +554,99 @@ func (c *Client) getOpenVSwitchUUID(ctx context.Context) (string, error) {
 	return uuidStr, nil
 }
 
-// getOpenFlowClient returns an OpenFlow client for the specified bridge.
-// Creates and connects a new client if one doesn't exist.
-// It waits for the socket to become available with exponential backoff.
+// getOpenFlowClient returns the connected OpenFlow client of a bridge, and
+// connects one when there is none. Requests for the same bridge share one
+// attempt at a time, each waiting no longer than its own context allows. An
+// attempt whose bridge was deleted meanwhile is given up and made again, so
+// the request reaches the bridge that has the name now.
 func (c *Client) getOpenFlowClient(ctx context.Context, bridgeName string) (*openflow.Client, error) {
-	c.ofClientsMu.RLock()
-	if ofClient, ok := c.ofClients[bridgeName]; ok {
-		if ofClient.IsConnected() {
-			c.ofClientsMu.RUnlock()
+	for {
+		ofClient, dial, started, err := c.openFlowClientOrDial(bridgeName)
+		if err != nil {
+			return nil, &WrappedError{Msg: "failed to create OpenFlow client", Err: err}
+		}
+		if ofClient != nil {
 			return ofClient, nil
 		}
-	}
-	c.ofClientsMu.RUnlock()
 
-	// Need to create/reconnect
+		if started {
+			current, err := c.connectOpenFlow(ctx, bridgeName, dial)
+			if err != nil {
+				return nil, &WrappedError{Msg: "failed to connect OpenFlow client", Err: err}
+			}
+			if current {
+				return dial.client, nil
+			}
+		} else {
+			select {
+			case <-ctx.Done():
+				return nil, &WrappedError{Msg: "failed to connect OpenFlow client", Err: ctx.Err()}
+			case <-dial.done:
+			}
+		}
+
+		if c.closed.Load() {
+			return nil, &WrappedError{Msg: "failed to connect OpenFlow client", Err: ErrConnectionClosed}
+		}
+	}
+}
+
+// openFlowClientOrDial returns the connected client of a bridge, or else the
+// attempt to connect one. started is true when this call began the attempt:
+// its caller runs it with connectOpenFlow.
+func (c *Client) openFlowClientOrDial(bridgeName string) (ofClient *openflow.Client, dial *openFlowDial, started bool, err error) {
 	c.ofClientsMu.Lock()
 	defer c.ofClientsMu.Unlock()
 
-	// Double-check after acquiring write lock
-	if ofClient, ok := c.ofClients[bridgeName]; ok {
-		if ofClient.IsConnected() {
-			return ofClient, nil
-		}
-		// Disconnect stale client
-		if err := ofClient.Close(); err != nil {
-			// Log but continue - we're replacing this client anyway
-			_ = err // best-effort close of stale client
-		}
+	if ofClient, ok := c.ofClients[bridgeName]; ok && ofClient.IsConnected() {
+		return ofClient, nil, false, nil
+	}
+	if dial, ok := c.ofDials[bridgeName]; ok {
+		return nil, dial, false, nil
 	}
 
-	// Create new OpenFlow client
-	ofClient, err := openflow.NewClient(bridgeName,
+	// The switch closed the connection of a client still held here, so
+	// there is nothing left of it to close.
+	delete(c.ofClients, bridgeName)
+
+	ofClient, err = openflow.NewClient(bridgeName,
 		openflow.WithSocketDir(c.ofSocketDir),
 		openflow.WithTimeout(c.timeout),
 	)
 	if err != nil {
-		return nil, &WrappedError{Msg: "failed to create OpenFlow client", Err: err}
+		return nil, nil, false, err
 	}
-
-	// Try to connect - if the socket doesn't exist, fail immediately
-	// Otherwise retry with backoff for transient errors
-	if err := ofClient.Connect(ctx); err != nil {
-		return nil, &WrappedError{Msg: "failed to connect OpenFlow client", Err: err}
+	dial = &openFlowDial{client: ofClient, done: make(chan struct{})}
+	if c.ofDials == nil {
+		c.ofDials = make(map[string]*openFlowDial)
 	}
+	c.ofDials[bridgeName] = dial
+	return nil, dial, true, nil
+}
 
-	c.ofClients[bridgeName] = ofClient
-	return ofClient, nil
+// connectOpenFlow runs an attempt and, when it succeeds, keeps its client for
+// the bridge. It reports false, with the client closed, when the attempt was
+// given up while it ran.
+func (c *Client) connectOpenFlow(ctx context.Context, bridgeName string, dial *openFlowDial) (bool, error) {
+	err := dial.client.Connect(ctx)
+
+	c.ofClientsMu.Lock()
+	current := c.ofDials[bridgeName] == dial
+	if current {
+		delete(c.ofDials, bridgeName)
+		if err == nil {
+			c.ofClients[bridgeName] = dial.client
+		}
+	}
+	c.ofClientsMu.Unlock()
+	close(dial.done)
+
+	if !current {
+		// The error is dropped: nobody uses this client.
+		_ = dial.client.Close()
+		return false, nil
+	}
+	return true, err
 }
 
 // sendPortMod sends an OpenFlow PORT_MOD to the bridge's switch and waits
@@ -603,16 +659,47 @@ func (c *Client) sendPortMod(ctx context.Context, bridgeName string, portNo uint
 	return ofClient.SetPortDown(ctx, portNo, hwAddr, down)
 }
 
-// closeOpenFlowClient closes the OpenFlow client for a specific bridge
-func (c *Client) closeOpenFlowClient(bridgeName string) {
-	c.ofClientsMu.Lock()
-	defer c.ofClientsMu.Unlock()
+// heldOpenFlowClient returns the OpenFlow client held for a bridge, connected
+// or still connecting, and nil when there is none. A bridge delete takes it
+// before it reads the bridge: a client that is there by then cannot belong to
+// a bridge created under the same name after the delete.
+func (c *Client) heldOpenFlowClient(bridgeName string) *openflow.Client {
+	c.ofClientsMu.RLock()
+	defer c.ofClientsMu.RUnlock()
+	if dial, ok := c.ofDials[bridgeName]; ok {
+		return dial.client
+	}
+	return c.ofClients[bridgeName]
+}
 
-	if ofClient, ok := c.ofClients[bridgeName]; ok {
-		if err := ofClient.Close(); err != nil {
-			// Best-effort close during cleanup
-			_ = err
-		}
+// closeOpenFlowClient closes whichever OpenFlow client is held for a bridge
+// and forgets it, so the next use of that bridge name connects anew.
+func (c *Client) closeOpenFlowClient(bridgeName string) {
+	c.forgetOpenFlowClient(bridgeName, c.heldOpenFlowClient(bridgeName))
+}
+
+// forgetOpenFlowClient closes this OpenFlow client of a bridge and forgets
+// it; another client held for the same name stays. An attempt to connect is
+// given up without waiting for it: the request that runs it closes its
+// client. A nil client is nothing to do.
+func (c *Client) forgetOpenFlowClient(bridgeName string, ofClient *openflow.Client) {
+	if ofClient == nil {
+		return
+	}
+
+	c.ofClientsMu.Lock()
+	if dial, ok := c.ofDials[bridgeName]; ok && dial.client == ofClient {
+		delete(c.ofDials, bridgeName)
+	}
+	held := c.ofClients[bridgeName] == ofClient
+	if held {
 		delete(c.ofClients, bridgeName)
+	}
+	c.ofClientsMu.Unlock()
+
+	if held {
+		// The error is dropped: the client is forgotten whether or not its
+		// close succeeds, and the caller has nothing left to undo.
+		_ = ofClient.Close()
 	}
 }

@@ -49,6 +49,15 @@ type mockOVSDBServer struct {
 	// beforeWait, when set, changes the database just before a wait looks at
 	// it: another client's write between a read and the transaction.
 	beforeWait func(db *mockDatabase)
+
+	// afterDelete, when set, runs once a transaction that deletes a row is
+	// applied and before its caller has the answer: what others do between
+	// the commit and the caller's next step.
+	afterDelete func()
+
+	// selectError, when set, names the error a select is answered with; an
+	// empty name lets the select through.
+	selectError func(op *Operation) string
 }
 
 // mockDatabase represents an in-memory OVSDB database
@@ -322,6 +331,9 @@ func (s *mockOVSDBServer) handleTransact(params []interface{}) json.RawMessage {
 			break
 		}
 	}
+	if s.afterDelete != nil && deletesARow(params) {
+		s.afterDelete()
+	}
 
 	data, _ := json.Marshal(results)
 	return data
@@ -331,6 +343,11 @@ func (s *mockOVSDBServer) handleTransact(params []interface{}) json.RawMessage {
 func (s *mockOVSDBServer) executeOperation(db *mockDatabase, op *Operation, namedUUIDs map[string]string) OperationResult {
 	switch op.Op {
 	case "select":
+		if s.selectError != nil {
+			if name := s.selectError(op); name != "" {
+				return OperationResult{Error: name}
+			}
+		}
 		return s.handleSelect(db, op)
 	case "insert":
 		return s.handleInsert(db, op, namedUUIDs)

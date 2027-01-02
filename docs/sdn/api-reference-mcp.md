@@ -76,7 +76,7 @@ misspelt `mtch`, or a `flow` wrapper).
 The flow, VLAN and port-statistics tools call the same `SDNService` as gRPC,
 so they answer what gRPC answers and fail with its error class: `NotFound`
 for an unknown bridge, port, flow or VLAN, `InvalidArgument` for a missing
-bridge or a VLAN ID outside 1–4095. SDN objects carry no tenant on any
+bridge or a VLAN ID that is no whole number from 1 to 4095. SDN objects carry no tenant on any
 transport: every caller holding the scope sees and changes every bridge's
 flows and VLANs.
 

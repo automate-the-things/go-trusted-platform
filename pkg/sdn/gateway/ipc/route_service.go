@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"math"
 	"net/netip"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -35,13 +36,17 @@ const listRoutesMaxBytes = 64 << 20
 
 // RouteOwner is the route owner RouteService drives; *rib.RIB implements it.
 type RouteOwner interface {
-	Register(p rib.Producer) error
+	// StartSession registers the producer.
+	StartSession(p rib.Producer) (rib.Session, error)
 	// Lost says that the producer's connection ended.
 	Lost(p rib.Producer) error
 	SyncRoutes(p rib.Producer, table int, routes []rib.Route, rules []rib.Rule) ([]rib.RouteStatus, error)
 	AddRoutes(p rib.Producer, routes []rib.Route, rules []rib.Rule) ([]rib.RouteStatus, error)
 	WithdrawRoutes(p rib.Producer, keys []rib.RouteKey, rules []rib.Rule) error
 	EndOfSync(p rib.Producer) error
+	// EndOfSyncOriginating is EndOfSync with the prefixes the producer
+	// advertises without a route of its own.
+	EndOfSyncOriginating(p rib.Producer, originated []netip.Prefix) error
 	// WatchInstalled gives send the producer's feed until ctx or the feed
 	// ends, or send fails.
 	WatchInstalled(ctx context.Context, p rib.Producer, send func(rib.FeedEvent) error) error
@@ -110,10 +115,11 @@ func (s *Server) Register(ctx context.Context, _ *ipcv1.RegisterRequest) (*ipcv1
 	if err != nil {
 		return nil, err
 	}
-	if err := s.registerProducer(ctx, owner, producer); err != nil {
+	session, err := s.registerProducer(ctx, owner, producer)
+	if err != nil {
 		return nil, err
 	}
-	return &ipcv1.RegisterResponse{}, nil
+	return sessionToWire(session)
 }
 
 // SyncRoutes implements RouteService.
@@ -183,12 +189,20 @@ func (s *Server) WithdrawRoutes(ctx context.Context, req *ipcv1.WithdrawRoutesRe
 }
 
 // EndOfSync implements RouteService.
-func (s *Server) EndOfSync(ctx context.Context, _ *ipcv1.EndOfSyncRequest) (*ipcv1.EndOfSyncResponse, error) {
+func (s *Server) EndOfSync(ctx context.Context, req *ipcv1.EndOfSyncRequest) (*ipcv1.EndOfSyncResponse, error) {
 	owner, producer, err := s.producerCall(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if err := owner.EndOfSync(producer); err != nil {
+	if req.GetOriginated() == nil {
+		err = owner.EndOfSync(producer)
+	} else {
+		var originated []netip.Prefix
+		if originated, err = originatedFromWire(req.GetOriginated()); err == nil {
+			err = owner.EndOfSyncOriginating(producer, originated)
+		}
+	}
+	if err != nil {
 		return nil, routeError(err)
 	}
 	return &ipcv1.EndOfSyncResponse{}, nil
@@ -246,8 +260,18 @@ func (s *Server) ListRoutes(context.Context, *ipcv1.ListRoutesRequest) (*ipcv1.L
 // RegisterRoutes opens the caller's session as a route producer. The `rib`
 // process takes the producer from the connection.
 func (c *Client) RegisterRoutes(ctx context.Context) error {
-	_, err := c.routes.Register(ctx, &ipcv1.RegisterRequest{})
+	_, err := c.StartSession(ctx)
 	return err
+}
+
+// StartSession is RegisterRoutes, and returns the families whose kernel routes
+// stayed untouched since the caller's loss and the deadline of its sync.
+func (c *Client) StartSession(ctx context.Context) (rib.Session, error) {
+	resp, err := c.routes.Register(ctx, &ipcv1.RegisterRequest{})
+	if err != nil {
+		return rib.Session{}, err
+	}
+	return sessionFromWire(resp)
 }
 
 // SyncRoutes makes routes and rules the caller's whole set of one table. It
@@ -308,6 +332,17 @@ func (c *Client) EndOfSync(ctx context.Context) error {
 	return err
 }
 
+// EndOfSyncOriginating is EndOfSync, and names every prefix the caller
+// advertises without a route of its own. See rib.RIB.EndOfSyncOriginating.
+func (c *Client) EndOfSyncOriginating(ctx context.Context, originated []netip.Prefix) error {
+	w := &ipcv1.OriginatedPrefixes{}
+	for _, prefix := range originated {
+		w.Prefixes = append(w.Prefixes, prefix.String())
+	}
+	_, err := c.routes.EndOfSync(ctx, &ipcv1.EndOfSyncRequest{Originated: w})
+	return err
+}
+
 // WatchInstalled gives each the caller's feed: every route `rib` holds for it,
 // the end of that snapshot, then each change. It returns when ctx ends, when
 // each fails, and when `rib` ends the feed. The caller opens it again then,
@@ -353,6 +388,65 @@ func familyOf(prefix netip.Prefix) ipcv1.AddressFamily {
 		return ipcv1.AddressFamily_ADDRESS_FAMILY_IPV4
 	}
 	return ipcv1.AddressFamily_ADDRESS_FAMILY_IPV6
+}
+
+// wireFamilies are the address families on the wire.
+var wireFamilies = map[rib.Family]ipcv1.AddressFamily{
+	rib.IPv4: ipcv1.AddressFamily_ADDRESS_FAMILY_IPV4,
+	rib.IPv6: ipcv1.AddressFamily_ADDRESS_FAMILY_IPV6,
+}
+
+func familyToWire(family rib.Family) (ipcv1.AddressFamily, error) {
+	w, ok := wireFamilies[family]
+	if !ok {
+		return 0, &ErrDocument{Document: "address family", Cause: fmt.Errorf("unknown family %q", family)}
+	}
+	return w, nil
+}
+
+func familyFromWire(w ipcv1.AddressFamily) (rib.Family, error) {
+	for family, known := range wireFamilies {
+		if known == w {
+			return family, nil
+		}
+	}
+	return "", &ErrDocument{Document: "address family", Cause: fmt.Errorf("unknown family %s", w)}
+}
+
+func sessionToWire(session rib.Session) (*ipcv1.RegisterResponse, error) {
+	resp := &ipcv1.RegisterResponse{DeadlineBoottimeNano: int64(session.Deadline)}
+	for _, family := range session.Preserved {
+		w, err := familyToWire(family)
+		if err != nil {
+			return nil, routeError(err)
+		}
+		resp.Preserved = append(resp.Preserved, w)
+	}
+	return resp, nil
+}
+
+func sessionFromWire(w *ipcv1.RegisterResponse) (rib.Session, error) {
+	session := rib.Session{Deadline: time.Duration(w.GetDeadlineBoottimeNano())}
+	for _, named := range w.GetPreserved() {
+		family, err := familyFromWire(named)
+		if err != nil {
+			return rib.Session{}, err
+		}
+		session.Preserved = append(session.Preserved, family)
+	}
+	return session, nil
+}
+
+func originatedFromWire(w *ipcv1.OriginatedPrefixes) ([]netip.Prefix, error) {
+	prefixes := make([]netip.Prefix, 0, len(w.GetPrefixes()))
+	for _, text := range w.GetPrefixes() {
+		prefix, err := netip.ParsePrefix(text)
+		if err != nil {
+			return nil, &rib.ErrInvalidRoute{Subject: fmt.Sprintf("originated prefix %q", text), Reason: err.Error()}
+		}
+		prefixes = append(prefixes, prefix)
+	}
+	return prefixes, nil
 }
 
 // prefixFromWire parses a prefix and checks it is of the family named.
@@ -409,6 +503,12 @@ func feedEventToWire(event rib.FeedEvent) (*ipcv1.WatchInstalledResponse, error)
 		w.Event = &ipcv1.WatchInstalledResponse_Removed{Removed: key}
 	case event.SnapshotEnd:
 		w.Event = &ipcv1.WatchInstalledResponse_SnapshotEnd{SnapshotEnd: &ipcv1.SnapshotEnd{}}
+	case event.PreservedLost != "":
+		family, err := familyToWire(event.PreservedLost)
+		if err != nil {
+			return nil, err
+		}
+		w.Event = &ipcv1.WatchInstalledResponse_PreservedLost{PreservedLost: family}
 	default:
 		return nil, &ErrDocument{Document: "feed message", Cause: errors.New("no event")}
 	}
@@ -432,6 +532,12 @@ func feedEventFromWire(w *ipcv1.WatchInstalledResponse) (rib.FeedEvent, error) {
 			return rib.FeedEvent{}, &ErrDocument{Document: "removed route", Cause: err}
 		}
 		event.Removed = &key
+	case *ipcv1.WatchInstalledResponse_PreservedLost:
+		family, err := familyFromWire(e.PreservedLost)
+		if err != nil {
+			return rib.FeedEvent{}, err
+		}
+		event.PreservedLost = family
 	default:
 		return rib.FeedEvent{}, &ErrDocument{Document: "feed message", Cause: errors.New("no event this version knows")}
 	}
@@ -469,7 +575,7 @@ func routeFromWire(w *ipcv1.Route) (rib.Route, error) {
 	if err != nil {
 		return rib.Route{}, err
 	}
-	route := rib.Route{Table: int(w.GetTable()), Prefix: prefix, Internal: w.GetInternal()}
+	route := rib.Route{Table: int(w.GetTable()), Prefix: prefix, Internal: w.GetInternal(), Advertised: w.GetAdvertised()}
 	for _, hop := range w.GetNextHops() {
 		next := rib.NextHop{Interface: hop.GetInterface()}
 		if text := hop.GetGateway(); text != "" {
@@ -490,7 +596,8 @@ func routeToWire(route rib.Route) (*ipcv1.Route, error) {
 		return nil, err
 	}
 	w := &ipcv1.Route{
-		Family: familyOf(route.Prefix), Table: table, Prefix: route.Prefix.String(), Internal: route.Internal,
+		Family: familyOf(route.Prefix), Table: table, Prefix: route.Prefix.String(),
+		Internal: route.Internal, Advertised: route.Advertised,
 	}
 	for _, hop := range route.NextHops {
 		wireHop := &ipcv1.NextHop{Interface: hop.Interface}

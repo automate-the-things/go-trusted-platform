@@ -122,8 +122,18 @@ func newSSHManagerWithDialer(config *Config, logger *slog.Logger, dial func(cont
 	}
 }
 
-// openExecutor opens a session to the switch over the SSH transport. It is
-// the one place where the drivers of this package reach a switch.
+// configuredTransport returns the transport config names, or an error that
+// names the switch when there is no such transport.
+func configuredTransport(config *Config) (transport.Transport, error) {
+	carrier, err := transport.Configured(config.Transport)
+	if err != nil {
+		return nil, fmt.Errorf("switch %q: %w", hostKeyOwner(config), err)
+	}
+	return carrier, nil
+}
+
+// openExecutor opens a session to the switch over the transport its config
+// names. It is the one place where the drivers of this package reach a switch.
 //
 // It fails closed when no host-key pins are provisioned. Operators must
 // pre-populate the known_hosts directory with pin envelopes, exactly as for
@@ -132,11 +142,11 @@ func openExecutor(ctx context.Context, config *Config) (SSHExecutor, error) {
 	if config == nil {
 		return nil, ErrNilConfig{}
 	}
-	ssh, err := transport.Get(transport.SSH)
+	carrier, err := configuredTransport(config)
 	if err != nil {
-		return nil, ErrSSHConnectionFailed{Host: config.Host, Cause: err}
+		return nil, err
 	}
-	sess, err := ssh.Open(ctx, transport.Target{
+	sess, err := carrier.Open(ctx, transport.Target{
 		Host:           config.Host,
 		Port:           config.Port,
 		User:           config.User,

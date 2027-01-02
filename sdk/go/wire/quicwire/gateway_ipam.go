@@ -121,13 +121,18 @@ type GatewayCreateIPAMPoolResponse struct {
 
 // GatewayUpdateIPAMPoolRequest represents an IPAM pool update request.
 type GatewayUpdateIPAMPoolRequest struct {
-	PoolID            string `codec:"pool_id"`
-	Name              string `codec:"name,omitempty"`
-	Gateway           string `codec:"gateway,omitempty"`
-	Zone              string `codec:"zone,omitempty"`
-	Description       string `codec:"description,omitempty"`
-	LeaseDuration     int64  `codec:"lease_duration_nanos,omitempty"`
-	InactivityTimeout int64  `codec:"inactivity_timeout_nanos,omitempty"`
+	PoolID      string `codec:"pool_id"`
+	Name        string `codec:"name,omitempty"`
+	Gateway     string `codec:"gateway,omitempty"`
+	Zone        string `codec:"zone,omitempty"`
+	Description string `codec:"description,omitempty"`
+	// LeaseDuration is nanoseconds; zero leaves the pool's lease time
+	// unchanged unless UpdateLeaseDuration is true.
+	LeaseDuration int64 `codec:"lease_duration_nanos,omitempty"`
+	// UpdateLeaseDuration, when true, says that LeaseDuration is set, so a
+	// zero replaces the pool's lease time and means never expires.
+	UpdateLeaseDuration bool  `codec:"update_lease_duration,omitempty"`
+	InactivityTimeout   int64 `codec:"inactivity_timeout_nanos,omitempty"`
 	// UpdateWindow, when true, makes Reserved, RangeStart and RangeEnd
 	// replace the pool's allocation window (empty values clear it).
 	UpdateWindow bool     `codec:"update_window,omitempty"`

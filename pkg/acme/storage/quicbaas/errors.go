@@ -57,6 +57,17 @@ func (e ListOperationError) Unwrap() error {
 	return e.Cause
 }
 
+// listCursorError is an object store that says a listing has more pages but
+// names no cursor, or one it already named, to read them from.
+type listCursorError struct {
+	cursor string
+}
+
+func (e listCursorError) Error() string {
+	return "the object store has more objects but its next cursor " +
+		strconv.Quote(e.cursor) + " does not advance"
+}
+
 // InvalidTenantIDError indicates an empty or invalid tenant ID was provided.
 type InvalidTenantIDError struct{}
 
