@@ -216,14 +216,13 @@ func (s *DNSServiceServer) DeleteZone(ctx context.Context, req *platformv1.Delet
 		return nil, status.Error(codes.InvalidArgument, "zone name is required")
 	}
 
-	zone, err := s.service.Zone(ctx, req.GetName())
-	if err != nil {
-		s.logger.Error("failed to get zone for delete", slog.String("zone", req.GetName()), slog.String("error", err.Error()))
-		return nil, status.Error(codes.NotFound, err.Error())
-	}
-
-	if err := s.service.Delete(ctx, zone); err != nil {
+	// The service reads the zone, checks its owner and deletes it under one
+	// lock. A zone of another tenant is NotFound, as one that is not stored.
+	if err := s.service.DeleteZone(ctx, req.GetName()); err != nil {
 		s.logger.Error("failed to delete zone", slog.String("zone", req.GetName()), slog.String("error", err.Error()))
+		if errors.Is(err, dns.ErrZoneNotFound) || errors.Is(err, dns.ErrUnauthorizedZoneAccess) {
+			return nil, status.Error(codes.NotFound, err.Error())
+		}
 		return nil, status.Error(codes.Internal, err.Error())
 	}
 
