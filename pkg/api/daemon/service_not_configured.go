@@ -82,6 +82,34 @@ func serviceNotConfigured(service, detail string) error {
 	return ErrServiceNotConfigured{Service: service, Detail: detail}.GRPCStatus().Err()
 }
 
+// notConfiguredService returns the service whose absence on this node err
+// states, and false for any other error, a service that is down included.
+func notConfiguredService(err error) (string, bool) {
+	var absent ErrServiceNotConfigured
+	if errors.As(err, &absent) {
+		return absent.Service, true
+	}
+	for _, detail := range status.Convert(err).Details() {
+		info, ok := detail.(*errdetails.ErrorInfo)
+		if ok && info.GetReason() == response.ReasonServiceNotConfigured && info.GetDomain() == response.ErrorInfoDomain {
+			return info.GetMetadata()["service"], true
+		}
+	}
+	return "", false
+}
+
+// restErrorBody returns the body with which the REST handlers of this package
+// answer err: its message and, for a service that is not configured on this
+// node, the reason and the service that the same answer carries over gRPC.
+func restErrorBody(err error) map[string]string {
+	body := map[string]string{"error": err.Error()}
+	if service, absent := notConfiguredService(err); absent {
+		body["reason"] = response.ReasonServiceNotConfigured
+		body["service"] = service
+	}
+	return body
+}
+
 // The operator-facing details of a gateway backend this node lacks: none is
 // wired, or the gatewayd datapath child answers that it has none.
 const (

@@ -278,8 +278,8 @@ func TestDNSResolve_Delegated(t *testing.T) {
 				return nil, dns.ErrZoneNotFound
 			}
 			return &entities.Zone{Name: zoneName, RecordSet: entities.RecordSet{ARecords: []*entities.ARecord{
-				{Name: "@", Value: "192.168.1.2"},
-				{Name: "test", Value: "192.168.1.1"},
+				{Name: "@", Value: "192.0.2.2"},
+				{Name: "test", Value: "192.0.2.1"},
 			}}}, nil
 		}
 		handler := createDNSUnitTestHandler(svc)
@@ -291,7 +291,7 @@ func TestDNSResolve_Delegated(t *testing.T) {
 		require.NoError(t, quicwire.DecodePayload(resp.Payload, &result))
 		assert.True(t, result.Authoritative)
 		require.Len(t, result.Records, 1)
-		assert.Equal(t, "192.168.1.1", result.Records[0].toProto().GetA().GetValue())
+		assert.Equal(t, "192.0.2.1", result.Records[0].toProto().GetA().GetValue())
 	})
 
 	t.Run("missing fqdn", func(t *testing.T) {

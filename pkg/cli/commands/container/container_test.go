@@ -16,6 +16,8 @@ package container
 import (
 	"testing"
 
+	"github.com/spf13/cobra"
+
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 )
 
@@ -73,6 +75,8 @@ func TestNewCommand_HasAllSubcommands(t *testing.T) {
 		"logs",
 		"attest",
 		"get",
+		"exec",
+		"metrics",
 	}
 
 	subcommands := cmd.Commands()
@@ -103,7 +107,7 @@ func TestNewCommand_SubcommandCount(t *testing.T) {
 	cmd := NewCommand(getFlags)
 	subcommands := cmd.Commands()
 
-	expectedCount := 8
+	expectedCount := 10
 	if len(subcommands) != expectedCount {
 		t.Errorf("expected exactly %d subcommands, got %d", expectedCount, len(subcommands))
 		for _, subcmd := range subcommands {
@@ -193,8 +197,8 @@ func TestNewCommand_NilGetFlagsHandling(t *testing.T) {
 		t.Fatal("NewCommand should create command even with nil-returning getFlags")
 	}
 
-	if len(cmd.Commands()) != 8 {
-		t.Errorf("expected 8 subcommands, got %d", len(cmd.Commands()))
+	if len(cmd.Commands()) != 10 {
+		t.Errorf("expected 10 subcommands, got %d", len(cmd.Commands()))
 	}
 }
 
@@ -232,5 +236,66 @@ func TestNewCommand_FlagsFunction(t *testing.T) {
 
 	if cmd == nil {
 		t.Fatal("command should be created successfully")
+	}
+}
+
+// Test that all commands have proper Long descriptions
+func TestAllCommands_HaveLongDescriptions(t *testing.T) {
+	getFlags := func() *cli.CommonFlags {
+		return &cli.CommonFlags{}
+	}
+
+	commands := []struct {
+		name string
+		cmd  func(func() *cli.CommonFlags) *cobra.Command
+	}{
+		{"create", newCreateCommand},
+		{"start", newStartCommand},
+		{"stop", newStopCommand},
+		{"remove", newRemoveCommand},
+		{"list", newListCommand},
+		{"logs", newLogsCommand},
+		{"attest", newAttestCommand},
+		{"get", newGetCommand},
+	}
+
+	for _, tc := range commands {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := tc.cmd(getFlags)
+			if cmd.Long == "" {
+				t.Errorf("%s command should have Long description", tc.name)
+			}
+			if len(cmd.Long) < 50 {
+				t.Errorf("%s command Long description should be at least 50 chars", tc.name)
+			}
+		})
+	}
+}
+
+// Test that commands requiring args have proper Args validation
+func TestCommandsWithArgs_HaveArgsValidation(t *testing.T) {
+	getFlags := func() *cli.CommonFlags {
+		return &cli.CommonFlags{}
+	}
+
+	argsCommands := []struct {
+		name string
+		cmd  func(func() *cli.CommonFlags) *cobra.Command
+	}{
+		{"start", newStartCommand},
+		{"stop", newStopCommand},
+		{"remove", newRemoveCommand},
+		{"logs", newLogsCommand},
+		{"attest", newAttestCommand},
+		{"get", newGetCommand},
+	}
+
+	for _, tc := range argsCommands {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := tc.cmd(getFlags)
+			if cmd.Args == nil {
+				t.Errorf("%s command should have Args validation", tc.name)
+			}
+		})
 	}
 }

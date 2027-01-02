@@ -15,6 +15,7 @@ package alpine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -87,7 +88,7 @@ func (i *FIPSInstaller) Install(ctx context.Context) error {
 	}
 
 	// 2. Configure OpenSSL for FIPS
-	if err := i.configureOpenSSLFIPS(); err != nil {
+	if err := i.configureOpenSSLFIPS(ctx); err != nil {
 		return &WrappedError{Msg: "failed to configure OpenSSL FIPS", Err: err}
 	}
 
@@ -154,7 +155,7 @@ func (i *FIPSInstaller) ConfigureOpenSSL(ctx context.Context) error {
 	}
 
 	// Configure OpenSSL for FIPS
-	if err := i.configureOpenSSLFIPS(); err != nil {
+	if err := i.configureOpenSSLFIPS(ctx); err != nil {
 		return &WrappedError{Msg: "failed to configure OpenSSL FIPS", Err: err}
 	}
 
@@ -343,11 +344,11 @@ func (i *FIPSInstaller) installOpenSSLFIPS(ctx context.Context) error {
 }
 
 // configureOpenSSLFIPS configures OpenSSL to use FIPS mode
-func (i *FIPSInstaller) configureOpenSSLFIPS() error {
+func (i *FIPSInstaller) configureOpenSSLFIPS(ctx context.Context) error {
 	i.logger.Info("Configuring OpenSSL for FIPS mode")
 
 	// Generate FIPS module configuration
-	if err := i.generateFIPSModuleConfig(); err != nil {
+	if err := i.generateFIPSModuleConfig(ctx); err != nil {
 		return &WrappedError{Msg: "failed to generate FIPS module config", Err: err}
 	}
 
@@ -360,7 +361,7 @@ func (i *FIPSInstaller) configureOpenSSLFIPS() error {
 }
 
 // generateFIPSModuleConfig runs openssl fipsinstall to generate fipsmodule.cnf
-func (i *FIPSInstaller) generateFIPSModuleConfig() error {
+func (i *FIPSInstaller) generateFIPSModuleConfig(ctx context.Context) error {
 	fipsConfigPath := filepath.Join(i.config.MountPoint, "etc", "ssl", "fipsmodule.cnf")
 
 	i.logger.Info("Generating FIPS module configuration",
@@ -396,13 +397,17 @@ func (i *FIPSInstaller) generateFIPSModuleConfig() error {
 		"module", fipsModulePath,
 		"output", "/etc/ssl/fipsmodule.cnf")
 
-	cmd := exec.Command("chroot", i.config.MountPoint,
+	cmd := exec.CommandContext(ctx, "chroot", i.config.MountPoint,
 		"openssl", "fipsinstall",
 		"-out", "/etc/ssl/fipsmodule.cnf",
 		"-module", fipsModulePath)
 
 	output, err := cmd.CombinedOutput()
 	if err != nil {
+		// A cancelled command reports only the signal that ended it.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			err = errors.Join(ctxErr, err)
+		}
 		i.logger.Error("Failed to run openssl fipsinstall",
 			"output", string(output),
 			"error", err)

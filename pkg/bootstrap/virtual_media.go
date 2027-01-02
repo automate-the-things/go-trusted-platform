@@ -176,7 +176,7 @@ type ISOStager interface {
 //  6. Wait for the installer to finish via the install log endpoint.
 //     If the install log doesn't appear within bootProbeTimeout, the
 //     node likely booted from disk; retry up to defaultBootRetryMax times.
-//  7. After install success: unmount, set disk boot, power on, health check.
+//  7. After install success: unmount, set the lasting boot device, power on, health check.
 //
 // On any error before step 6, attempt a best-effort unmount so we don't
 // leave a phantom mount on the BMC.
@@ -583,7 +583,7 @@ func (o *Orchestrator) bootNodeVirtualMedia(ctx context.Context, node *Discovere
 		o.deferredPowerOn(ctx, bmcConfig, node.Hostname)
 	}()
 
-	// 7. Post-install: unmount, set disk boot, power on, health check.
+	// 7. Post-install: unmount, set the lasting boot device, power on, health check.
 	//    Open a fresh BMC client since the previous session timed out
 	//    during the install wait (potentially 20+ minutes).
 	postClient, postErr := o.bmcFactory.NewClient(bmcConfig)
@@ -607,16 +607,17 @@ func (o *Orchestrator) bootNodeVirtualMedia(ctx context.Context, node *Discovere
 		slog.String("hostname", node.Hostname))
 	o.bestEffortUnmount(ctx, postClient, node.Hostname)
 
-	// Switch to persistent disk boot.
-	if err := postClient.SetBootDevice(ctx, bmc.BootDeviceDisk, true); err != nil {
+	// Set the boot device the node keeps.
+	device := lastingBootDevice(&node.NodeConfig)
+	if err := postClient.SetBootDevice(ctx, device, true); err != nil {
 		return ErrBootDeviceSetFailed{
 			Hostname: node.Hostname,
-			Device:   string(bmc.BootDeviceDisk),
+			Device:   string(device),
 			Cause:    err,
 		}
 	}
 
-	// Power the host back on from disk.
+	// Power the host back on from its lasting boot device.
 	if powerErr := o.postInstallPowerOn(ctx, postClient, bmcConfig, node.Hostname); powerErr != nil {
 		return ErrVirtualMediaBootFailed{Hostname: node.Hostname, Cause: powerErr}
 	}
@@ -1637,7 +1638,7 @@ func (o *Orchestrator) fetchCABundleFrom(ctx context.Context, host, tlsName stri
 				// impossible here — the CA bundle is what we are fetching.
 				// VerifyConnection captures the chain for the post-hoc
 				// verification against the fetched bundle below.
-				InsecureSkipVerify:     true, //nolint:gosec // chain captured via VerifyConnection and verified against the fetched bundle below
+				InsecureSkipVerify:     true, // #nosec G402 -- certificate capture only: the served chain is verified below against the bundle this request fetches
 				MinVersion:             tls.VersionTLS13,
 				ServerName:             tlsName,
 				SessionTicketsDisabled: true,

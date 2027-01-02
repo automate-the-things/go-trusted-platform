@@ -17,6 +17,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -198,7 +200,7 @@ Examples:
 	cmd.Flags().StringArrayVar(&operations, "operation", nil, "allowed operation (encrypt, decrypt, sign, verify, wrap-key, derive-key)")
 	cmd.Flags().StringArrayVar(&allowPrincipals, "allow-principal", nil, "allowed principal (e.g., user:alice, role:admin)")
 	cmd.Flags().StringArrayVar(&denyPrincipals, "deny-principal", nil, "denied principal")
-	cmd.Flags().StringVar(&expiresIn, "expires-in", "", "policy expiration duration (e.g., 24h, 7d)")
+	cmd.Flags().StringVar(&expiresIn, "expires-in", "", "policy expiration duration (e.g., 24h, or whole days: 7d)")
 	cmd.Flags().BoolVar(&rotationRequired, "rotation-required", false, "require key rotation")
 	cmd.Flags().Uint64Var(&maxUsageCount, "max-usage", 0, "maximum number of times the key can be used")
 	cmd.Flags().BoolVar(&requireMFA, "require-mfa", false, "require MFA for key operations")
@@ -269,19 +271,24 @@ func executeKeyPolicySet(ctx context.Context, client quicbaassdk.KMSClient, prin
 	return nil
 }
 
-// parseDuration parses a duration string supporting days (d), hours (h), minutes (m), seconds (s)
+// parseDuration parses a whole number of days (d), or a duration in hours (h),
+// minutes (m) and seconds (s)
 func parseDuration(s string) (time.Duration, error) {
 	// Handle day suffix
 	if strings.HasSuffix(s, "d") {
+		const day = 24 * time.Hour
 		days := s[:len(s)-1]
-		var d int
-		if _, err := fmt.Sscanf(days, "%d", &d); err != nil {
+		d, err := strconv.ParseInt(days, 10, 64)
+		if err != nil {
 			return 0, err
 		}
 		if d < 0 {
 			return 0, ErrNegativeDuration
 		}
-		return time.Duration(d) * 24 * time.Hour, nil
+		if d > int64(math.MaxInt64/day) {
+			return 0, &strconv.NumError{Func: "ParseInt", Num: days, Err: strconv.ErrRange}
+		}
+		return time.Duration(d) * day, nil
 	}
 	// Use standard time.ParseDuration for h, m, s
 	duration, err := time.ParseDuration(s)

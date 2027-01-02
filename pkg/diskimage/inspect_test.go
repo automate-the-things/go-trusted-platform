@@ -1,11 +1,13 @@
 package diskimage
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -188,5 +190,109 @@ func TestInspectFailures(t *testing.T) {
 	}
 	if isLUKS2([]byte("LUKS\xba\xbe\x00\x01")) || !isLUKS2([]byte("LUKS\xba\xbe\x00\x02")) || isLUKS2([]byte("short")) {
 		t.Error("isLUKS2 misclassifies headers")
+	}
+}
+
+// cov964Blocker returns a regular file under t.TempDir(): any path below it
+// cannot be created, so MkdirAll and OpenFile on such a path fail.
+func cov964Blocker(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "blocker")
+	if err := os.WriteFile(path, []byte("file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// cov964WriteFile writes data to a new file under t.TempDir().
+func cov964WriteFile(t *testing.T, name string, data []byte) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// cov964LinuxOnlyImage writes an MBR whose only partition is a Linux one, so
+// the image has no EFI system partition.
+func cov964LinuxOnlyImage(t *testing.T) string {
+	t.Helper()
+	mbr := make([]byte, 512)
+	e := mbr[446:]
+	e[4] = 0x83
+	binary.LittleEndian.PutUint32(e[8:], 2048)
+	binary.LittleEndian.PutUint32(e[12:], 4096)
+	mbr[510], mbr[511] = 0x55, 0xaa
+	return cov964WriteFile(t, "linux.img", mbr)
+}
+
+func TestCoverage964ExtractESPCopiesTheKeptFiles(t *testing.T) {
+	image := writeImage(t, false)
+	loader := minimalPE(0xAA64, true)
+	esp := &mtoolsRunner{files: map[string][]byte{
+		"EFI/BOOT/BOOTAA64.EFI": loader,
+		"config.txt":            []byte("arm_64bit=1\n"),
+	}}
+	dest := t.TempDir()
+	keep := func(name string) bool { return strings.HasPrefix(name, "EFI/") }
+
+	copied, err := ExtractESP(context.Background(), image, dest, keep, esp.run)
+	if err != nil {
+		t.Fatalf("ExtractESP: %v", err)
+	}
+	if !reflect.DeepEqual(copied, []string{"EFI/BOOT/BOOTAA64.EFI"}) {
+		t.Errorf("copied = %v", copied)
+	}
+	got, err := os.ReadFile(filepath.Join(dest, "EFI", "BOOT", "BOOTAA64.EFI"))
+	if err != nil || !bytes.Equal(got, loader) {
+		t.Errorf("extracted loader = %d bytes, %v", len(got), err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "config.txt")); !os.IsNotExist(err) {
+		t.Errorf("a file the filter refused was copied: %v", err)
+	}
+	// Both mtools calls address partition 1 at its byte offset.
+	for _, call := range esp.calls {
+		if !strings.Contains(strings.Join(call, " "), image+"@@1048576") {
+			t.Errorf("mtools call %v does not address the ESP offset", call)
+		}
+	}
+
+	// A nil filter keeps every file, in sorted order.
+	all, err := ExtractESP(context.Background(), image, t.TempDir(), nil, esp.run)
+	if err != nil || !reflect.DeepEqual(all, []string{"EFI/BOOT/BOOTAA64.EFI", "config.txt"}) {
+		t.Errorf("unfiltered copy = %v, %v", all, err)
+	}
+}
+
+func TestCoverage964ExtractESPFailures(t *testing.T) {
+	image := writeImage(t, false)
+	files := map[string][]byte{"EFI/BOOT/BOOTAA64.EFI": minimalPE(0xAA64, false)}
+	cases := []struct {
+		name   string
+		image  string
+		dest   string
+		runner *mtoolsRunner
+		reason string
+	}{
+		{"missing image", filepath.Join(t.TempDir(), "absent.img"), t.TempDir(), &mtoolsRunner{}, "cannot open"},
+		{"short image", cov964WriteFile(t, "short.img", make([]byte, 100)), t.TempDir(), &mtoolsRunner{}, "cannot read the MBR"},
+		{"no MBR signature", cov964WriteFile(t, "blank.img", make([]byte, 512)), t.TempDir(), &mtoolsRunner{}, "signature"},
+		{"no FAT partition", cov964LinuxOnlyImage(t), t.TempDir(), &mtoolsRunner{}, "no FAT partition 1"},
+		{"mdir fails", image, t.TempDir(), &mtoolsRunner{files: files, fail: "mdir"}, "cannot list the EFI partition"},
+		{"destination is a file", image, cov964Blocker(t), &mtoolsRunner{files: files}, "cannot create"},
+		{"mcopy fails", image, t.TempDir(), &mtoolsRunner{files: files, fail: "mcopy"}, "cannot copy EFI/BOOT/BOOTAA64.EFI"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			copied, err := ExtractESP(context.Background(), tc.image, tc.dest, nil, tc.runner.run)
+			var ierr *InspectError
+			if !errors.As(err, &ierr) || ierr.Path != tc.image || !strings.Contains(ierr.Reason, tc.reason) {
+				t.Fatalf("err = %v, want an InspectError with reason %q", err, tc.reason)
+			}
+			if copied != nil {
+				t.Errorf("copied = %v on failure", copied)
+			}
+		})
 	}
 }

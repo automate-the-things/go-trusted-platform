@@ -306,6 +306,15 @@ An aarch64 guest, the default on an arm64 host such as the Raspberry Pi 4, runs
 - the same two pflash drives, carrying AAVMF;
 - `-device tpm-tis-device` for the vTPM.
 
+No guest gets a folder of its host. The finished command is checked before
+QEMU starts, and a 9p, virtio-fs, USB media or FAT-folder device, or a folder
+served by user networking, is refused with `ErrSharedFolderRefused`. The
+network mode is `none`, `user`, `bridge` or `tap`, and `tap` needs its device;
+other text is refused. A running guest can be given a `virtio-blk-pci` or
+`virtio-net-pci` device and no other type. A receiving host refuses an unknown
+network mode or a malformed MAC address before it issues a certificate. To
+share files, mount a share from inside the guest.
+
 KVM runs only when `enablekvm` is set, the guest architecture matches the
 host's, and `/dev/kvm` opens read-write. When `enablekvm` is set but
 `/dev/kvm` is missing or not accessible (a CI runner or container without

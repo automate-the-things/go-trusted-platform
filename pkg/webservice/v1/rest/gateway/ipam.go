@@ -14,11 +14,15 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/gorilla/mux"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
@@ -37,14 +41,20 @@ const ipamBasePath = "/sdn/gateway/ipam"
 // The JSON contract is snake_case to match the documented surface —
 // protorest/protojson is deliberately not used here.
 type IPAMPoolRequest struct {
-	ID                     string `json:"id,omitempty"`
-	Name                   string `json:"name,omitempty"`
-	CIDR                   string `json:"cidr,omitempty"`
-	Gateway                string `json:"gateway,omitempty"`
-	Zone                   string `json:"zone,omitempty"`
-	Description            string `json:"description,omitempty"`
-	DefaultLeaseDurationNs int64  `json:"default_lease_duration_nanos,omitempty"`
-	InactivityTimeoutNs    int64  `json:"inactivity_timeout_nanos,omitempty"`
+	ID          string `json:"id,omitempty"`
+	Name        string `json:"name,omitempty"`
+	CIDR        string `json:"cidr,omitempty"`
+	Gateway     string `json:"gateway,omitempty"`
+	Zone        string `json:"zone,omitempty"`
+	Description string `json:"description,omitempty"`
+	// DefaultLeaseDurationNs is the default lease time; 0 means that
+	// allocations never expire. On update, an omitted, null or negative value
+	// keeps the pool's lease time.
+	DefaultLeaseDurationNs *int64 `json:"default_lease_duration_nanos,omitempty"`
+	// InactivityTimeoutNs is the inactivity timeout; 0 stores no timeout,
+	// which leaves the choice to the allocator. On update, an omitted, null or
+	// negative value keeps the pool's timeout.
+	InactivityTimeoutNs *int64 `json:"inactivity_timeout_nanos,omitempty"`
 	// Reserved lists never-allocatable prefixes. On update, an omitted
 	// field keeps the pool's list and an empty list clears it.
 	Reserved []string `json:"reserved,omitempty"`
@@ -52,6 +62,15 @@ type IPAMPoolRequest struct {
 	// omitted field keeps the pool's bound and "" clears it.
 	RangeStart *string `json:"range_start,omitempty"`
 	RangeEnd   *string `json:"range_end,omitempty"`
+}
+
+// IPAMPoolPatcher is the partial pool update behind PUT /pools/{id}: the
+// fields patch omits keep the pool's values, and the whole update is one
+// atomic step. The gRPC UpdateIPAMPool replaces the zone and description
+// outright, so building it from an earlier read would lose a concurrent
+// update.
+type IPAMPoolPatcher interface {
+	PatchIPAMPool(ctx context.Context, id string, patch *IPAMPoolRequest) (*platformv1.IPAMPool, error)
 }
 
 // IPAMPoolResponse mirrors the daemon REST pool contract
@@ -130,6 +149,7 @@ type IPAMRouter struct {
 	logger     *logging.Logger
 	server     platformv1.GatewayServiceServer
 	respWriter response.HttpWriter
+	operatorAccess
 	router.WebServiceRouter
 }
 
@@ -142,26 +162,42 @@ func NewIPAMRouter(
 	return &IPAMRouter{logger: logger, server: server, respWriter: respWriter}
 }
 
-// RegisterRoutes mounts the IPAM CRUD routes.
+// RegisterRoutes mounts the IPAM CRUD routes. Each needs the admin role (the
+// parent's gate), the system tenant and the scope of its RPC.
 //
-//	POST   /api/v1/sdn/gateway/ipam/pools             - CreateIPAMPool
-//	GET    /api/v1/sdn/gateway/ipam/pools             - ListIPAMPools (?zone=)
-//	GET    /api/v1/sdn/gateway/ipam/pools/{id}        - GetIPAMPool
-//	PUT    /api/v1/sdn/gateway/ipam/pools/{id}        - UpdateIPAMPool
-//	DELETE /api/v1/sdn/gateway/ipam/pools/{id}        - DeleteIPAMPool
-//	POST   /api/v1/sdn/gateway/ipam/allocations       - AllocateIP
-//	GET    /api/v1/sdn/gateway/ipam/allocations       - ListAllocations (?pool_id=)
-//	DELETE /api/v1/sdn/gateway/ipam/allocations/{ip}  - ReleaseIP
+//	POST   /api/v1/sdn/gateway/ipam/pools             - CreateIPAMPool (sdn:write)
+//	GET    /api/v1/sdn/gateway/ipam/pools             - ListIPAMPools (?zone=) (sdn:read)
+//	GET    /api/v1/sdn/gateway/ipam/pools/{id}        - GetIPAMPool (sdn:read)
+//	PUT    /api/v1/sdn/gateway/ipam/pools/{id}        - UpdateIPAMPool (sdn:write)
+//	DELETE /api/v1/sdn/gateway/ipam/pools/{id}        - DeleteIPAMPool (sdn:delete)
+//	POST   /api/v1/sdn/gateway/ipam/allocations       - AllocateIP (sdn:write)
+//	GET    /api/v1/sdn/gateway/ipam/allocations       - ListAllocations (?pool_id=) (sdn:read)
+//	DELETE /api/v1/sdn/gateway/ipam/allocations/{ip}  - ReleaseIP (sdn:write)
 func (r *IPAMRouter) RegisterRoutes(parent *mux.Router) {
 	sr := parent.PathPrefix(ipamBasePath).Subrouter()
-	sr.HandleFunc("/pools", r.createPool).Methods("POST")
-	sr.HandleFunc("/pools", r.listPools).Methods("GET")
-	sr.HandleFunc("/pools/{id}", r.getPool).Methods("GET")
-	sr.HandleFunc("/pools/{id}", r.updatePool).Methods("PUT")
-	sr.HandleFunc("/pools/{id}", r.deletePool).Methods("DELETE")
-	sr.HandleFunc("/allocations", r.allocate).Methods("POST")
-	sr.HandleFunc("/allocations", r.listAllocations).Methods("GET")
-	sr.HandleFunc("/allocations/{ip}", r.release).Methods("DELETE")
+	// Match on the escaped path so a pool ID holding a slash, sent as %2F,
+	// stays one path segment; ipamPathVar unescapes it.
+	sr.UseEncodedPath()
+	sr.Handle("/pools", r.require(scopeSDNWrite, r.createPool)).Methods("POST")
+	sr.Handle("/pools", r.require(scopeSDNRead, r.listPools)).Methods("GET")
+	sr.Handle("/pools/{id}", r.require(scopeSDNRead, r.getPool)).Methods("GET")
+	sr.Handle("/pools/{id}", r.require(scopeSDNWrite, r.updatePool)).Methods("PUT")
+	sr.Handle("/pools/{id}", r.require(scopeSDNDelete, r.deletePool)).Methods("DELETE")
+	sr.Handle("/allocations", r.require(scopeSDNWrite, r.allocate)).Methods("POST")
+	sr.Handle("/allocations", r.require(scopeSDNRead, r.listAllocations)).Methods("GET")
+	sr.Handle("/allocations/{ip}", r.require(scopeSDNWrite, r.release)).Methods("DELETE")
+}
+
+// ipamPathVar returns the named route variable of req unescaped. The IPAM
+// router matches on the escaped path; a variable that does not unescape is
+// kept as sent.
+func ipamPathVar(req *http.Request, name string) string {
+	raw := mux.Vars(req)[name]
+	v, err := url.PathUnescape(raw)
+	if err != nil {
+		return raw
+	}
+	return v
 }
 
 func (r *IPAMRouter) ensure(w http.ResponseWriter, req *http.Request) bool {
@@ -242,8 +278,8 @@ func (r *IPAMRouter) createPool(w http.ResponseWriter, req *http.Request) {
 		Gateway:                   body.Gateway,
 		Zone:                      body.Zone,
 		Description:               body.Description,
-		DefaultLeaseDurationNanos: body.DefaultLeaseDurationNs,
-		InactivityTimeoutNanos:    body.InactivityTimeoutNs,
+		DefaultLeaseDurationNanos: derefInt64(body.DefaultLeaseDurationNs),
+		InactivityTimeoutNanos:    derefInt64(body.InactivityTimeoutNs),
 		Reserved:                  body.Reserved,
 		RangeStart:                derefString(body.RangeStart),
 		RangeEnd:                  derefString(body.RangeEnd),
@@ -282,7 +318,7 @@ func (r *IPAMRouter) getPool(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	resp, err := r.server.GetIPAMPool(req.Context(), &platformv1.GetIPAMPoolRequest{
-		Id: mux.Vars(req)["id"],
+		Id: ipamPathVar(req, "id"),
 	})
 	if err != nil {
 		protorest.WriteError(w, req, r.respWriter, err)
@@ -299,78 +335,25 @@ func (r *IPAMRouter) updatePool(w http.ResponseWriter, req *http.Request) {
 	if !r.decode(w, req, &body) {
 		return
 	}
-	id := mux.Vars(req)["id"]
-
-	// Partial-update semantics per the documented contract: omitted
-	// fields preserve the pool's current values. The gRPC
-	// UpdateIPAMPool applies zone/description/lease/inactivity
-	// unconditionally, so forwarding the REST body's zero values would
-	// silently clear them — merge from the current pool first.
-	current, err := r.server.GetIPAMPool(req.Context(), &platformv1.GetIPAMPoolRequest{Id: id})
+	patcher, ok := r.server.(IPAMPoolPatcher)
+	if !ok {
+		protorest.WriteError(w, req, r.respWriter,
+			status.Error(codes.Unimplemented, "the gateway service has no partial pool update"))
+		return
+	}
+	pool, err := patcher.PatchIPAMPool(req.Context(), ipamPathVar(req, "id"), &body)
 	if err != nil {
 		protorest.WriteError(w, req, r.respWriter, err)
 		return
 	}
-	pool := current.GetPool()
-
-	update := &platformv1.UpdateIPAMPoolRequest{
-		Id:                        id,
-		Name:                      pool.GetName(),
-		Gateway:                   pool.GetGateway(),
-		Zone:                      pool.GetZone(),
-		Description:               pool.GetDescription(),
-		DefaultLeaseDurationNanos: pool.GetDefaultLeaseDurationNanos(),
-		InactivityTimeoutNanos:    pool.GetInactivityTimeoutNanos(),
-	}
-	if body.Name != "" {
-		update.Name = body.Name
-	}
-	if body.Gateway != "" {
-		update.Gateway = body.Gateway
-	}
-	if body.Zone != "" {
-		update.Zone = body.Zone
-	}
-	if body.Description != "" {
-		update.Description = body.Description
-	}
-	if body.DefaultLeaseDurationNs > 0 {
-		update.DefaultLeaseDurationNanos = body.DefaultLeaseDurationNs
-	}
-	if body.InactivityTimeoutNs > 0 {
-		update.InactivityTimeoutNanos = body.InactivityTimeoutNs
-	}
-	if body.Reserved != nil || body.RangeStart != nil || body.RangeEnd != nil {
-		// Any window field present replaces the window; the others keep
-		// the pool's current values.
-		update.UpdateWindow = true
-		update.Reserved = pool.GetReserved()
-		update.RangeStart = pool.GetRangeStart()
-		update.RangeEnd = pool.GetRangeEnd()
-		if body.Reserved != nil {
-			update.Reserved = body.Reserved
-		}
-		if body.RangeStart != nil {
-			update.RangeStart = *body.RangeStart
-		}
-		if body.RangeEnd != nil {
-			update.RangeEnd = *body.RangeEnd
-		}
-	}
-
-	resp, err := r.server.UpdateIPAMPool(req.Context(), update)
-	if err != nil {
-		protorest.WriteError(w, req, r.respWriter, err)
-		return
-	}
-	r.respWriter.Success200(w, req, poolProtoToResponse(resp.GetPool()))
+	r.respWriter.Success200(w, req, poolProtoToResponse(pool))
 }
 
 func (r *IPAMRouter) deletePool(w http.ResponseWriter, req *http.Request) {
 	if !r.ensure(w, req) {
 		return
 	}
-	id := mux.Vars(req)["id"]
+	id := ipamPathVar(req, "id")
 	if _, err := r.server.DeleteIPAMPool(req.Context(), &platformv1.DeleteIPAMPoolRequest{
 		Id: id,
 	}); err != nil {
@@ -432,7 +415,7 @@ func (r *IPAMRouter) release(w http.ResponseWriter, req *http.Request) {
 	if !r.ensure(w, req) {
 		return
 	}
-	ip := mux.Vars(req)["ip"]
+	ip := ipamPathVar(req, "ip")
 	if _, err := r.server.ReleaseIP(req.Context(), &platformv1.ReleaseIPRequest{
 		Ip: ip,
 	}); err != nil {
@@ -454,4 +437,12 @@ func derefString(s *string) string {
 		return ""
 	}
 	return *s
+}
+
+// derefInt64 returns the number n points to, 0 when n is nil.
+func derefInt64(n *int64) int64 {
+	if n == nil {
+		return 0
+	}
+	return *n
 }

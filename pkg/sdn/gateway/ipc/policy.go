@@ -23,6 +23,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	ipcv1 "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc/gen"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/rib"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
 )
 
@@ -37,7 +38,7 @@ import (
 // under the same admission: it removes only what a run of RemoveVPNPeer
 // calls on the plane it names could remove, so it grants the parser uid
 // nothing the per-peer verb does not already grant. PlatformUIDs admits platformd's uid to
-// GatewayServicesService (#660), the live load-balancer, NAT64 and perf
+// GatewayServicesService (#660), the live load-balancer, NAT64, perf and BGP
 // surface, and to nothing else.
 type Policy struct {
 	// ControlUIDs may call every method. Empty means uid 0 only.
@@ -67,9 +68,24 @@ type Policy struct {
 	// until platformd is the supervisor. Nil keeps uid admission.
 	Identity *Identity
 	// VPNPeers names the registered services admitted to VPNPlaneService
-	// beside the supervisor under Identity: the processes that follow this
-	// one (the vpn process on the wireguard socket).
+	// beside the supervisor under Identity: the vpn process on the
+	// wireguard socket.
 	VPNPeers []string
+	// RouteProducers maps each registered service admitted to RouteService
+	// to the one producer it is, on the `rib` process's socket. Empty, and
+	// without Identity, no caller is a producer: a uid does not tell one
+	// from another.
+	RouteProducers map[string]rib.Producer
+}
+
+// routeProducer is the producer a connection's binding is, from the class
+// table; ok is false for a binding that is none.
+func (p Policy) routeProducer(bound Caller) (producer rib.Producer, ok bool) {
+	if p.Identity == nil || bound.Peer == "" {
+		return "", false
+	}
+	producer, ok = p.RouteProducers[bound.Peer]
+	return producer, ok
 }
 
 // caller is what one call is admitted on: the kernel-verified uid and, under
@@ -114,6 +130,13 @@ func supervisorOrPlatform(p Policy, c caller) bool {
 	return c.bound.Supervisor || admits(p.ControlUIDs, c.uid) || slices.Contains(p.PlatformUIDs, c.uid)
 }
 
+// routeProducerOnly admits the route producers alone. The supervisor writes
+// no routes, so it is refused too.
+func routeProducerOnly(p Policy, c caller) bool {
+	_, ok := p.routeProducer(c.bound)
+	return ok
+}
+
 // methodAdmissions is the authorization table, keyed by the full gRPC
 // method. A method it does not name is refused (ErrUnknownService), so a
 // method added to the contract is closed until it is placed here.
@@ -128,6 +151,14 @@ var methodAdmissions = map[string]admission{
 	ipcv1.VPNPlaneService_ReconcileVPNPeers_FullMethodName: vpnPlaneSupervisorOrParser,
 	ipcv1.VPNPlaneService_RenewVPNPeer_FullMethodName:      vpnPlaneSupervisorOrParser,
 
+	ipcv1.RouteService_Register_FullMethodName:       routeProducerOnly,
+	ipcv1.RouteService_SyncRoutes_FullMethodName:     routeProducerOnly,
+	ipcv1.RouteService_AddRoutes_FullMethodName:      routeProducerOnly,
+	ipcv1.RouteService_WithdrawRoutes_FullMethodName: routeProducerOnly,
+	ipcv1.RouteService_EndOfSync_FullMethodName:      routeProducerOnly,
+	ipcv1.RouteService_WatchInstalled_FullMethodName: routeProducerOnly,
+	ipcv1.RouteService_ListRoutes_FullMethodName:     supervisorOnly,
+
 	ipcv1.GatewayServicesService_LBStatus_FullMethodName:       supervisorOrPlatform,
 	ipcv1.GatewayServicesService_ListVIPs_FullMethodName:       supervisorOrPlatform,
 	ipcv1.GatewayServicesService_GetVIP_FullMethodName:         supervisorOrPlatform,
@@ -138,6 +169,12 @@ var methodAdmissions = map[string]admission{
 	ipcv1.GatewayServicesService_PerfFlows_FullMethodName:      supervisorOrPlatform,
 	ipcv1.GatewayServicesService_PerfDatapath_FullMethodName:   supervisorOrPlatform,
 	ipcv1.GatewayServicesService_PerfConntrack_FullMethodName:  supervisorOrPlatform,
+	ipcv1.GatewayServicesService_BGPStatus_FullMethodName:      supervisorOrPlatform,
+	ipcv1.GatewayServicesService_RoutingProcess_FullMethodName: supervisorOrPlatform,
+	ipcv1.GatewayServicesService_BGPPeers_FullMethodName:       supervisorOrPlatform,
+	ipcv1.GatewayServicesService_BGPPrefixes_FullMethodName:    supervisorOrPlatform,
+	ipcv1.GatewayServicesService_BGPAnnounce_FullMethodName:    supervisorOrPlatform,
+	ipcv1.GatewayServicesService_BGPWithdraw_FullMethodName:    supervisorOrPlatform,
 }
 
 // admits reports whether uid is in the list, treating an empty list as
@@ -182,19 +219,46 @@ func (p Policy) admitCaller(method string, creds peercred.UnixCredentials, bound
 // context or the call never reached it.
 func (p Policy) unaryInterceptor() grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		creds, ok := peercred.UnixCredentialsFromContext(ctx)
-		if !ok {
-			return nil, status.Error(codes.Unauthenticated, peercred.ErrCredentialsNotInContext{}.Error())
-		}
-		var bound Caller
-		if p.Identity != nil {
-			if pr, ok := peer.FromContext(ctx); ok {
-				bound, _ = callerOf(pr.AuthInfo)
-			}
-		}
-		if err := p.admitCaller(info.FullMethod, creds, bound); err != nil {
-			return nil, status.Error(codes.PermissionDenied, err.Error())
+		if err := p.admitCall(ctx, info.FullMethod); err != nil {
+			return nil, err
 		}
 		return handler(ctx, req)
 	}
+}
+
+// streamInterceptor is unaryInterceptor for the streaming RPCs.
+func (p Policy) streamInterceptor() grpc.StreamServerInterceptor {
+	return func(srv any, stream grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+		if err := p.admitCall(stream.Context(), info.FullMethod); err != nil {
+			return err
+		}
+		return handler(srv, stream)
+	}
+}
+
+// admitCall applies the authorization table to the call ctx carries. The
+// refusal is a gRPC status.
+func (p Policy) admitCall(ctx context.Context, method string) error {
+	creds, ok := peercred.UnixCredentialsFromContext(ctx)
+	if !ok {
+		return status.Error(codes.Unauthenticated, peercred.ErrCredentialsNotInContext{}.Error())
+	}
+	if err := p.admitCaller(method, creds, p.boundCaller(ctx)); err != nil {
+		return status.Error(codes.PermissionDenied, err.Error())
+	}
+	return nil
+}
+
+// boundCaller is the binding of the connection ctx came on: the zero Caller
+// when it is unbound or under uid admission.
+func (p Policy) boundCaller(ctx context.Context) Caller {
+	if p.Identity == nil {
+		return Caller{}
+	}
+	pr, ok := peer.FromContext(ctx)
+	if !ok {
+		return Caller{}
+	}
+	bound, _ := callerOf(pr.AuthInfo)
+	return bound
 }

@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipsec/config"
 	govici "github.com/strongswan/govici/vici"
 )
 
@@ -97,6 +98,48 @@ func TestConnectionRendering(t *testing.T) {
 	}
 	if !reflect.DeepEqual(conn, want) {
 		t.Fatalf("connection = %+v\nwant %+v", conn, want)
+	}
+}
+
+// TestConnection_PortSelector checks the selectors of the port form at both
+// ends: the port is the server's, so each end's local selector is the other
+// end's remote one, and everything else of the connection stays as it is
+// between nodes.
+func TestConnection_PortSelector(t *testing.T) {
+	root := newTestPKI(t).ca
+	const client, server = "198.51.100.11", "198.51.100.1"
+	for _, tt := range []struct {
+		name          string
+		local, remote string
+		localTS       []string
+		remoteTS      []string
+	}{
+		{"client", client, server, []string{"dynamic[6]"}, []string{"dynamic[6/10809]"}},
+		{"server", server, client, []string{"dynamic[6/10809]"}, []string{"dynamic[6]"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			render := func(port *config.SinglePortConfig) *Connection {
+				cfg := validConfig()
+				cfg.LocalAddress, cfg.StaticPeers, cfg.SinglePort = tt.local, []string{tt.remote}, port
+				filter, _ := newTestFilter(t, cfg)
+				ctl, err := NewController(cfg, staticPeersOnly{}, filter, &fakeIdentity{})
+				if err != nil {
+					t.Fatalf("NewController: %v", err)
+				}
+				return ctl.cfg.connection(endpointPair{addr(tt.local), addr(tt.remote)}, root)
+			}
+			got := render(&config.SinglePortConfig{Server: server, Port: 10809})
+			child := got.Children["overlay"]
+			if !slices.Equal(child.LocalTS, tt.localTS) || !slices.Equal(child.RemoteTS, tt.remoteTS) {
+				t.Fatalf("selectors = %v, %v, want %v, %v", child.LocalTS, child.RemoteTS, tt.localTS, tt.remoteTS)
+			}
+
+			child.LocalTS, child.RemoteTS = []string{"dynamic"}, []string{"dynamic"}
+			got.Children["overlay"] = child
+			if want := render(nil); !reflect.DeepEqual(got, want) {
+				t.Fatalf("beside its selectors the connection = %+v\nwant %+v", got, want)
+			}
+		})
 	}
 }
 

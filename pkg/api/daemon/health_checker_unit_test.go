@@ -577,7 +577,7 @@ func TestCAServiceHealthChecker_CheckAllPaths(t *testing.T) {
 		}
 	})
 
-	t.Run("healthy with nil root cert (no error)", func(t *testing.T) {
+	t.Run("degraded with nil root cert (no error)", func(t *testing.T) {
 		ca := &healthCheckerMockCA{
 			initialized: true,
 			identity:    "test-ca",
@@ -589,9 +589,9 @@ func TestCAServiceHealthChecker_CheckAllPaths(t *testing.T) {
 
 		result := checker.Check(context.Background())
 
-		// With nil root cert and no error, should still be healthy
-		if result.Status != health.StatusHealthy {
-			t.Errorf("Status = %v, want StatusHealthy", result.Status)
+		// An initialised CA without a root certificate is not healthy
+		if result.Status != health.StatusDegraded {
+			t.Errorf("Status = %v, want StatusDegraded", result.Status)
 		}
 	})
 
@@ -605,7 +605,7 @@ func TestCAServiceHealthChecker_CheckAllPaths(t *testing.T) {
 				NotBefore: now.Add(-365 * 24 * time.Hour),
 				NotAfter:  now.Add(365 * 24 * time.Hour),
 			},
-			intermediateErr: errors.New("no intermediate configured"),
+			intermediateErr: errors.New("ca: intermediate certificate not found"),
 		}
 		service := &CAGRPCService{ca: ca}
 		checker := &CAServiceHealthChecker{service: service}

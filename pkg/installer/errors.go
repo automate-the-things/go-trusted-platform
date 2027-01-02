@@ -13,7 +13,11 @@
 
 package installer
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
+)
 
 // ErrUnsupportedConfigVersion is returned when an installer configuration
 // file carries a format version this build does not read. Found is the
@@ -131,52 +135,49 @@ func (e *ErrSecureBootConfig) Error() string {
 	return fmt.Sprintf("secure boot config: %s: %s", e.Field, e.Reason)
 }
 
-// MessageError is a typed error carrying a fully formatted message with no
-// underlying cause. It replaces inline formatted-error constructions that do not wrap
-// another error.
-type MessageError struct {
-	Msg string
+// MessageError is the shared error that carries a message and no cause.
+type MessageError = common.MessageError
+
+// WrappedError is the shared error that puts a message before its cause.
+type WrappedError = common.WrappedError
+
+// CommandOutputError is the shared error of a failed command with its output.
+type CommandOutputError = common.CommandOutputError
+
+// FIDO2TokenInvalidError reports a FIDO2 token field that no key can be
+// derived from.
+type FIDO2TokenInvalidError struct {
+	Field string
 }
 
 // Error implements the error interface.
-func (e *MessageError) Error() string {
-	return e.Msg
+func (e *FIDO2TokenInvalidError) Error() string {
+	return "FIDO2 token has no valid " + e.Field
 }
 
-// WrappedError wraps an underlying cause with a contextual message while
-// preserving errors.Is / errors.As matching through Unwrap. It replaces
-// inline formatted-error constructions that wrap another error.
-type WrappedError struct {
-	Msg string
-	Err error
-}
-
-// Error implements the error interface.
-func (e *WrappedError) Error() string {
-	return e.Msg + ": " + e.Err.Error()
-}
-
-// Unwrap returns the wrapped cause.
-func (e *WrappedError) Unwrap() error {
-	return e.Err
-}
-
-// CommandOutputError wraps a failed external command with captured output
-// appended after the underlying cause.
-type CommandOutputError struct {
-	Msg    string
-	Err    error
-	Detail string
+// FIDO2TokenWriteError reports that the token of a new FIDO2 keyslot could not
+// be written. The keyslot was removed again unless RollbackErr is set.
+type FIDO2TokenWriteError struct {
+	Keyslot     int
+	Err         error
+	RollbackErr error
 }
 
 // Error implements the error interface.
-func (e *CommandOutputError) Error() string {
-	return e.Msg + ": " + e.Err.Error() + e.Detail
+func (e *FIDO2TokenWriteError) Error() string {
+	msg := fmt.Sprintf("failed to store the FIDO2 token of LUKS keyslot %d: %v", e.Keyslot, e.Err)
+	if e.RollbackErr != nil {
+		msg += fmt.Sprintf(" (the keyslot is still on the volume, removing it failed: %v)", e.RollbackErr)
+	}
+	return msg
 }
 
-// Unwrap returns the wrapped cause.
-func (e *CommandOutputError) Unwrap() error {
-	return e.Err
+// Unwrap returns the token error and the rollback error, if any.
+func (e *FIDO2TokenWriteError) Unwrap() []error {
+	if e.RollbackErr == nil {
+		return []error{e.Err}
+	}
+	return []error{e.Err, e.RollbackErr}
 }
 
 // ErrCompletion reports that the installation performed its work but could
@@ -283,3 +284,13 @@ func (e *EnrollmentError) Error() string {
 }
 
 func (e *EnrollmentError) Unwrap() error { return e.Err }
+
+// InitramfsFormatError reports an initramfs that cannot be written again
+// without what its build left in it.
+type InitramfsFormatError struct {
+	Reason string
+}
+
+func (e *InitramfsFormatError) Error() string {
+	return "initramfs: " + e.Reason
+}

@@ -73,12 +73,12 @@ func clusterErrorToHTTP(err error) int {
 
 func (h *clusterRESTHandlers) status(w http.ResponseWriter, r *http.Request) {
 	if h.service == nil {
-		writeRESTJSON(w, http.StatusServiceUnavailable, map[string]string{"error": ErrClusterNotConfigured{}.Error()})
+		writeRESTJSON(w, http.StatusServiceUnavailable, restErrorBody(ErrClusterNotConfigured{}))
 		return
 	}
 	resp, err := h.service.GetStatus(r.Context(), &platformv1.GetClusterStatusRequest{})
 	if err != nil {
-		writeRESTJSON(w, clusterErrorToHTTP(err), map[string]string{"error": err.Error()})
+		writeRESTJSON(w, clusterErrorToHTTP(err), restErrorBody(err))
 		return
 	}
 	writeRESTJSON(w, http.StatusOK, resp)
@@ -86,12 +86,12 @@ func (h *clusterRESTHandlers) status(w http.ResponseWriter, r *http.Request) {
 
 func (h *clusterRESTHandlers) nodes(w http.ResponseWriter, r *http.Request) {
 	if h.service == nil {
-		writeRESTJSON(w, http.StatusServiceUnavailable, map[string]string{"error": ErrClusterNotConfigured{}.Error()})
+		writeRESTJSON(w, http.StatusServiceUnavailable, restErrorBody(ErrClusterNotConfigured{}))
 		return
 	}
 	resp, err := h.service.ListNodes(r.Context(), &platformv1.ListClusterNodesRequest{})
 	if err != nil {
-		writeRESTJSON(w, clusterErrorToHTTP(err), map[string]string{"error": err.Error()})
+		writeRESTJSON(w, clusterErrorToHTTP(err), restErrorBody(err))
 		return
 	}
 	writeRESTJSON(w, http.StatusOK, resp)

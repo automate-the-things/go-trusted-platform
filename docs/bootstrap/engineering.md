@@ -37,6 +37,7 @@
 | `config.go` | `Config`, `NoiseServerConfig`, `DefaultConfig` |
 | `network_plan.go` | `BootstrapConfig.NetworkPlan`, the switch config, the retired-key check (`ErrRetiredKey`, `ErrSwitchPortClass`) |
 | `node_platform.go` | Node platform, architecture and Pi boot model (`PlatformRaspberryPi`, `BootModelDiskless`, `BootModelDisklessNBD`), netboot-media validation |
+| `node_state_volume.go` | `nodes[].storage.state_volume` (`NodeStorageConfig`, `StateVolumeConfig`) and its checks |
 | `node_resolve_rules.go` | Per-node config checks: merged addresses and IDevID, the diskless install-target refusal |
 | `control_plane_identity.go` | `ControlPlaneTLSName`, `ControlPlaneAddresses`, the control-plane port and per-node TLS names |
 | `bmc_trust.go` | `NewBootstrapBMCTLSProvider`, the per-node BMC trust config |
@@ -286,7 +287,10 @@ const DefaultPort = 10809
 
 func NewServer(cfg Config) (*Server, error)
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error
+func (s *Server) ServePlain(ctx context.Context, ln net.Listener, peers PeerIdentity) error
 func (s *Server) Close() error
+
+type PeerIdentity func(ctx context.Context, conn net.Conn) (string, error)
 
 func Attach(ctx context.Context, conn net.Conn, cfg ClientConfig) (*Export, error)
 func ServerFromCmdline(cmdline string) (ServerAddr, bool, error)
@@ -305,8 +309,9 @@ IDevID, then `NBD_OPT_GO`); its refusals are `ErrServerRefused`,
 `ErrTLSHandshake` and `ErrProtocol`. The node does not use it:
 a `diskless-nbd` node attaches plain kernel NBD inside the WireGuard overlay
 (`initrd.AttachNBDOverlay` and `initrd.KernelNBDAttacher`,
-[installer engineering](../installer/engineering.md#the-overlay-attach)). This
-server does not serve plain NBD on an overlay address yet.
+[installer engineering](../installer/engineering.md#the-overlay-attach)). The
+boot container does not serve plain NBD on an overlay address yet: `ServePlain`
+offers it, and nothing calls `ServePlain`.
 `ServerFromCmdline` reads `platform_nbd_server`
 ([kernel-cmdline §4](../reference/kernel-cmdline.md#nbd-root-parameter)) and
 refuses with `ErrCmdline`; the installer's `nbd` target calls it.
@@ -330,6 +335,18 @@ waits for their goroutines. If the listener fails for any other reason,
 `Serve` ends the open connections the same way and returns
 `ErrServeFailed{Cause}`.
 
+`ServePlain` is `Serve` without TLS, for a listener that only an authenticated
+tunnel reaches (IPsec or WireGuard). It encrypts nothing itself. `PeerIdentity`
+names the enrolled node behind a connection by its hostname, taken from what
+the tunnel authenticated and not from the address alone. It is asked before the
+greeting, within `HandshakeTimeout`. A peer it names no node for, or a name
+that is not in `Identities`, is disconnected without one byte sent. The named
+node gets its own export; another node's export and one that does not exist get
+the same answer. A nil `PeerIdentity` closes the listener and returns
+`ErrInvalidConfig` (`PeerIdentity`). `NewServer` requires `Certificate` and
+`Anchor` also for a server that only calls `ServePlain`. One `Server` can run
+both on two listeners; ending one ends every connection of the server.
+
 **Negotiation.** Only fixed newstyle is accepted. The server greets with
 `NBD_FLAG_FIXED_NEWSTYLE | NBD_FLAG_NO_ZEROES`. A client whose flags lack
 `NBD_FLAG_C_FIXED_NEWSTYLE`, or carry an unknown bit, is disconnected. The
@@ -342,6 +359,9 @@ options are:
 | `NBD_OPT_EXPORT_NAME` | connection closed (this option has no error reply) | export size and flags, then transmission |
 | `NBD_OPT_ABORT` | `ACK`, close | `ACK`, close |
 | any other | `NBD_REP_ERR_TLS_REQD` | `NBD_REP_ERR_UNSUP` |
+
+A `ServePlain` connection starts in the state of the last column, except that
+`NBD_OPT_STARTTLS` is `NBD_REP_ERR_UNSUP`.
 
 **Client verification.** The TLS configuration asks for a client certificate
 and verifies it in `VerifyConnection`. That callback reads `Anchor.CAPool` for
@@ -363,11 +383,12 @@ to case.
 | no client certificate | TLS alert | `ErrClientCertificateRequired` |
 | chain does not verify against the anchor | TLS alert | `ErrClientCertificateUntrusted` |
 | anchor unreadable or empty | TLS alert | `ErrTrustAnchor` (wraps `trust.ErrAnchorUnavailable` / `ErrAnchorEmpty`) |
-| verified identity not a `diskless-nbd` node | TLS alert | `ErrUnknownIdentity` |
+| verified identity not a `diskless-nbd` node | TLS alert; `ServePlain` closes before the greeting | `ErrUnknownIdentity` |
+| `ServePlain`: `PeerIdentity` returns an error | closed before the greeting | `ErrPeerIdentity{Cause}` |
 | export name neither empty nor the identity | `NBD_REP_ERR_POLICY`; `EXPORT_NAME` closes | `ErrExportNotPermitted` |
 | volume cannot be created or opened | `NBD_REP_ERR_PLATFORM`; `EXPORT_NAME` closes | `ErrVolume` |
 | `STARTTLS` sent twice or with data, malformed `INFO`/`GO` data | `NBD_REP_ERR_INVALID` | `ErrProtocol` |
-| after TLS, an option the server does not know | `NBD_REP_ERR_UNSUP` | `ErrProtocol` |
+| after TLS or on a `ServePlain` connection, an option the server does not know | `NBD_REP_ERR_UNSUP` | `ErrProtocol` |
 | bad magic, oversized option, truncated message, `HandshakeTimeout` passed | closed | `ErrProtocol` |
 | any other handshake failure | closed | `ErrTLSHandshake` |
 
@@ -887,6 +908,11 @@ Every error in this feature is a typed struct or a package sentinel;
 | `ErrDuplicateIDevIDSerial{Model, Serial, Hostname, OtherHostname}` | Two nodes that keep their config's serial (not `diskless`) carry the same `tpm.idevid` model and serial |
 | `ErrEKCertConflict{Hostname}`, `ErrInvalidEKCert{Hostname, Cause}` | A node sets both `ek_cert` and `ek_cert_file`; its EK certificate cannot be read or parsed |
 | `ErrDisklessImageTarget{Hostname, BootModel}` | A diskless node's merged config keeps `install-target: image` |
+| `ErrInvalidStateVolume{Hostname, Field, Value, Reason}` | A `storage.state_volume` size that is missing, negative, out of range, not a whole number or no multiple of 512 |
+| `ErrUnknownStorageKey{Hostname, Key}` | A key under `nodes[].storage` or its `state_volume` that means nothing, such as a mistyped one |
+| `ErrStateVolumeBootModel{Hostname, BootModel}` | `storage.state_volume` on a node that is not `boot_model: diskless` |
+| `ErrStateVolumeNBDNotBuilt{Hostname}` | `storage.state_volume` in a binary built without the `nbd` tag; wraps `disklessroot.ErrNBDNotBuilt` |
+| `ErrStateVolumeNotServed{Hostname}` | A valid `storage.state_volume`: nothing serves it yet. Checked last |
 | `ErrInvalidControlPlaneCount{Count}` | Count is 0, 2, or even |
 | `ErrInvalidBootMethod{Hostname, Value}` | `boot_method` is neither `pxe` nor `virtual-media` |
 | `ErrVirtualMediaRequiresBMC{Hostname}` | `virtual-media` without `bmc_address` |
@@ -1063,7 +1089,7 @@ rather than silently ignored.
 | `deployer.known_hosts_path` | string | — | **Required in practice**: SSH fails closed without it |
 | `deployer.container_runtime` | string | `docker` | Applied by `DeployConfig.ApplyDefaults` |
 | `deployer.container_image` | string | — | Empty means Phase 2 is skipped entirely |
-| `deployer.data_dir` | string | `/tmp/bootstrap` | `DefaultDeployerDataDir` |
+| `deployer.data_dir` | string | `/tmp/bootstrap` | `DefaultDeployerDataDir`. Must be an absolute host path (`deployer.ErrInvalidDeployConfig` at load): the container runtime takes a relative one for a volume name |
 | `deployer.redeploy_mode` | string | `if-stale` | `always`, `if-stale`, `never`; unrecognised values normalise to `if-stale` |
 | `deployer.smb_host` | string | `deployer.host` | The address the BMC uses for the SMB share; also preferred for the install-log base URL |
 | `deployer.bootstrap_interface` | string | container default `eth0` | Sets `BOOTSTRAP_INTERFACE` |
@@ -1086,6 +1112,7 @@ rather than silently ignored.
 | `switch.vendor` | string | **required** with `switch` | `cisco-nexus`, or `noop` or `memory`, which both configure nothing in this phase; anything else fails the switch phase with `switchmgmt.ErrUnsupportedVendor` |
 | `switch.host`, `switch.user`, `switch.ssh_key` | string | — | The switch's SSH address, user and private key; `cisco-nexus` requires all three |
 | `switch.known_hosts_path` | string | — | The pinned SSH host keys. **Required** for `cisco-nexus`: switch SSH fails closed without it |
+| `switch.transport` | string | `ssh` | Name of the transport that reaches the switch. `ssh` is the only one that ships; an unknown name is refused when the configuration is checked (`transport.ErrUnknownTransport`) |
 | `switch.port_assignments[]` | list | — | `{port, class, description}`; `class` is a `zone.PortClass` the plan can realise (`ErrSwitchPortClass` otherwise) |
 | `platform.domain` | string | **required** | |
 | `platform.internal_domain`, `hostmaster`, `tenant_id`, `environment` | string | — | Injected into merged device configs, with `platform.domain`: `hostmaster`, `tenant_id` (as `tenant-id`) and `environment` replace the template's value when set. `internal_domain` joins the DNS search list and becomes `quicbaas.spiffe-trust-domain`, and the seeder creates the `quicbaas:` section when the role template has none: platformd rejects at load an embedded-server config without the key ([daemon configuration](../daemon/configuration.md#required-keys-at-load)) |
@@ -1109,6 +1136,7 @@ rather than silently ignored.
 | `nodes[].architecture` | string | `aarch64` for a Pi, else `x86_64` | `x86_64` or `aarch64`; a Pi must be `aarch64` (`EffectiveArchitecture`) |
 | `nodes[].serial` | string | — | Pi only: up to eight hex digits, the bootloader's serial; names the node's per-device TFTP directory |
 | `nodes[].boot_model` | string | `sd` for a Pi, empty for a generic server | `sd` for Pi SD-card install, or `diskless` for a stateless node whose root comes from the media set's squashfs+verity artifacts; carried per MAC in the container manifest, and its device script adds `platform_boot_model=diskless` (`ErrDisklessUnavailable` when the set has no diskless root); or, on a Pi only, `diskless-nbd` for a root exported by the boot server over NBD-over-TLS, whose device script adds `platform_boot_model=diskless-nbd` and `platform_nbd_server` (the export server's address; `ErrNBDServerAddress` when none is dialable) to the set's installer arguments |
+| `nodes[].storage.state_volume` | object | — (no state volume) | Only with `boot_model: diskless`: the volume that keeps the node's state over a restart. `size` is **required**, in bytes, a multiple of 512; `class` is the storage class, empty for the default one. Carried per MAC in the container manifest. **Refused until volumes are served**: a valid setting is `ErrStateVolumeNotServed` |
 | `nodes[].interfaces` | list | — | Authoritative for `network.interfaces` |
 | `nodes[].overrides`, `nodes[].overrides_file` | map / path | — | File merged first, inline wins; the per-node place for addresses (`network.platform-vrf.address`, `network.vlans`, `network.bonds`), which no two nodes may share |
 | `nodes[].ek_cert`, `nodes[].ek_cert_file` | string | — | The PEM endorsement-key certificate of the node's TPM, inline or as a file path relative to `bootstrap.yaml`. Both on one node is `ErrEKCertConflict`; an inline value that does not parse is `ErrInvalidEKCert`. The seeder pins it on the node's profile (§7 item 8) |
@@ -1169,9 +1197,9 @@ entrypoint consumes `BOOTSTRAP_INTERFACE`, `BOOTSTRAP_SERVER_IP`,
 `BOOTSTRAP_DHCP_START`, `BOOTSTRAP_DHCP_END`, `BOOTSTRAP_GATEWAY`,
 `BOOTSTRAP_NO_ROUTER`, `BOOTSTRAP_DNS`, `BOOTSTRAP_APK_MIRROR`, the optional
 `BOOTSTRAP_BIND_HOST`, and — for a netboot media build — `BOOTSTRAP_TFTP_DIR`,
-`BOOTSTRAP_ARM64_IPXE` and `BOOTSTRAP_PROXY_DHCP`, all set from the deployer
+`BOOTSTRAP_ARM64_IPXE`, `BOOTSTRAP_X86_64_IPXE` and `BOOTSTRAP_PROXY_DHCP`, all set from the deployer
 block. `BOOTSTRAP_ALPINE_VERSION` (default `3.22.2`) has no `bootstrap.yaml` key. The image's `pxeboot-env.sh`, sourced by the entrypoint, applies the
-defaults and assembles the gateway and the optional four into one
+defaults and assembles the gateway and the optional five into one
 `BOOTSTRAP_PXEBOOT_ARGS`, since an unset supervisord `%(ENV_*)s` would leave a
 bare flag; under `BOOTSTRAP_NO_ROUTER=true` it passes no `--dhcp-gateway`, and
 pxeboot then sends no router option. The NBD export server's `BOOTSTRAP_NBD_*` variables join

@@ -192,3 +192,8 @@ func TestNewProbeCommand_RPiHTTP(t *testing.T) {
 	var invalid *ErrProbeInvalidFlag
 	assert.ErrorAs(t, cmd.Execute(), &invalid)
 }
+
+func TestTargetSoCSuffix(t *testing.T) {
+	assert.Equal(t, "", targetSoCSuffix(""))
+	assert.Equal(t, ", target-soc bcm2711", targetSoCSuffix("bcm2711"))
+}

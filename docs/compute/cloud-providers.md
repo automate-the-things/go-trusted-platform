@@ -1,6 +1,6 @@
 # Cloud Compute Providers
 
-> **Status: REFERENCE** · Last verified: 2026-12-27
+> **Status: REFERENCE** · Last verified: 2026-12-31
 > The cloud compute providers: build tags, capabilities, attestation and configuration.
 
 The compute module manages TPM-enabled instances on local and cloud backends
@@ -207,6 +207,151 @@ verifier built on `pkg/attestation/vm`.
 > **Network interface.** The create request names no network interface, and the
 > `azure` configuration has no key for one. `AttachNetwork` adds an existing NIC
 > to a VM by its resource ID.
+
+## Instance suitability
+
+This section says which cloud instances can give the evidence that a policy for a
+confidential class asks for, and which give only a virtual TPM of the provider.
+
+**The platform does not apply this rule yet.** The backends on this page launch
+NitroTPM, Shielded VM and Trusted Launch instances only. None of them asks the
+provider for SEV-SNP or TDX, nothing appraises an SEV-SNP report or a TDX quote,
+and no manifest names a platform class. The rows `cloud-confidential-class`,
+`cloud-node-image`, `sev-snp`, `tdx` and `confidential-node` of
+[SPEC.md](../SPEC.md) plan it. The `vm` evidence policy already has the check for
+a confidential class, but nothing on the platform supplies the appraised class to
+it ([TDX architecture](../tdx/architecture.md#the-confidential-vm-decision)).
+
+The facts about the providers come from the public pages named under each table.
+**TBC** marks what no primary source confirmed. Families, sizes and regions
+change: read the provider's current page before you choose an instance.
+
+### The rule
+
+| Tier | Condition | What the manifest may say (planned) |
+|---|---|---|
+| Confidential | The guest obtains a raw SEV-SNP report or TDX quote, and the verifier checks it against AMD's or Intel's chain | Platform class `sev-snp` or `tdx`; the firmware is named as the provider's |
+| Measured boot | Only a vTPM quote, or a document signed by the provider | Platform class `provider-vtpm`, endorsed by the provider; it never satisfies a policy that asks for a confidential class |
+| Unsuitable | No evidence (no UEFI and vTPM) | Not admitted as a node |
+
+- A token from a provider's attestation service is never evidence for the
+  platform's verifier.
+- No cloud lets a customer supply the firmware. The first measured stage is
+  always the provider's; on Azure it is Microsoft's paravisor (that Azure offers
+  no own firmware is TBC). The manifest is to say so in its trust boundary.
+- SEV without SNP is not a confidential class. The guest's memory is encrypted,
+  but the hypervisor can still read and modify the guest. See the
+  [threat model](../confidential-node/threat-model.md#1-tiers).
+
+### AWS instances
+
+| Family | Technology | Evidence in the guest | Own image / firmware | Tier |
+|---|---|---|---|---|
+| Nitro families with NitroTPM | vTPM, UEFI measured boot | TPM quote; the NitroTPM attestation document under the Nitro attestation PKI. The EK public key comes by API only; no EK certificate found (**TBC**) | Own UEFI image; PCR 0 and 1 are AWS constants. Firmware: no | Measured boot |
+| `m6a`, `c6a`, `r6a` with SEV-SNP, in the sizes AWS lists | AMD SEV-SNP (Milan) | Raw report from the guest device, signed by a VLEK that AMD issued to AWS (a VCEK on Dedicated Hosts). NitroTPM can be added and stays outside the SNP boundary (**TBC**: nothing binds it into the report) | Own image. The firmware is AWS's: its source is published, the build is reproducible and the launch measurement can be computed | Confidential |
+| AMD SEV without SNP; Intel TDX | Not offered (**TBC**: AWS documents SEV-SNP only) | None | Not applicable | Unsuitable |
+| Families that are not on the NitroTPM list, bare-metal sizes, and any instance on AWS Outposts, in a Local Zone or in a Wavelength Zone | No NitroTPM | None | Not applicable | Unsuitable |
+| Nitro Enclaves | Hypervisor-isolated enclave, no report signed by the processor vendor | Document signed under the Nitro PKI; debug mode gives all-zero PCRs | Own enclave image | Measured boot (provider-signed) |
+
+SEV-SNP is chosen at launch and cannot be combined with Nitro Enclaves. The `aws`
+backend does not launch Nitro Enclaves.
+
+Sources: [SEV-SNP](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/sev-snp.html),
+[SEV-SNP attestation](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/snp-attestation.html),
+[firmware source](https://github.com/aws/uefi),
+[NitroTPM requirements](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/enable-nitrotpm-prerequisites.html),
+[NitroTPM attestation document](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/nitrotpm-attestation-document-content.html),
+[its signing chain](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/nitrotpm-attestation-document-validate.html),
+[NitroTPM endorsement key](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/retrieve-ekpub.html),
+[Nitro Enclaves attestation](https://docs.aws.amazon.com/enclaves/latest/user/set-up-attestation.html).
+
+### Google Cloud instances
+
+| Family | Technology | Evidence in the guest | Own image / firmware | Tier |
+|---|---|---|---|---|
+| Shielded VM | vTPM, measured boot | TPM quote; EK and AK certificates from Google's CA (the field may be empty) | Own image. Firmware: no | Measured boot |
+| `n2d`, `c2d`, `c3d`, `c4d`, `g4-standard-48` with AMD SEV (no SNP) | AMD SEV | vTPM quote only, no hardware report | Own image | Measured boot (memory encrypted, not attestable to the vendor) |
+| `n2d` (Milan) with SEV-SNP | AMD SEV-SNP | Raw report, VCEK chain to AMD; Google publishes a signed reference measurement of its firmware | Own image; the firmware is Google's | Confidential |
+| `c3-standard` (Sapphire Rapids), `c4-standard` (Granite Rapids), `a3-highgpu-1g` (Sapphire Rapids) with TDX | Intel TDX | Raw TD quote, Intel chain; signed reference measurement of the firmware | Own image; the firmware is Google's | Confidential |
+| Bare-metal instances, except `a4x` and `c4a` (`a5x` has a vTPM; its Shielded VM support is **TBC**) | No Shielded VM | None | Not applicable | Unsuitable |
+
+The evidence of an attached GPU is not part of these tiers.
+
+Sources: [supported configurations](https://docs.cloud.google.com/confidential-computing/confidential-vm/docs/supported-configurations),
+[Confidential VM attestation](https://docs.cloud.google.com/confidential-computing/confidential-vm/docs/attestation),
+[firmware verification](https://docs.cloud.google.com/confidential-computing/confidential-vm/docs/verify-firmware),
+[Shielded VM](https://docs.cloud.google.com/compute/shielded-vm/docs/shielded-vm),
+[bare-metal instances](https://docs.cloud.google.com/compute/docs/instances/bare-metal-instances),
+[Shielded VM identity](https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/getShieldedInstanceIdentity),
+[EK and AK CA certificates](https://github.com/google/go-tpm-tools/tree/main/server/ca-certs).
+
+### Azure instances
+
+| Family | Technology | Evidence in the guest | Own image / firmware | Tier |
+|---|---|---|---|---|
+| Trusted Launch (generation 2) | vTPM, Secure Boot | TPM quote; the AK certificate chains to Microsoft's published Azure Virtual TPM root CA | Own image through the gallery. Firmware: no | Measured boot |
+| `DCasv5`, `DCadsv5`, `ECasv5`, `ECadsv5` and their v6 series; `NCCadsH100v5` | AMD SEV-SNP | Raw report read from a vTPM NV index. Its report data is the hash of runtime claims that hold the vTPM's attestation and endorsement public keys. VCEK chain from AMD. The vTPM runs inside the guest, in Microsoft's paravisor | Own image through the gallery, from a generation 2 image definition marked for confidential VMs, or one of Microsoft's qualified images. Own firmware not offered (**TBC**). Microsoft publishes the source of a paravisor, OpenHCL; a contributor to the project states that the build in Azure has some parts that are not published. That its measurement therefore cannot be reproduced from the source is **TBC** | Confidential, with Microsoft's paravisor in the trusted base |
+| `DCesv6`, `DCedsv6`, `ECesv6`, `ECedsv6` | Intel TDX (Emerald Rapids) | As above, but the NV index holds a TD report, which is not a signed quote. The guest sends the TD report to the instance metadata service, as Microsoft's attestation tool does, and gets the TD quote back; the quote chains to Intel through a PCK certificate | As above | Confidential, with the same caveat |
+| Generation 1 machines and the families without Trusted Launch or a confidential type | No vTPM | None | Not applicable | Unsuitable |
+
+Sources: [confidential VM options](https://learn.microsoft.com/en-us/azure/confidential-computing/virtual-machine-options),
+[guest attestation design](https://learn.microsoft.com/en-us/azure/confidential-computing/guest-attestation-confidential-virtual-machines-design),
+[vTPM in confidential VMs](https://learn.microsoft.com/en-us/azure/confidential-computing/virtual-tpms-in-azure-confidential-vm),
+[custom images for confidential VMs](https://learn.microsoft.com/en-us/azure/confidential-computing/how-to-create-custom-image-confidential-vm),
+[OpenHCL](https://openvmm.dev/guide/user_guide/openhcl.html),
+[a contributor's statement on the build in Azure](https://github.com/microsoft/openvmm/issues/181#issuecomment-7919279603),
+[TD quote request in Microsoft's attestation tool](https://github.com/Azure/cvm-attestation-tools/blob/main/cvm-attestation/src/imds_client.py),
+[Trusted Launch](https://learn.microsoft.com/en-us/azure/virtual-machines/trusted-launch),
+[Trusted Launch certificates](https://learn.microsoft.com/en-us/azure/virtual-machines/trusted-launch-faq#certificates).
+
+### What each shape offers
+
+The table says what the hardware and the provider make possible, not what the
+platform uses today.
+
+| Need | AWS SNP | Google SNP | Google TDX | Azure SNP / TDX | An own SEV-SNP host |
+|---|---|---|---|---|---|
+| Launch evidence signed by the processor vendor's chain | yes (VLEK; VCEK on Dedicated Hosts) | yes (VCEK) | yes | yes (VCEK; for TDX, a quote from the metadata service) | yes (VCEK) |
+| A launch register that the hardware or an in-guest vTPM keeps | no | no | yes (TDX runtime registers) | yes (paravisor vTPM, bound in the report) | yes (in-guest vTPM; planned, `in-guest-vtpm`) |
+| Reference values for the firmware | reproducible from published source | signed by Google | signed by Google | none published (**TBC**) | the operator's |
+| The node image in the vendor-signed measurement | no | no | into runtime registers | into the paravisor vTPM | yes (direct boot; planned, `measured-direct-boot`) |
+| Evidence about the physical host | TCB version; on a Dedicated Host also the processor identity (the VCEK is unique to the chip). Shared tenancy: **TBC** whether the report names the processor | **TBC** whether the report names the processor | none | SEV-SNP: **TBC** whether the report names the processor; TDX: none | full |
+
+The planned launch register is `tdx-rtmr` on TDX and `report-bound` on SEV-SNP.
+A `report-bound` register is kept by the node agent in the guest, and every
+SEV-SNP report binds its head, so it needs no vTPM. It is the planned register
+for AWS and Google SEV-SNP instances. On Azure, SPEC.md plans `report-bound` for
+SEV-SNP too, and the threat model also lists the paravisor's vTPM as a register,
+with the paravisor then in the reported trusted base. A provider's vTPM beside
+the guest, such as NitroTPM, is never the launch register of a confidential guest
+([threat model](../confidential-node/threat-model.md#3-the-measurement-register-by-platform)).
+
+### What can be proven without a confidential instance
+
+1. The verifier, against recorded evidence: the published fixtures of
+   `google/go-sev-guest`, `virtee/sev`, `google/go-tdx-guest` and
+   `google/go-tpm-tools`, with the collateral from AMD's key distribution service
+   and Intel's provisioning certification service. Whether each file was captured
+   on production hardware is **TBC**.
+2. Measured boot from end to end (event log, Secure Boot state, unified kernel
+   image, IMA, the launch register, key release to a TPM node) on QEMU with OVMF
+   and a software TPM. The results are fixtures, not claims about a provider.
+3. The planned class `provider-vtpm`, on instances with NitroTPM.
+
+The SEV-SNP and TDX launch paths cannot be emulated: no emulator produces a
+report signed by the processor vendor.
+
+### Not verified
+
+- Whether AWS issues an EK certificate for NitroTPM, and whether NitroTPM can be
+  bound into an SEV-SNP report.
+- Whether AWS offers Intel TDX: its documentation describes SEV-SNP only.
+- A list of the Shielded VM machine types: Google's page names only what is
+  excluded.
+- Whether the measurement of the paravisor build that Azure runs can be reproduced
+  from the published source, and whether Azure accepts a customer's firmware.
+- Whether a SEV-SNP report names the processor on AWS shared tenancy, on Google
+  Cloud or on Azure.
 
 ## Configuration
 

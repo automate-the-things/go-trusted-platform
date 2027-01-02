@@ -229,6 +229,14 @@ func serve(v *viper.Viper, logger *slog.Logger, signals <-chan os.Signal, sweep 
 		return err
 	}
 
+	// Held from before the first kernel change until everything has stopped:
+	// the clean-up step of a service must not run beside it.
+	unlock, err := lockHostedServices(cfg, logger)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	// A killed predecessor's hub and peers pass traffic past their leases
 	// until removed. When the WireGuard child does not launch, it never
 	// removes them, so the start does, before deciding what launches
@@ -263,6 +271,16 @@ func serve(v *viper.Viper, logger *slog.Logger, signals <-chan os.Signal, sweep 
 	// The OVS runtime (when assembled) holds a live OVSDB connection;
 	// release it on every exit path, after gw.Stop has removed flows.
 	defer closeGatewayRuntime(gw, logger)
+
+	// The supervisor says whether BGP is configured when no routing process
+	// answers, so it answers from the start.
+	if supervisor != nil {
+		stopConfiguration, err := supervisor.ServeConfiguration(gw, cfg.Process.PlatformUIDs)
+		if err != nil {
+			return err
+		}
+		defer stopConfiguration()
+	}
 
 	// Assemble the control-plane telemetry reporter before starting
 	// services so configuration errors surface before the datapath is

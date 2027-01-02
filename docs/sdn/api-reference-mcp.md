@@ -76,9 +76,26 @@ misspelt `mtch`, or a `flow` wrapper).
 The flow, VLAN and port-statistics tools call the same `SDNService` as gRPC,
 so they answer what gRPC answers and fail with its error class: `NotFound`
 for an unknown bridge, port, flow or VLAN, `InvalidArgument` for a missing
-bridge or a VLAN ID outside 1–4095. SDN objects carry no tenant on any
+bridge or a VLAN ID that is no whole number from 1 to 4095. SDN objects carry no tenant on any
 transport: every caller holding the scope sees and changes every bridge's
 flows and VLANs.
+
+### Topology
+
+| Tool | Scope | Description |
+|------|-------|-------------|
+| `sdn_get_topology` | `sdn:read` | Get each host's bridges, the ports of each bridge, and the links between bridges and between hosts |
+
+The arguments are the gRPC `GetNetworkTopologyRequest` under its proto field
+names: an optional `pagination` with `page`, `page_size`, `sort_by` (`id` or
+`name`) and `ascending`. The page is of hosts, and without `page_size` the tool
+answers every host. The result is the gRPC `GetNetworkTopologyResponse` in the
+same form: `{"topology": {"hosts": [...], "links": [...], "pagination": {...}}}`.
+
+A host whose record is more than 90 seconds old is listed as not answering, with
+what it last had. A tenant's caller gets only its own ports, with their bridges
+and hosts. The fields and what each caller gets are in
+[api.md](api.md#network-topology).
 
 ### Policies
 

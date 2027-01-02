@@ -133,6 +133,7 @@ func disklessOptions(t *testing.T, rec *disklessRunner, asm *fakeAssemble) Diskl
 		Runner:          rec.run,
 		assemble:        asm.assemble,
 		allocateLoop:    func() (string, error) { return testLoop, nil },
+		bootParts:       fakeBootParts,
 	}
 }
 

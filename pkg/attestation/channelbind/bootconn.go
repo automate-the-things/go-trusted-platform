@@ -14,10 +14,10 @@
 package channelbind
 
 // This half of the package is the server's per-connection record for boot
-// delivery (owner ruling 369 d): on the boot path the TLS 1.3 exporter of the
-// carrying connection is the verifier-supplied fresh nonce, which holds only
-// while the connection carries at most one delivery and the quote is verified
-// within a time limit of the handshake. Every transport that serves boot
+// delivery. On the boot path the TLS 1.3 exporter of the carrying connection
+// is the verifier-supplied fresh nonce, which holds only while the connection
+// carries at most one delivery and the quote is verified within a time limit
+// of the handshake. Every transport that serves boot
 // delivery attaches a BootConn to its connection context; a delivery claims
 // it before its first check, and a request with no record is refused.
 

@@ -15,7 +15,6 @@ package main
 
 import (
 	"log/slog"
-	"strings"
 
 	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -427,19 +426,8 @@ func parseBundleMode(input string) (platformv1.BundleMode, error) {
 		return platformv1.BundleMode_BUNDLE_MODE_UNSPECIFIED, nil
 	}
 
-	upper := strings.ToUpper(input)
-
-	if val, ok := platformv1.BundleMode_value[upper]; ok {
-		return platformv1.BundleMode(val), nil
-	}
-
-	prefixed := "BUNDLE_MODE_" + upper
-	if val, ok := platformv1.BundleMode_value[prefixed]; ok {
-		return platformv1.BundleMode(val), nil
-	}
-
-	return platformv1.BundleMode_BUNDLE_MODE_UNSPECIFIED,
-		&InvalidBundleModeError{Input: input}
+	return parseEnum[platformv1.BundleMode](input, platformv1.BundleMode_value, "BUNDLE_MODE_",
+		&InvalidBundleModeError{Input: input})
 }
 
 // parseEKAlgorithm converts an EK algorithm string to the protobuf enum.
@@ -450,17 +438,6 @@ func parseEKAlgorithm(input string) (platformv1.EKAlgorithm, error) {
 		return platformv1.EKAlgorithm_EK_ALGORITHM_UNSPECIFIED, nil
 	}
 
-	upper := strings.ToUpper(input)
-
-	if val, ok := platformv1.EKAlgorithm_value[upper]; ok {
-		return platformv1.EKAlgorithm(val), nil
-	}
-
-	prefixed := "EK_ALGORITHM_" + upper
-	if val, ok := platformv1.EKAlgorithm_value[prefixed]; ok {
-		return platformv1.EKAlgorithm(val), nil
-	}
-
-	return platformv1.EKAlgorithm_EK_ALGORITHM_UNSPECIFIED,
-		&InvalidEKAlgorithmError{Input: input}
+	return parseEnum[platformv1.EKAlgorithm](input, platformv1.EKAlgorithm_value, "EK_ALGORITHM_",
+		&InvalidEKAlgorithmError{Input: input})
 }

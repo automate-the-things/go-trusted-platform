@@ -48,6 +48,7 @@ switches:
     vendor: memory
     ssh_key: /etc/platform/switch.key
     known_hosts_path: /etc/platform/known_hosts
+    transport: ssh
     vlans:
       - id: 10
         name: mgmt
@@ -69,6 +70,7 @@ switches:
 	assert.Equal(t, switchmgmt.VendorMemory, c.Vendor)
 	assert.Equal(t, "/etc/platform/switch.key", c.SSHKey)
 	assert.Equal(t, "/etc/platform/known_hosts", c.KnownHostsPath)
+	assert.Equal(t, "ssh", c.Transport)
 	require.Len(t, c.VLANs, 1)
 	assert.Equal(t, "192.0.2.0/24", c.VLANs[0].Subnet)
 	require.Len(t, c.Ports, 2)

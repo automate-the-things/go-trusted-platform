@@ -198,6 +198,8 @@ type DHCPServer struct {
 	connFactory PacketConnFactory
 	allocator   IPAllocator // Optional IPAM-backed allocator
 	clk         clock
+	// hostname names the device behind a MAC address, "" for an unknown one.
+	hostname func(mac string) string
 }
 
 // now reads the current time through the server's clock, falling back to the
@@ -277,6 +279,37 @@ func (s *DHCPServer) GetAllocator() IPAllocator {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.allocator
+}
+
+// SetHostnameLookup sets the function that names the device behind a MAC
+// address, "" for one it does not know. A named device gets its name in
+// option 12 with its lease.
+func (s *DHCPServer) SetHostnameLookup(lookup func(mac string) string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.hostname = lookup
+}
+
+// SetDHCPHostnameLookup sets the hostname lookup of the server's DHCP server.
+// It does nothing on a server that runs none.
+func (s *Server) SetDHCPHostnameLookup(lookup func(mac string) string) {
+	if s.dhcpServer != nil {
+		s.dhcpServer.SetHostnameLookup(lookup)
+	}
+}
+
+// addHostname names a known device in option 12. The name is for display on
+// the device; nothing here or there takes it as an identity.
+func (s *DHCPServer) addHostname(reply, req *dhcpv4.DHCPv4) {
+	s.mu.RLock()
+	lookup := s.hostname
+	s.mu.RUnlock()
+	if lookup == nil {
+		return
+	}
+	if name := lookup(req.ClientHWAddr.String()); name != "" {
+		reply.UpdateOption(dhcpv4.OptHostName(name))
+	}
 }
 
 // Start starts the DHCP server.
@@ -424,6 +457,8 @@ func (s *DHCPServer) handleDiscover(conn net.PacketConn, peer net.Addr, req *dhc
 		offer.UpdateOption(dhcpv4.OptDNS(s.config.DNSServers...))
 	}
 
+	s.addHostname(offer, req)
+
 	// Add PXE-specific options
 	s.addPXEOptions(offer, req, clientArch, isIPXE)
 
@@ -493,6 +528,8 @@ func (s *DHCPServer) handleRequest(conn net.PacketConn, peer net.Addr, req *dhcp
 	if len(s.config.DNSServers) > 0 {
 		ack.UpdateOption(dhcpv4.OptDNS(s.config.DNSServers...))
 	}
+
+	s.addHostname(ack, req)
 
 	// Add PXE-specific options
 	s.addPXEOptions(ack, req, clientArch, isIPXE)
@@ -854,57 +891,9 @@ func (s *DHCPServer) confirmLease(mac net.HardwareAddr, requestedIP net.IP) (net
 
 // findAvailableIP finds an available IP address in the configured range.
 func (s *DHCPServer) findAvailableIP() net.IP {
-	// Start from nextIP
-	current := make(net.IP, len(s.nextIP))
-	copy(current, s.nextIP)
-
-	// Search for available IP
-	for compareIPs(current, s.config.RangeEnd) <= 0 {
-		// Check if IP is in use
-		inUse := false
-		for _, l := range s.leases {
-			if l.IP.Equal(current) && s.now().Before(l.ExpiresAt) {
-				inUse = true
-				break
-			}
-		}
-
-		if !inUse {
-			// Found available IP, update nextIP for next search
-			s.nextIP = incrementIP(current)
-			if compareIPs(s.nextIP, s.config.RangeEnd) > 0 {
-				s.nextIP = make(net.IP, len(s.config.RangeStart))
-				copy(s.nextIP, s.config.RangeStart)
-			}
-			return current
-		}
-
-		current = incrementIP(current)
-	}
-
-	// Wrap around to start of range
-	current = make(net.IP, len(s.config.RangeStart))
-	copy(current, s.config.RangeStart)
-
-	for compareIPs(current, s.nextIP) < 0 {
-		// Check if IP is in use
-		inUse := false
-		for _, l := range s.leases {
-			if l.IP.Equal(current) && s.now().Before(l.ExpiresAt) {
-				inUse = true
-				break
-			}
-		}
-
-		if !inUse {
-			s.nextIP = incrementIP(current)
-			return current
-		}
-
-		current = incrementIP(current)
-	}
-
-	return nil
+	ip, next := scanAvailableIP(s.nextIP, s.config.RangeStart, s.config.RangeEnd, s.leases, s.now())
+	s.nextIP = next
+	return ip
 }
 
 // incrementIP increments an IP address by 1.

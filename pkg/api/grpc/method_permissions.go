@@ -713,6 +713,7 @@ func buildGRPCMethodPermissions() map[string]string {
 		"/platform.v1.BMCService/GetBootDevice":         scope(bmc, read),
 		"/platform.v1.BMCService/VirtualMediaStatus":    scope(bmc, read),
 		"/platform.v1.BMCService/GetSensors":            scope(bmc, read),
+		"/platform.v1.BMCService/DiscoverMACs":          scope(bmc, read),
 		"/platform.v1.BMCService/GetSystemInfo":         scope(bmc, read),
 		"/platform.v1.BMCService/ListUsers":             scope(bmc, read),
 		"/platform.v1.BMCService/GetWebCertificate":     scope(bmc, read),
@@ -734,6 +735,9 @@ func buildGRPCMethodPermissions() map[string]string {
 		"/platform.v1.BMCService/DisableUser":           scope(bmc, admin),
 		"/platform.v1.BMCService/SetUserPrivilege":      scope(bmc, admin),
 		"/platform.v1.BMCService/Provision":             scope(bmc, admin),
+		// The console confers what the machine's own console confers, so it
+		// has a permission of its own that no other one implies.
+		"/platform.v1.BMCService/AttachConsole": scope(bmc, "console"),
 
 		// ---------------------------------------------------------------------
 		// Barrier (BarrierService). The barrier lifecycle is go-qrdb's seal
@@ -778,6 +782,7 @@ func buildGRPCMethodPermissions() map[string]string {
 		"/platform.v1.ComputeService/GetContainer":        scope(container, read),
 		"/platform.v1.ComputeService/ListContainers":      scope(container, read),
 		"/platform.v1.ComputeService/GetContainerLogs":    scope(container, read),
+		"/platform.v1.ComputeService/ReadContainerLogs":   scope(container, read),
 		"/platform.v1.ComputeService/GetContainerMetrics": scope(container, read),
 		"/platform.v1.ComputeService/ExecContainer":       scope(container, write),
 		"/platform.v1.ComputeService/AttachContainer":     scope(container, write),
@@ -793,6 +798,7 @@ func buildGRPCMethodPermissions() map[string]string {
 		"/platform.v1.ComputeService/GetVM":               scope(vm, read),
 		"/platform.v1.ComputeService/ListVMs":             scope(vm, read),
 		"/platform.v1.ComputeService/GetVMLogs":           scope(vm, read),
+		"/platform.v1.ComputeService/ReadVMLogs":          scope(vm, read),
 		"/platform.v1.ComputeService/GetVMMetrics":        scope(vm, read),
 		"/platform.v1.ComputeService/AttachDisk":          scope(vm, write),
 		"/platform.v1.ComputeService/DetachDisk":          scope(vm, write),
@@ -859,6 +865,7 @@ func buildGRPCMethodPermissions() map[string]string {
 		"/platform.v1.IDevIDService/GetIAKCertificate":        scope(idevid, read),
 		"/platform.v1.IDevIDService/GetIAKInfo":               scope(idevid, read),
 		"/platform.v1.IDevIDService/GetIDevIDCertificate":     scope(idevid, read),
+		"/platform.v1.IDevIDService/GetIDevIDChain":           scope(idevid, read),
 		"/platform.v1.IDevIDService/GetIDevIDInfo":            scope(idevid, read),
 		"/platform.v1.IDevIDService/HasIAK":                   scope(idevid, read),
 		"/platform.v1.IDevIDService/HasIDevID":                scope(idevid, read),

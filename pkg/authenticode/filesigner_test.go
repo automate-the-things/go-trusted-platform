@@ -23,8 +23,10 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/pem"
 	"io"
+	"io/fs"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -282,4 +284,85 @@ func TestNewVerifier(t *testing.T) {
 	assert.Error(t, verifier.Verify(bytes.NewReader(pe)), "an unsigned PE does not verify")
 	assert.ErrorIs(t, verifier.Sign(bytes.NewReader(pe), &bytes.Buffer{}), ErrNoSigningKey)
 	assert.Nil(t, verifier.(*Signer).Public())
+}
+
+func TestCov964FileErrorsWrapTheirCause(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing.pem")
+
+	_, keyErr := LoadPrivateKeyPEM(missing)
+	var kfe *KeyFileError
+	require.ErrorAs(t, keyErr, &kfe)
+	assert.Equal(t, KeyFileRead, kfe.Stage)
+	assert.Contains(t, kfe.Error(), "authenticode: read private key "+missing)
+	assert.ErrorIs(t, keyErr, fs.ErrNotExist)
+
+	_, certErr := LoadCertificate(missing)
+	var cfe *CertFileError
+	require.ErrorAs(t, certErr, &cfe)
+	assert.Equal(t, KeyFileRead, cfe.Stage)
+	assert.Contains(t, cfe.Error(), "authenticode: read certificate "+missing)
+	assert.ErrorIs(t, certErr, fs.ErrNotExist)
+}
+
+func TestCov964KeyCertMismatchAndSignerNotFound(t *testing.T) {
+	key, _ := cov964Certificate(t, 1)
+	_, otherCert := cov964Certificate(t, 2)
+
+	signer, err := NewCryptoSigner(context.Background(), key, otherCert, nil)
+	assert.Nil(t, signer)
+	var mismatch *KeyCertMismatchError
+	require.ErrorAs(t, err, &mismatch)
+	assert.Equal(t, "authenticode: the certificate's public key does not match the signing key", mismatch.Error())
+
+	cert, err := signerCertificate([]*x509.Certificate{otherCert}, issuerAndSerial{
+		IssuerName:   asn1.RawValue{FullBytes: otherCert.RawIssuer},
+		SerialNumber: big.NewInt(964),
+	})
+	assert.Nil(t, cert)
+	var notFound *ErrSignerCertificateNotFound
+	require.ErrorAs(t, err, &notFound)
+	assert.Equal(t, "no certificate matches the signer's issuer and serial number 964", notFound.Error())
+}
+
+func TestCov964SignerBackendServesOnlyItsKey(t *testing.T) {
+	key, _ := cov964Certificate(t, 1)
+	backend := &signerBackend{signer: key}
+	ctx := context.Background()
+
+	assert.Equal(t, "crypto-signer", string(backend.Type()))
+	caps := backend.Capabilities()
+	assert.True(t, caps.Keys)
+	assert.True(t, caps.Signing)
+
+	got, err := backend.GetKey(ctx, nil)
+	require.NoError(t, err)
+	assert.Same(t, key, got)
+
+	keys, err := backend.ListKeys(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, keys)
+	assert.NoError(t, backend.Close())
+
+	generated, err := backend.GenerateKey(ctx, nil)
+	assert.Nil(t, generated)
+	decrypter, decErr := backend.Decrypter(ctx, nil)
+	assert.Nil(t, decrypter)
+
+	refusals := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{name: "GenerateKey", err: err, want: "crypto-signer backend: keys are not generated here"},
+		{name: "DeleteKey", err: backend.DeleteKey(ctx, nil), want: "crypto-signer backend: keys are not deleted here"},
+		{name: "Decrypter", err: decErr, want: "crypto-signer backend: decryption is not offered"},
+		{name: "RotateKey", err: backend.RotateKey(ctx, nil), want: "crypto-signer backend: keys are not rotated here"},
+	}
+	for _, tc := range refusals {
+		t.Run(tc.name, func(t *testing.T) {
+			var msgErr *MessageError
+			require.ErrorAs(t, tc.err, &msgErr)
+			assert.Equal(t, tc.want, msgErr.Msg)
+		})
+	}
 }

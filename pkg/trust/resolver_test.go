@@ -29,7 +29,9 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -550,5 +552,108 @@ func TestAllowlist_PlatformCA_IsNotAStrategy(t *testing.T) {
 		if err := cfg.Validate(); !errors.As(err, &notAllowed) {
 			t.Errorf("class %q: expected ErrStrategyNotAllowed for platform-ca, got %v", class, err)
 		}
+	}
+}
+
+// memTOFUPinStore is an in-memory TOFUPinStore keyed by host and port.
+type memTOFUPinStore struct {
+	mu   sync.Mutex
+	pins map[string]*TOFUPin
+}
+
+// errMemPinNotFound is returned by memTOFUPinStore.Get on a miss.
+type errMemPinNotFound struct{}
+
+func (errMemPinNotFound) Error() string { return "trust test: tofu pin not found" }
+
+func newMemTOFUPinStore() *memTOFUPinStore {
+	return &memTOFUPinStore{pins: map[string]*TOFUPin{}}
+}
+
+func memPinKey(host string, port int) string {
+	return host + ":" + strconv.Itoa(port)
+}
+
+func (s *memTOFUPinStore) Get(_ context.Context, host string, port int) (*TOFUPin, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pin, ok := s.pins[memPinKey(host, port)]
+	if !ok {
+		return nil, errMemPinNotFound{}
+	}
+	return pin, nil
+}
+
+func (s *memTOFUPinStore) Put(_ context.Context, pin *TOFUPin) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pins[memPinKey(pin.Host, pin.Port)] = pin
+	return nil
+}
+
+func (s *memTOFUPinStore) Delete(_ context.Context, host string, port int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.pins, memPinKey(host, port))
+	return nil
+}
+
+func (s *memTOFUPinStore) List(_ context.Context) ([]*TOFUPin, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]*TOFUPin, 0, len(s.pins))
+	for _, pin := range s.pins {
+		out = append(out, pin)
+	}
+	return out, nil
+}
+
+// TestNewResolver_TOFUOptions proves WithTOFUPinStore satisfies the tofu
+// pin-store requirement on both classes, alone and together with
+// WithTOFUConfirmFunc, while a confirm function on its own does not.
+func TestNewResolver_TOFUOptions(t *testing.T) {
+	confirm := func(context.Context, *TOFUPin) error { return nil }
+	tests := []struct {
+		name    string
+		cfg     *Config
+		opts    []Option
+		wantErr bool
+	}{
+		{
+			name: "bmc tofu with pin store",
+			cfg:  &Config{BMC: &ScopeConfig{Strategies: []Strategy{StrategyTOFU}}},
+			opts: []Option{WithTOFUPinStore(newMemTOFUPinStore())},
+		},
+		{
+			name: "bootstrap tofu with pin store and confirm func",
+			cfg: &Config{Bootstrap: &ScopeConfig{
+				Strategies: []Strategy{StrategyTOFU},
+				ServerURL:  "https://cp.example.com:8443",
+			}},
+			opts: []Option{WithTOFUPinStore(newMemTOFUPinStore()), WithTOFUConfirmFunc(confirm)},
+		},
+		{
+			name:    "bmc tofu with confirm func only",
+			cfg:     &Config{BMC: &ScopeConfig{Strategies: []Strategy{StrategyTOFU}}},
+			opts:    []Option{WithTOFUConfirmFunc(confirm)},
+			wantErr: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r, err := NewResolver(tt.cfg, testLogger(), tt.opts...)
+			if tt.wantErr {
+				if !errors.Is(err, ErrTOFUPinStoreRequired{}) {
+					t.Fatalf("expected ErrTOFUPinStoreRequired, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("NewResolver: %v", err)
+			}
+			if r == nil {
+				t.Fatal("NewResolver returned a nil resolver without an error")
+			}
+		})
 	}
 }

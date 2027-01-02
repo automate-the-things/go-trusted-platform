@@ -15,6 +15,7 @@ package platform
 
 import (
 	"context"
+	"errors"
 	"os"
 	"sync"
 
@@ -105,6 +106,13 @@ type Client interface {
 
 	// Health check
 	Ping(ctx context.Context) error
+
+	// Capabilities returns the list the server serves at
+	// GET /api/v1/capabilities, unchanged: every service and every
+	// operation, the disabled ones included with their reason. The server
+	// serves the list over REST only; on any other transport the call
+	// returns ErrCapabilitiesUnsupported.
+	Capabilities(ctx context.Context) ([]Capability, error)
 }
 
 // ServiceClients holds all the gRPC service client interfaces.
@@ -172,7 +180,8 @@ func NewClient(ctx context.Context, opts ...Option) (Client, error) {
 }
 
 // Connect attempts to connect to the daemon using available protocols.
-// It tries protocols in priority order: Unix socket > gRPC > REST > QUIC > MCP.
+// It tries protocols in priority order: Unix socket > gRPC > REST > QUIC > MCP > Embedded.
+// Embedded is tried only when EmbeddedServices is set.
 // If OnlyProtocol is set, only that protocol is attempted.
 // If PreferredProtocol is set, that protocol is tried first.
 func Connect(ctx context.Context, opts *Options) (Client, error) {
@@ -229,7 +238,7 @@ func ConnectGRPC(ctx context.Context, opts *Options) (Client, error) {
 
 // buildProtocolOrder builds the list of protocols to try based on options.
 func buildProtocolOrder(opts *Options) []Protocol {
-	// Default order: Unix (if root) > gRPC > REST > QUIC > MCP
+	// Default order: Unix (if root) > gRPC > REST > QUIC > MCP > Embedded
 	var protocols []Protocol
 
 	// If preferred protocol is set, try it first
@@ -834,19 +843,18 @@ func (c *platformClient) QuicBaaS() (quicbaassdk.Client, error) {
 
 // Close closes the client connection, including the QuicBaaS SDK
 // connection when one was constructed. It may be called while other
-// goroutines use the client.
+// goroutines use the client. Both connections are closed even when one of
+// them fails, and the returned ErrCloseFailed carries every failure.
 func (c *platformClient) Close() error {
 	c.closeMu.Lock()
 	defer c.closeMu.Unlock()
 
+	var qErr, adapterErr error
+
 	// Close the QuicBaaS client first so its in-flight RPCs cancel
 	// before the platform adapter tears down.
 	if quicbaas := c.loadQuicBaaS(); quicbaas != nil {
-		if qErr := quicbaas.Close(); qErr != nil {
-			// Wrap with the platform protocol so consumers can match
-			// the close error with errors.As(ErrCloseFailed{}).
-			return ErrCloseFailed{Protocol: c.protocol, Err: qErr}
-		}
+		qErr = quicbaas.Close()
 		c.mu.Lock()
 		c.quicbaas = nil
 		c.mu.Unlock()
@@ -854,13 +862,17 @@ func (c *platformClient) Close() error {
 
 	// Close platform adapter
 	if c.adapter != nil {
-		if err := c.adapter.Close(); err != nil {
-			return ErrCloseFailed{Protocol: c.protocol, Err: err}
-		}
+		adapterErr = c.adapter.Close()
 	}
 	c.mu.Lock()
 	c.services = nil
 	c.mu.Unlock()
+
+	// Wrap with the platform protocol so consumers can match the close
+	// error with errors.As(ErrCloseFailed{}).
+	if err := errors.Join(qErr, adapterErr); err != nil {
+		return ErrCloseFailed{Protocol: c.protocol, Err: err}
+	}
 	return nil
 }
 

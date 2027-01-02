@@ -20,6 +20,8 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+
+	"github.com/stretchr/testify/require"
 )
 
 // TestRunPolicyCreate_ValidationErrors tests runPolicyCreate validation via command
@@ -626,5 +628,27 @@ func TestPolicyValidateCommand_AllFlags(t *testing.T) {
 		if flag.DefValue != ef.defaultValue {
 			t.Errorf("flag --%s default value = %q, want %q", ef.name, flag.DefValue, ef.defaultValue)
 		}
+	}
+}
+
+// TestRunPolicy964_UnreadableFile asserts the policy commands that take a
+// spec file report a read failure before calling the service.
+func TestRunPolicy964_UnreadableFile(t *testing.T) {
+	flags := startFakeIAM(t, &fakeIAMServer{})(cli.OutputFormatJSON)
+	missing := filepath.Join(t.TempDir(), "absent.yaml")
+
+	runs := map[string]func() error{
+		"create":   func() error { return runPolicyCreate(flags, "t1", "p1", "", 1, missing, "") },
+		"update":   func() error { return runPolicyUpdate(flags, "t1", "p1", "", 1, missing, "") },
+		"validate": func() error { return runPolicyValidate(flags, "t1", missing) },
+	}
+	for name, run := range runs {
+		t.Run(name, func(t *testing.T) {
+			err := run()
+			var wrapped *WrappedError
+			require.ErrorAs(t, err, &wrapped)
+			require.Equal(t, "failed to read policy file", wrapped.Msg)
+			require.ErrorIs(t, err, os.ErrNotExist)
+		})
 	}
 }

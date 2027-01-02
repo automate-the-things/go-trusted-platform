@@ -1649,7 +1649,9 @@ func (registry *HandlerRegistry) JWTService() *jwt.Service {
 	return registry.jwtService
 }
 
-func NewHandlerRegistry(ctx context.Context, params RegistryParams) RestHandlerRegistry {
+// NewHandlerRegistry returns the registry of the REST handlers of one web
+// service, or the error of the signer its session tokens need.
+func NewHandlerRegistry(ctx context.Context, params RegistryParams) (RestHandlerRegistry, error) {
 	jwtParams := jwt.ServiceParams{
 		Audience:   params.JWTAudience,
 		Expiration: params.JWTExpiration,
@@ -1659,12 +1661,12 @@ func NewHandlerRegistry(ctx context.Context, params RegistryParams) RestHandlerR
 	}
 	jwtService, err := jwt.NewService(ctx, jwtParams)
 	if err != nil {
-		params.Logger.FatalError(err)
+		return nil, &WrappedError{Msg: "failed to create the session token service", Err: err}
 	}
 	return &HandlerRegistry{
 		jwtService: jwtService,
 		params:     params,
-	}
+	}, nil
 }
 
 func (registry *HandlerRegistry) JSONWebTokenHandler() jwt.TokenHandler {
@@ -2009,8 +2011,8 @@ func (registry *HandlerRegistry) DeviceRestHandler() device.RestHandler {
 }
 
 // DeviceBootHandler returns the handler for a diskless node's per-boot
-// routes (#690), or nil when the device service, profile service, quote
-// verifier or CA is missing — the routes are then not registered.
+// routes (#690), or nil when the device service, profile service, boot
+// attestor or CA is missing — the routes are then not registered.
 func (registry *HandlerRegistry) DeviceBootHandler() device.BootHandler {
 	if registry.params.ServiceRegistry == nil || registry.params.DeviceServiceServer == nil || registry.params.CA == nil {
 		return nil
@@ -2020,7 +2022,11 @@ func (registry *HandlerRegistry) DeviceBootHandler() device.BootHandler {
 	if devices == nil || profiles == nil {
 		return nil
 	}
-	service := device.NewBootService(devices, profiles, registry.params.DeviceServiceServer, registry.params.CA)
+	attestor, ok := registry.params.DeviceServiceServer.(device.BootAttestor)
+	if !ok {
+		return nil
+	}
+	service := device.NewBootService(devices, profiles, attestor, registry.params.CA)
 	if service != nil && registry.params.WebServiceConfig != nil {
 		service.SetDeliverWindow(registry.params.WebServiceConfig.BootDeliverWindow)
 	}

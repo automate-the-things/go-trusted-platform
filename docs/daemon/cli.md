@@ -21,9 +21,11 @@ These hold for every `platformctl` verb unless a section below says otherwise.
 The root command sets `SilenceUsage`, so a failed verb prints only the error
 line, not its usage.
 
-**`--output json` is the parseable form.** The `table` renderer is for humans
-and its columns are not a stable interface. `-o` is validated before any verb
-runs:
+**`--output json` and `--output yaml` are the parseable forms.** Every verb that
+prints data takes both, and the YAML has the field names of the JSON. A verb
+that only reports the action it took, such as `context use`, prints the same
+text in every format. The `table` renderer is for humans and its columns are not
+a stable interface. `-o` is validated before any verb runs:
 
 ```
 $ platformctl -o xml version --client
@@ -369,7 +371,7 @@ daemon.
 | Verb | Args | Purpose |
 |---|---|---|
 | `context list` | none | Columns `CURRENT NAME TYPE PROTOCOL TARGET` |
-| `context current` | none | Name, type, protocol and target of the current context, with its TLS files; a token is shown as `***` |
+| `context current` | none | Name, type, protocol and target of the current context, with its TLS files; a token is shown as `***`, and as `token_set` in JSON and YAML |
 | `context use <name>` | exactly 1 | Make `<name>` current; `context not found: <name>` if absent |
 | `context add <name>` | exactly 1 | Add a context; **replaces** an existing one of the same name |
 | `context delete <name>` | exactly 1 | Remove it; clears `current_context` if it was current |
@@ -662,6 +664,13 @@ platform config key `barrier.seal_strategy`; no `platformd` flag sets it.
 platformd serve --enable-mtls
 platformd serve --enable-mtls --rest-bind-host 0.0.0.0 --grpc-bind-host 0.0.0.0
 platformd version
+```
+
+`platformd version` needs no running daemon. Its last line, `Build Tags:`,
+names the build tags of the binary, sorted and separated by spaces, or `none`:
+
+```
+Build Tags:		iam mcp rest
 ```
 
 #### Exit codes

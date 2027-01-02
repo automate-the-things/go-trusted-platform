@@ -16,11 +16,12 @@ package installer
 import (
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
-	"os/exec"
-	"strings"
+	"time"
 
 	"github.com/jeremyhahn/go-luks2/pkg/luks2"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/fido2"
 )
 
 // FIDO2Unlock handles FIDO2 security key unlock for LUKS
@@ -28,6 +29,9 @@ import (
 type FIDO2Unlock struct {
 	luksDevice string
 	debug      bool
+
+	// handler derives the key; nil opens the host's security key.
+	handler fido2.Handler
 }
 
 // NewFIDO2Unlock creates a new FIDO2 unlock handler
@@ -64,70 +68,79 @@ func (f *FIDO2Unlock) GetTokenInfo() (*FIDO2Token, error) {
 	return nil, &MessageError{Msg: "no FIDO2 token found in LUKS header"}
 }
 
-// DeriveKey derives the LUKS key using FIDO2 hmac-secret
+// DeriveKey derives the LUKS key from the credential, the salt and the relying
+// party in token. The caller clears the key.
 func (f *FIDO2Unlock) DeriveKey(ctx context.Context, token *FIDO2Token) ([]byte, error) {
-	// Detect FIDO2 device
-	listCmd := exec.Command("fido2-token", "-L")
-	output, err := listCmd.Output()
-	if err != nil {
-		return nil, &WrappedError{Msg: "failed to list FIDO2 devices", Err: err}
-	}
-
-	lines := strings.Split(strings.TrimSpace(string(output)), "\n")
-	if len(lines) == 0 || (len(lines) == 1 && lines[0] == "") {
-		return nil, &MessageError{Msg: "no FIDO2 devices detected"}
-	}
-
-	devicePath := strings.Split(lines[0], " ")[0]
-	devicePath = strings.TrimSuffix(devicePath, ":")
-
-	if f.debug {
-		fmt.Printf("Using FIDO2 device: %s\n", devicePath)
-	}
-
-	// Generate challenge (same as enrollment) using SHA-256
-	sha256Cmd := exec.Command("sh", "-c",
-		"echo -n 'luks-enrollment-challenge' | sha256sum | head -c 64 | xxd -r -p | base64 -w0")
-	challengeOutput, err := sha256Cmd.Output()
-	if err != nil {
-		return nil, &WrappedError{Msg: "failed to generate challenge", Err: err}
-	}
-	challengeB64 := strings.TrimSpace(string(challengeOutput))
-
-	// Derive HMAC-secret using stored credential ID and salt
 	fmt.Println("Touch your security key to unlock...")
+	return deriveFIDO2Key(ctx, f.handler, token)
+}
 
-	assertParams := fmt.Sprintf("%s\n%s\n%s\n%s\n",
-		challengeB64,
-		token.FIDO2RP,
-		token.FIDO2Credential,
-		token.FIDO2Salt,
-	)
-
-	assertCmd := exec.CommandContext(ctx, "fido2-assert", "-G", "-h", devicePath)
-	assertCmd.Stdin = strings.NewReader(assertParams)
-	assertOutput, err := assertCmd.Output()
-	if err != nil {
-		return nil, &WrappedError{Msg: "failed to get HMAC-secret", Err: err}
+// deriveFIDO2Key derives the key of a FIDO2 keyslot from its header token with
+// the call platformd and the initrd use, so each opens what another enrolled.
+// A nil handler opens the host's security key. The derivation asks for no user
+// verification, which is also what boot tries first.
+//
+// The SDK call takes no context: when ctx ends first the caller gets its
+// error, and a key derived after that is cleared.
+func deriveFIDO2Key(ctx context.Context, handler fido2.Handler, token *FIDO2Token) ([]byte, error) {
+	credentialID, err := decodeFIDO2Credential(token.FIDO2Credential)
+	if err != nil || len(credentialID) == 0 {
+		return nil, &FIDO2TokenInvalidError{Field: "credential"}
+	}
+	salt, err := base64.StdEncoding.DecodeString(token.FIDO2Salt)
+	if err != nil || len(salt) == 0 {
+		return nil, &FIDO2TokenInvalidError{Field: "salt"}
+	}
+	if token.FIDO2RP == "" {
+		return nil, &FIDO2TokenInvalidError{Field: "relying party"}
 	}
 
-	// Extract HMAC-secret (last line)
-	assertLines := strings.Split(strings.TrimSpace(string(assertOutput)), "\n")
-	if len(assertLines) == 0 {
-		return nil, &MessageError{Msg: "failed to extract HMAC-secret"}
-	}
-	hmacSecretB64 := assertLines[len(assertLines)-1]
-
-	hmacSecret, err := base64.StdEncoding.DecodeString(hmacSecretB64)
-	if err != nil {
-		return nil, &WrappedError{Msg: "failed to decode HMAC-secret", Err: err}
+	if handler == nil {
+		cfg := fido2.DefaultConfig
+		handler, err = fido2.NewHandler(&cfg, fido2.NewDefaultEnumerator())
+		if err != nil {
+			return nil, &WrappedError{Msg: "failed to open the FIDO2 handler", Err: err}
+		}
 	}
 
-	if len(hmacSecret) != 32 {
-		return nil, &MessageError{Msg: fmt.Sprintf("invalid HMAC-secret length: expected 32, got %d", len(hmacSecret))}
+	request := fido2.DefaultAuthenticationConfig(credentialID, salt)
+	request.RelyingPartyID = token.FIDO2RP
+	if deadline, ok := ctx.Deadline(); ok {
+		request.Timeout = time.Until(deadline)
 	}
 
-	return hmacSecret, nil
+	type derivation struct {
+		key []byte
+		err error
+	}
+	done := make(chan derivation)
+	go func() {
+		key, err := handler.UnlockWithKey(request)
+		select {
+		case done <- derivation{key: key, err: err}:
+		case <-ctx.Done():
+			clear(key)
+		}
+	}()
+
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case d := <-done:
+		if d.err != nil {
+			return nil, &WrappedError{Msg: "failed to derive the FIDO2 key", Err: d.err}
+		}
+		return d.key, nil
+	}
+}
+
+// decodeFIDO2Credential decodes a token's credential ID in the order the
+// initrd does: platformd records hex or base64, the installer base64.
+func decodeFIDO2Credential(s string) ([]byte, error) {
+	if b, err := hex.DecodeString(s); err == nil {
+		return b, nil
+	}
+	return base64.StdEncoding.DecodeString(s)
 }
 
 // Unlock opens the LUKS device using FIDO2 security key
@@ -147,6 +160,7 @@ func (f *FIDO2Unlock) Unlock(ctx context.Context, mappedName string) error {
 	if err != nil {
 		return err
 	}
+	defer clear(key)
 
 	// Open LUKS device using pure Go
 	if err := luks2.Unlock(f.luksDevice, key, mappedName); err != nil {
@@ -170,6 +184,7 @@ func (f *FIDO2Unlock) TestUnlock(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	defer clear(key)
 
 	// Test passphrase by unlocking and immediately locking using pure Go
 	testName := "fido2_unlock_test"

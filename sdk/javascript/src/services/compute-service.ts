@@ -6,6 +6,7 @@
 
 import type { ApiClient, RequestOptions } from '../client/api-client.js';
 import type { Transport } from '../transport/transport.js';
+import type { ApiErrorResponse } from '../errors/types.js';
 import type { ApiResponse, QueryParams } from '../types/api.js';
 import { appendQueryParams } from '../types/api.js';
 import { BaseService } from './base-service.js';
@@ -61,6 +62,9 @@ import type {
   GetContainerResponse,
   ListContainersResponse,
   ContainerMetricsResponse,
+  ReadVMLogsRequest,
+  ReadContainerLogsRequest,
+  ReadLogsResponse,
   ExecContainerResponse,
   AttestVMResponse,
   AttestContainerResponse,
@@ -99,6 +103,35 @@ export function listQuery(request?: {
     params[`selector.matchLabels.${key}`] = value;
   }
   return params;
+}
+
+/** The query of a log page request, named as the server's REST route reads it. */
+function logPageQuery(request: ReadVMLogsRequest): QueryParams {
+  return {
+    since: request.since,
+    until: request.until,
+    lines: request.lines,
+    cursor: request.cursor,
+  };
+}
+
+/** The reason in the error body of a log read whose position is gone. */
+const LOG_POSITION_GONE = 'LOG_POSITION_GONE';
+
+/**
+ * Returns the oldest position left when a log page was refused because its
+ * cursor names a part of the log that is no longer kept, and undefined for any
+ * other error. Pass it as the `cursor` of the next read to go on from there.
+ * It reads the reason and the position in the error details, not the message.
+ */
+export function oldestLogPosition(
+  error: Pick<ApiErrorResponse, 'message' | 'details'> | undefined
+): string | undefined {
+  if (error?.details?.reason !== LOG_POSITION_GONE) {
+    return undefined;
+  }
+  const oldest = error.details.context?.oldest_position;
+  return typeof oldest === 'string' && oldest !== '' ? oldest : undefined;
 }
 
 /**
@@ -245,6 +278,22 @@ export class ComputeService extends BaseService {
   async listVMs(request?: ListVMsRequest): Promise<ApiResponse<ListVMsResponse>> {
     return this.client.get<ListVMsResponse>(
       appendQueryParams(this.buildUrl('/vms'), listQuery(request))
+    );
+  }
+
+  /**
+   * Read one page of a VM's log. A cursor whose part of the log is gone is a
+   * 400 that `oldestLogPosition` reads the oldest position from.
+   *
+   * @param request - VM, time range, page size and cursor
+   * @returns The page and the cursor after it
+   */
+  async readVMLogs(request: ReadVMLogsRequest): Promise<ApiResponse<ReadLogsResponse>> {
+    return this.client.get<ReadLogsResponse>(
+      appendQueryParams(
+        this.buildUrl(`/vms/${this.encodePathSegment(request.id)}/logs`),
+        logPageQuery(request)
+      )
     );
   }
 
@@ -528,6 +577,25 @@ export class ComputeService extends BaseService {
   async listContainers(request?: ListContainersRequest): Promise<ApiResponse<ListContainersResponse>> {
     return this.client.get<ListContainersResponse>(
       appendQueryParams(this.buildUrl('/containers'), listQuery(request))
+    );
+  }
+
+  /**
+   * Read one page of a container's log. A cursor whose part of the log is gone
+   * is a 400 that `oldestLogPosition` reads the oldest position from.
+   *
+   * @param request - Container, outputs, time range, page size and cursor
+   * @returns The page and the cursor after it
+   */
+  async readContainerLogs(
+    request: ReadContainerLogsRequest
+  ): Promise<ApiResponse<ReadLogsResponse>> {
+    return this.client.get<ReadLogsResponse>(
+      appendQueryParams(this.buildUrl(`/containers/${this.encodePathSegment(request.id)}/logs`), {
+        ...logPageQuery(request),
+        stdout: request.stdout,
+        stderr: request.stderr,
+      })
     );
   }
 

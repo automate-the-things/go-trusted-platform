@@ -206,6 +206,9 @@ func ClusterErrorStatus(err error) error {
 
 	// Check for specific cluster error types
 	switch e := err.(type) {
+	case interface{ GRPCStatus() *status.Status }:
+		// The servicer named the class itself; its details stay on it.
+		return e.GRPCStatus().Err()
 	case ErrClusterServiceUnavailable:
 		return status.Error(codes.Unavailable, e.Error())
 	case ErrUnsupportedNodeSortField:

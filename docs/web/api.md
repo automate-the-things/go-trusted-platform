@@ -98,10 +98,16 @@ given.
 **`/api/v1/capabilities`** lists every service and every mounted route:
 `{"capabilities": [...], "total": N, "enabled": M}`. An entry has `op`, `kind`,
 `service`, `enabled` and, when it is disabled, `reason`: `not-configured: <name>`
-for a service that is not wired, `unimplemented` for a route whose backend does
-not serve the operation, or `blocked: integration`. The backend checks of one
-request have a deadline of 5 seconds. With the `debug` flag, `debugRoutes()` also
-logs the route table.
+for a service that is not wired or a route whose backend this node lacks (for
+example `not-configured: gateway` and `not-configured: gateway-bgp`,
+[gateway API](../gateway/api.md) §11), `unimplemented` for a route whose backend does
+not serve the operation, or `blocked: integration`. The tenant barrier and tenant
+key routes are listed as `not-configured: tenant-barrier` and
+`not-configured: tenant-key` on a server whose tenant manager does not have them.
+The backend checks of one request have a deadline of 5 seconds. With the
+`debug` flag, `debugRoutes()` also logs the route table. The Go SDK reads the list
+with `client.Capabilities(ctx)`
+([user guide](../sdk/user.md#what-the-server-offers)).
 
 **`/api/v1/platform/service-registry`** returns
 `{"services": [...], "total": N, "configured": M}` — one entry per service the
@@ -261,7 +267,7 @@ live in the trusted-platform-console repository. The page, view and spec columns
 name files there; none of them is in this repository.
 
 One row per gRPC operation (`Service.Rpc`) declared in
-`pkg/api/grpc/proto/*.proto`: 531 operations in 36 services.
+`pkg/api/grpc/proto/*.proto`: 532 operations in 36 services.
 [Console calls checked against the server](#console-calls-checked-against-the-server) goes the other way: it checks every call the
 console makes against the routes the server registers.
 
@@ -353,6 +359,7 @@ console makes against the routes the server registers.
 | `BMCService.SetUserPrivilege` | `PUT /api/v1/bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}/privilege` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
 | `BMCService.EnableUser` | `POST /api/v1/bmc/{profileID:[0-9]+}/users/{slot}/enable` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
 | `BMCService.DisableUser` | `POST /api/v1/bmc/{profileID:[0-9]+}/users/{slot}/disable` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
+| `BMCService.DiscoverMACs` | `GET /api/v1/bmc/{profileID:[0-9]+}/macs` | - | - | - | missing |
 
 ### CAService (`ca.proto`)
 
@@ -416,6 +423,7 @@ console makes against the routes the server registers.
 | `ComputeService.AttachVMConsole` | - | - | - | - | not-UI: streaming plumbing |
 | `ComputeService.SendVMConsoleInput` | - | - | - | - | not-UI: streaming plumbing |
 | `ComputeService.GetVMLogs` | - | - | - | - | not-UI: streaming plumbing |
+| `ComputeService.ReadVMLogs` | `GET /api/v1/compute/vms/{id}/logs` | - | - | - | missing |
 | `ComputeService.GetVMMetrics` | `GET /api/v1/compute/vms/{id}/metrics` | `(dashboard)/compute/vms/[id]/page.tsx` | - | `real-server/compute-vm-detail.spec.ts` | covered |
 | `ComputeService.AttachDisk` | `POST /api/v1/compute/vms/{id}/disks` | `(dashboard)/compute/vms/[id]/page.tsx` | - | `real-server/compute-vm-detail.spec.ts` | covered |
 | `ComputeService.DetachDisk` | `DELETE /api/v1/compute/vms/{id}/disks/{diskId}` | `(dashboard)/compute/vms/[id]/page.tsx` | - | `real-server/compute-vm-detail.spec.ts` | covered |
@@ -437,10 +445,20 @@ console makes against the routes the server registers.
 | `ComputeService.AttachContainer` | - | - | - | - | not-UI: streaming plumbing |
 | `ComputeService.ExecContainer` | `POST /api/v1/compute/containers/{id}/exec` | `(dashboard)/compute/containers/[id]/page.tsx` | - | `real-server/compute-containers.spec.ts` | gated-off: the CI test daemon refuses CreateContainer, so the live container tests skip |
 | `ComputeService.GetContainerLogs` | - | - | - | - | not-UI: streaming plumbing |
+| `ComputeService.ReadContainerLogs` | `GET /api/v1/compute/containers/{id}/logs` | - | - | - | missing |
 | `ComputeService.GetContainerMetrics` | `GET /api/v1/compute/containers/{id}/metrics` | `(dashboard)/compute/containers/[id]/page.tsx` | - | `real-server/compute-containers.spec.ts` | gated-off: the CI test daemon refuses CreateContainer, so the live container tests skip |
 | `ComputeService.AttestVM` | `POST /api/v1/compute/vms/{id}/attest` | `(dashboard)/compute/vms/[id]/page.tsx` | - | `real-server/compute-vm-detail.spec.ts` | covered |
 | `ComputeService.VerifyVMAttestation` | `POST /api/v1/compute/vms/{id}/attest/verify` | `(dashboard)/compute/vms/[id]/page.tsx` | - | `real-server/compute-vm-detail.spec.ts` | covered |
 | `ComputeService.AttestContainer` | `POST /api/v1/compute/containers/{id}/attest` | `(dashboard)/compute/containers/[id]/page.tsx` | - | `real-server/compute-containers.spec.ts` | gated-off: the CI test daemon refuses CreateContainer, so the live container tests skip |
+
+The two log routes answer one page of a log. The query takes `since` and `until`
+(RFC 3339), `lines` and `cursor`, and for a container `stdout` and `stderr`. The
+`payload` of the answer has `entries`, `nextCursor` and `end`. A page has 500
+lines unless `lines` names another number from 1 to 5,000, and at most 1 MiB. A
+cursor whose position is gone answers 400 and names the oldest one left. The
+routes need the `admin` role and, when the session middleware checks scopes,
+`vm:read` for a VM and `container:read` for a container. The rules of a page are
+in [`docs/compute/api.md`](../compute/api.md#logs-are-read-in-pages).
 
 ### ConfigDeliveryService (`configdelivery.proto`)
 
@@ -515,8 +533,11 @@ console makes against the routes the server registers.
 
 ### EABService (`eab.proto`)
 
-The platformctl view enables each control when it is connected and does not read
-the server's capabilities, so a server-side refusal shows when the call is made.
+The platformctl binding (`EABBinding.Capabilities`, `cmd/platformctl/bindings_eab.go`)
+returns the EAB operations in the server's `GET /api/v1/capabilities` list and has
+no list of its own: a disabled operation carries the server's reason, and one the
+server lacks is absent. The list is REST only, so on any other connection the call
+returns an error and the view has no operation to offer.
 
 | Operation | REST | Web page | platformctl | Playwright spec | Status |
 |---|---|---|---|---|---|
@@ -550,8 +571,8 @@ the server's capabilities, so a server-side refusal shows when the call is made.
 | `GatewayService.SetGatewayMode` | `POST /api/v1/gateway/mode` | - | - | - | missing |
 | `GatewayService.GetGatewaySnapshot` | `GET /api/v1/gateway/state/{id}` | - | - | - | missing |
 | `GatewayService.ListGatewaySnapshots` | `GET /api/v1/gateway/state` | - | - | - | missing |
-| `GatewayService.GetGatewayAdmittedVTEP` | - | - | - | - | missing |
-| `GatewayService.ListGatewayAdmittedVTEPs` | - | - | - | - | missing |
+| `GatewayService.GetGatewayAdmittedVTEP` | `GET /api/v1/sdn/gateway/overlay/vteps/{vtep}` | - | - | - | missing |
+| `GatewayService.ListGatewayAdmittedVTEPs` | `GET /api/v1/sdn/gateway/overlay/vteps` | - | - | - | missing |
 | `GatewayService.GetBGPStatus` | `GET /api/v1/gateway/bgp/status` | `(dashboard)/networking/gateway/page.tsx` | - | `networking.spec.ts` | covered |
 | `GatewayService.ListBGPPeers` | `GET /api/v1/gateway/bgp/peers` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | gated-off: BGP speaker not wired into platformd (docs/gateway/api.md §3) |
 | `GatewayService.AnnouncePrefix` | `POST /api/v1/gateway/bgp/prefixes` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | gated-off: BGP speaker not wired into platformd (docs/gateway/api.md §3) |
@@ -891,6 +912,15 @@ the server's capabilities, so a server-side refusal shows when the call is made.
 | `SDNService.DeleteNetworkZone` | `DELETE /api/v1/sdn/zones/{name}` | `(dashboard)/networking/zones/page.tsx` | - | `real-server/networking-zones.spec.ts` | covered |
 | `SDNService.ListNetworkZones` | `GET /api/v1/sdn/zones` | `(dashboard)/networking/zones/page.tsx` | - | `real-server/networking-zones.spec.ts` | covered |
 | `SDNService.StreamFlowLogs` | - | - | - | - | not-UI: streaming plumbing |
+| `SDNService.GetNetworkTopology` | `GET /api/v1/sdn/topology` | - | - | - | missing |
+
+`SDNService.GetNetworkTopology` is `getNetworkTopology` in the TypeScript SDK. The
+route needs the scope `sdn:read` and takes `pagination.page`,
+`pagination.pageSize`, `pagination.sortBy` and `pagination.ascending`, all optional.
+It answers the hosts with their bridges and ports, and the links between them. A
+host whose record is more than 90 seconds old is listed as not answering, and a
+tenant's caller gets only its own ports, with their bridges and hosts. The fields
+are in [the SDN API](../sdn/api.md#network-topology).
 
 ### SwitchService (`switch.proto`)
 
@@ -926,6 +956,14 @@ the server's capabilities, so a server-side refusal shows when the call is made.
 | `TenantService.UnsealTenantBarrier` | `POST /api/v1/tenants/{id}/barrier/unseal` | - | - | - | missing |
 | `TenantService.SealTenantBarrier` | `POST /api/v1/tenants/{id}/barrier/seal` | - | - | - | missing |
 | `TenantService.GetTenantBarrierStatus` | `GET /api/v1/tenants/{id}/barrier` | `(dashboard)/dashboard/page.tsx`<br>`(dashboard)/tenant/page.tsx` | - | `real-server/auth-port.spec.ts`<br>`real-server/dashboard.spec.ts`<br>`tenant.spec.ts` | covered |
+
+The body of `InitTenantBarrier` carries the operator's passphrase in
+`passphrase`, base64 of its bytes; a request without one, or with a `threshold`
+or `shares` that is not 0, is answered `400`. `UnsealTenantBarrier` takes the
+same bytes in `key`, base64 too. In `sdk/javascript`,
+`initBarrier(id, { passphrase })` takes the passphrase as typed and encodes it;
+`unsealBarrier(id, { key })` takes base64. The SDK's request logger redacts both
+bodies.
 
 ### TPMService (`tpm.proto`)
 
@@ -1010,12 +1048,12 @@ the server's capabilities, so a server-side refusal shows when the call is made.
 |---|---|---|---|---|---|---|---|
 | AttestationService | 16 | 15 | 0 | 0 | 1 | 0 | 0 |
 | BarrierService | 5 | 0 | 0 | 0 | 5 | 0 | 0 |
-| BMCService | 25 | 25 | 0 | 0 | 0 | 0 | 0 |
+| BMCService | 26 | 25 | 0 | 1 | 0 | 0 | 0 |
 | CAService | 13 | 7 | 0 | 6 | 0 | 0 | 0 |
 | CacheService | 4 | 0 | 0 | 0 | 0 | 4 | 0 |
 | CeremonyService | 7 | 0 | 0 | 7 | 0 | 0 | 0 |
 | ClusterService | 2 | 0 | 0 | 2 | 0 | 0 | 0 |
-| ComputeService | 37 | 28 | 4 | 0 | 5 | 0 | 0 |
+| ComputeService | 39 | 28 | 4 | 2 | 5 | 0 | 0 |
 | ConfigDeliveryService | 7 | 3 | 0 | 0 | 4 | 0 | 0 |
 | PlatformDaemon | 16 | 12 | 0 | 0 | 4 | 0 | 0 |
 | DeviceService | 33 | 29 | 0 | 1 | 2 | 0 | 1 |
@@ -1038,13 +1076,13 @@ the server's capabilities, so a server-side refusal shows when the call is made.
 | PXEService | 15 | 0 | 14 | 0 | 1 | 0 | 0 |
 | RegistryService | 6 | 4 | 0 | 0 | 2 | 0 | 0 |
 | SchedulerService | 11 | 0 | 0 | 0 | 0 | 11 | 0 |
-| SDNService | 30 | 26 | 0 | 3 | 1 | 0 | 0 |
+| SDNService | 31 | 26 | 0 | 4 | 1 | 0 | 0 |
 | SwitchService | 5 | 5 | 0 | 0 | 0 | 0 | 0 |
 | TenantService | 20 | 4 | 4 | 11 | 0 | 0 | 1 |
 | TPMService | 31 | 31 | 0 | 0 | 0 | 0 | 0 |
 | VPNService | 8 | 8 | 0 | 0 | 0 | 0 | 0 |
 | VTPMService | 23 | 14 | 8 | 0 | 1 | 0 | 0 |
-| **Total** | **528** | **324** | **54** | **56** | **53** | **39** | **2** |
+| **Total** | **532** | **324** | **54** | **60** | **53** | **39** | **2** |
 
 ### Proposed slices
 
@@ -1054,12 +1092,12 @@ need a spec, or the write added to a read-only page). An area split over two ite
 lists them all under its first item.
 
 1. **AttestationService: Manifest, AttestationQuote, HostAttestation, VMAttestation, ContainerAttestation, DeviceVerdicts**: none open.
-2. **BMCService (1/2): On, Off, Reset, Cycle, Status, BootDevice…**: none open.
+2. **BMCService (1/2): On, Off, Reset, Cycle, Status, BootDevice…**: 1 missing: DiscoverMACs.
 3. **BMCService (2/2): ReplaceWebCertificate, BMC, FactoryCert, User**: see item 2.
 4. **CAService: CAInfo, CA, CACertificate, CSR, Certificate**: 6 missing: GetCAInfo, InitCA, InstallCACertificates, UninstallCACertificates, SignCSR, VerifyCertificate.
 5. **CeremonyService: Init, Status, Cert, Share, CSR**: 7 missing: Init, Status, ClaimCertBegin, ClaimCertComplete, ClaimShareBegin, ClaimShareComplete, SignCSR.
 6. **ClusterService: Status, Node**: 2 missing: GetStatus, ListNodes.
-7. **ComputeService (1/2): VM, VMMetric, Disk, Snapshot, Migration**: 4 partial: GetContainer, ExecContainer, GetContainerMetrics, AttestContainer.
+7. **ComputeService (1/2): VM, VMMetric, Disk, Snapshot, Migration**: 2 missing: ReadVMLogs, ReadContainerLogs; 4 partial: GetContainer, ExecContainer, GetContainerMetrics, AttestContainer.
 8. **ComputeService (2/2): Container, ContainerMetric, VMAttestation**: see item 7.
 9. **ConfigDeliveryService: FulfillSession, Session**: none open.
 10. **PlatformDaemon: Status, Liveness, Readiness, Shutdown, Version, Config…**: none open.
@@ -1079,7 +1117,7 @@ lists them all under its first item.
 24. **ProxyService: Route, Pool, ProxyConfig, ProxyStatus, ZoneMatrix**: none open.
 25. **PXEService: Device, BootConfig, Status**: 14 partial: RegisterDevice, GetDevice, GetDeviceByMAC, ListDevices, RemoveDevice, UpdateState, SetDeviceEnrolled, Authorize, Quarantine, Retry, GetEvents, GetStatus, StartService, StopService.
 26. **RegistryService: List, Inspect, Delete, Status**: none open.
-27. **SDNService (1/2): Bridge, Port, PortState, Flow, PortAuth, PortStat…**: 3 missing: FlushFlows, GetFlowStats, ApplyPolicy.
+27. **SDNService (1/2): Bridge, Port, PortState, Flow, PortAuth, PortStat…**: 4 missing: FlushFlows, GetFlowStats, ApplyPolicy, GetNetworkTopology.
 28. **SDNService (2/2): NetworkZone**: see item 27.
 29. **SwitchService: Port, PortStatus, PortVLAN**: none open.
 30. **TenantService: Tenant, TenantByName, Quota, Sync, TenantDEK, TenantDEKStatus…**: 11 missing: ListTenants, GetTenantByName, SuspendTenant, ResumeTenant, CheckQuota, Sync, RotateTenantDEK, GetTenantDEKStatus, InitTenantBarrier, UnsealTenantBarrier, SealTenantBarrier; 4 partial: CreateTenant, UpdateTenant, DeleteTenant, UpdateQuotas.

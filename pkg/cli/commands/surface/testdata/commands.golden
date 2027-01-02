@@ -324,7 +324,12 @@ command platformctl bmc mac
   flag --bmc-port int default="0"
   flag --bmc-protocol string default="auto"
   flag --bmc-user string default=""
+  flag --ca-cert string default=""
+  flag --client-cert string default=""
+  flag --client-key string default=""
   flag --help -h bool default="false"
+  flag --profile-id string default=""
+  flag --server-url string default=""
 
 command platformctl bmc media-status
   flag --bmc-ca-file string default=""
@@ -456,6 +461,22 @@ command platformctl bmc provision
   flag --profile-id string default=""
   flag --server-url string default=""
 
+command platformctl bmc provision-status
+  flag --bmc-ca-file string default=""
+  flag --bmc-host string default=""
+  flag --bmc-pass string default=""
+  flag --bmc-pass-file string default=""
+  flag --bmc-pin string default=""
+  flag --bmc-port int default="0"
+  flag --bmc-protocol string default="auto"
+  flag --bmc-user string default=""
+  flag --ca-cert string default=""
+  flag --client-cert string default=""
+  flag --client-key string default=""
+  flag --help -h bool default="false"
+  flag --profile-id string default=""
+  flag --server-url string default=""
+
 command platformctl bmc sensors
   flag --bmc-ca-file string default=""
   flag --bmc-host string default=""
@@ -534,11 +555,11 @@ command platformctl bmc user create
   flag --bmc-port int default="0"
   flag --bmc-protocol string default="auto"
   flag --bmc-user string default=""
-  flag --channel uint32 default="1"
+  flag --channel uint8 default="1"
   flag --help -h bool default="false"
   flag --profile-id string default=""
   flag --role string default=""
-  flag --slot uint32 default="0"
+  flag --slot uint8 default="0"
   flag --username string default=""
 
 command platformctl bmc user delete
@@ -575,7 +596,7 @@ command platformctl bmc user update-access
   flag --bmc-port int default="0"
   flag --bmc-protocol string default="auto"
   flag --bmc-user string default=""
-  flag --channel uint32 default="1"
+  flag --channel uint8 default="1"
   flag --help -h bool default="false"
   flag --profile-id string default=""
   flag --role string default=""
@@ -861,6 +882,11 @@ command platformctl completion
 command platformctl compute
   flag --help -h bool default="false"
 
+command platformctl compute attest
+  flag --help -h bool default="false"
+  flag --nonce string default=""
+  flag --pcrs string default=""
+
 command platformctl compute create
   flag --boot-device string default="disk"
   flag --cpus uint32 default="2"
@@ -889,6 +915,15 @@ command platformctl compute list aliases=ls
   flag --help -h bool default="false"
   flag --limit -l int32 default="100"
 
+command platformctl compute logs
+  flag --cursor string default=""
+  flag --follow -f bool default="false"
+  flag --help -h bool default="false"
+  flag --lines uint32 default="0"
+  flag --since string default=""
+  flag --tail -n uint32 default="0"
+  flag --until string default=""
+
 command platformctl compute migrate
   flag --bandwidth uint64 default="0"
   flag --destination -d string default=""
@@ -913,6 +948,11 @@ command platformctl compute stop
 command platformctl compute suspend
   flag --help -h bool default="false"
 
+command platformctl compute verify-attestation
+  flag --evidence string default=""
+  flag --help -h bool default="false"
+  flag --nonce string default=""
+
 command platformctl config
   flag --help -h bool default="false"
 
@@ -925,6 +965,12 @@ command platformctl config reload
 command platformctl config set
   flag --help -h bool default="false"
   flag --persist -p bool default="false"
+
+command platformctl conformance
+  flag --help -h bool default="false"
+
+command platformctl conformance provider
+  flag --help -h bool default="false"
 
 command platformctl container
   flag --help -h bool default="false"
@@ -952,6 +998,11 @@ command platformctl container create
   flag --tpm-access bool default="false"
   flag --workdir -w string default=""
 
+command platformctl container exec
+  flag --env -e stringArray default="[]"
+  flag --help -h bool default="false"
+  flag --workdir -w string default=""
+
 command platformctl container get aliases=describe,inspect
   flag --help -h bool default="false"
 
@@ -962,12 +1013,19 @@ command platformctl container list aliases=ls,ps
   flag --limit -l int32 default="100"
 
 command platformctl container logs
+  flag --cursor string default=""
   flag --follow -f bool default="false"
   flag --help -h bool default="false"
+  flag --lines uint32 default="0"
+  flag --since string default=""
   flag --stderr bool default="true"
   flag --stdout bool default="true"
   flag --tail -n uint32 default="0"
   flag --timestamps -t bool default="false"
+  flag --until string default=""
+
+command platformctl container metrics
+  flag --help -h bool default="false"
 
 command platformctl container remove aliases=delete,rm
   flag --force -f bool default="false"
@@ -1285,6 +1343,7 @@ command platformctl diskimage create
   flag --register bool default="false"
   flag --role string default=""
   flag --secure-boot bool default="true"
+  flag --seed-trust-key string default=""
   flag --size int default="4096"
   flag --skip-preflight bool default="false"
   flag --target string default="rpi"
@@ -1363,6 +1422,7 @@ command platformctl diskimage netboot
   flag --webui string default=""
   flag --work-dir string default="work"
   flag --x86-binaries-dir string default=""
+  flag --x86-ipxe string default="build/docker/ipxe-builder/output/bin-x86_64-efi/ipxe.efi"
 
 command platformctl diskimage netboot-initfs hidden
   flag --flavour string default=""
@@ -1623,6 +1683,20 @@ command platformctl iam group update
   flag --name -n string default=""
   flag --tenant -t string default="" required
 
+command platformctl iam permission
+  flag --help -h bool default="false"
+
+command platformctl iam permission check
+  flag --action string default=""
+  flag --attributes string default=""
+  flag --groups string default=""
+  flag --help -h bool default="false"
+  flag --request-context string default=""
+  flag --resource string default=""
+  flag --roles string default=""
+  flag --subject string default=""
+  flag --tenant string default=""
+
 command platformctl iam policy
   flag --help -h bool default="false"
 
@@ -1727,6 +1801,13 @@ command platformctl iam tenant update
   flag --max-users int32 default="0"
   flag --mfa-required bool default="false"
   flag --name string default=""
+
+command platformctl iam token
+  flag --help -h bool default="false"
+
+command platformctl iam token verify
+  flag --help -h bool default="false"
+  flag --token-file string default=""
 
 command platformctl iam user
   flag --help -h bool default="false"
@@ -2723,6 +2804,7 @@ command platformctl provision
 command platformctl provision fetch-config
   flag --eab-hmac string default=""
   flag --eab-kid string default=""
+  flag --ek-cert string default=""
   flag --ek-serial string default=""
   flag --help -h bool default="false"
   flag --mac string default=""
@@ -2732,6 +2814,7 @@ command platformctl provision fetch-config
 command platformctl provision interactive
   flag --eab-hmac string default=""
   flag --eab-kid string default=""
+  flag --ek-cert string default=""
   flag --ek-serial string default=""
   flag --help -h bool default="false"
   flag --mac string default=""
@@ -3361,6 +3444,10 @@ command platformctl sdn port stats
   flag --bridge string default="" required
   flag --help -h bool default="false"
 
+command platformctl sdn topology
+  flag --help -h bool default="false"
+  flag --host string default=""
+
 command platformctl sdn vlan
   flag --help -h bool default="false"
 
@@ -3502,6 +3589,7 @@ command platformctl tenant barrier
 
 command platformctl tenant barrier init
   flag --help -h bool default="false"
+  flag --passphrase-file string default=""
   flag --shares int32 default="0"
   flag --threshold int32 default="0"
 
@@ -3513,12 +3601,13 @@ command platformctl tenant barrier status
 
 command platformctl tenant barrier unseal
   flag --help -h bool default="false"
-  flag --key-base64 string default=""
-  flag --key-hex string default=""
+  flag --key-file string default=""
+  flag --passphrase-file string default=""
 
 command platformctl tenant create
   flag --display-name string default=""
   flag --help -h bool default="false"
+  flag --isolation-class string default=""
   flag --max-bandwidth-mbps int64 default="0"
   flag --max-bridges int64 default="0"
   flag --max-containers int64 default="0"
@@ -3680,6 +3769,9 @@ command platformctl tpm idevid
   flag --help -h bool default="false"
 
 command platformctl tpm idevid certificate aliases=cert
+  flag --help -h bool default="false"
+
+command platformctl tpm idevid chain
   flag --help -h bool default="false"
 
 command platformctl tpm idevid csr

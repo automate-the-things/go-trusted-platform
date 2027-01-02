@@ -947,7 +947,7 @@ func (m *MCPAdapter) ValidateBundle(ctx context.Context, opts ValidateBundleOpti
 		return nil, err
 	}
 
-	// vtpm_validate answers valid: false for an absent or corrupt bundle
+	// vtpm_validate answers valid: false for a corrupt bundle
 	// (docs/vtpm/api.md §5); surface it as an error like the other adapters.
 	if !resp.Valid {
 		return nil, ErrMCPVTPMValidationFailed{BundleID: opts.ID, Errors: resp.Errors}

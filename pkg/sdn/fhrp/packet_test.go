@@ -14,6 +14,7 @@
 package fhrp
 
 import (
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"net/netip"
@@ -152,4 +153,29 @@ func TestVirtualMAC(t *testing.T) {
 	assert.Equal(t, "ipv4", FamilyIPv4.String())
 	assert.Equal(t, "ipv6", FamilyIPv6.String())
 	assert.Equal(t, "unknown", Family(9).String())
+}
+
+func TestUnmarshal_RejectsZeroAdvertInterval(t *testing.T) {
+	src, dst := netip.MustParseAddr("192.0.2.9"), FamilyIPv4.MulticastAddr()
+	buf := make([]byte, headerLen+4)
+	buf[0] = Version<<4 | TypeAdvertisement
+	buf[1], buf[2], buf[3] = 20, 100, 1
+	copy(buf[headerLen:], netip.MustParseAddr("192.0.2.1").AsSlice())
+	binary.BigEndian.PutUint16(buf[6:8], checksum(buf, src, dst))
+
+	_, err := Unmarshal(buf, src, dst)
+	var invalid *ErrInvalidPacket
+	require.ErrorAs(t, err, &invalid)
+	assert.Equal(t, "zero advertisement interval", invalid.Reason)
+}
+
+func TestChecksum_PadsAnOddLengthMessage(t *testing.T) {
+	src, dst := netip.MustParseAddr("192.0.2.9"), FamilyIPv4.MulticastAddr()
+	odd := []byte{0x31, 0x14, 0x64}
+	// RFC 1071 §4.1: an odd trailing byte is summed as if padded with zero;
+	// the pseudo-header length still counts the unpadded message.
+	padded := append(append([]byte(nil), odd...), 0)
+	want := checksum(padded, src, dst)
+	// Correct the length difference the pseudo-header carries (3 vs 4).
+	assert.Equal(t, want+1, checksum(odd, src, dst))
 }

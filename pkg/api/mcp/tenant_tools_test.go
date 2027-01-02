@@ -16,17 +16,23 @@ package mcp
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
+	"math"
 	"testing"
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -187,14 +193,16 @@ func (s *recordingTenantServer) GetTenantDEKStatus(_ context.Context, req *platf
 }
 
 func (s *recordingTenantServer) InitTenantBarrier(_ context.Context, req *platformv1.InitTenantBarrierRequest) (*platformv1.InitTenantBarrierResponse, error) {
-	if err := s.record("InitTenantBarrier", req); err != nil {
+	// The tool wipes the passphrase it sent once the call returns.
+	if err := s.record("InitTenantBarrier", proto.Clone(req)); err != nil {
 		return nil, err
 	}
 	return &platformv1.InitTenantBarrierResponse{Status: okStatus()}, nil
 }
 
 func (s *recordingTenantServer) UnsealTenantBarrier(_ context.Context, req *platformv1.UnsealTenantBarrierRequest) (*platformv1.UnsealTenantBarrierResponse, error) {
-	if err := s.record("UnsealTenantBarrier", req); err != nil {
+	// The tool wipes the key it sent once the call returns.
+	if err := s.record("UnsealTenantBarrier", proto.Clone(req)); err != nil {
 		return nil, err
 	}
 	return &platformv1.UnsealTenantBarrierResponse{Status: okStatus()}, nil
@@ -460,6 +468,32 @@ func TestTenantBarrierInitPassesShamirParameters(t *testing.T) {
 	assert.Equal(t, int32(3), req.GetShares())
 }
 
+// TestTenantBarrierInitDecodesPassphrase: the base64 passphrase reaches the
+// RPC decoded, and one that is not base64 is refused before the RPC by an
+// error that does not repeat it. An absent one is left to the RPC to refuse.
+func TestTenantBarrierInitDecodesPassphrase(t *testing.T) {
+	server := newRecordingTenantServer()
+	registry := newTenantToolRegistry(server)
+	passphrase := []byte("p\x00ss\xffphrase")
+
+	_, err := registry.ExecuteTool(boundContext("t1"), "platform_tenant_barrier_init",
+		map[string]interface{}{"tenant_id": "t1", "passphrase": base64.StdEncoding.EncodeToString(passphrase)})
+	require.NoError(t, err)
+	assert.Equal(t, passphrase, server.requests["InitTenantBarrier"].(*platformv1.InitTenantBarrierRequest).GetPassphrase())
+
+	_, err = registry.ExecuteTool(boundContext("t1"), "platform_tenant_barrier_init",
+		map[string]interface{}{"tenant_id": "t1"})
+	require.NoError(t, err)
+	assert.Empty(t, server.requests["InitTenantBarrier"].(*platformv1.InitTenantBarrierRequest).GetPassphrase())
+
+	server.calls = nil
+	_, err = registry.ExecuteTool(boundContext("t1"), "platform_tenant_barrier_init",
+		map[string]interface{}{"tenant_id": "t1", "passphrase": "!not base64!"})
+	assert.Equal(t, ErrTenantBarrierPassphraseDecode, err)
+	assert.NotContains(t, err.Error(), "not base64!")
+	assert.Empty(t, server.calls)
+}
+
 // TestTenantBarrierUnsealDecodesKey: the base64 key reaches the RPC decoded;
 // a key that is not base64 is refused before the RPC.
 func TestTenantBarrierUnsealDecodesKey(t *testing.T) {
@@ -511,6 +545,35 @@ func TestTenantCreateSendsQuotasOnlyWhenGiven(t *testing.T) {
 	assert.Equal(t, map[string]string{"env": "test"}, req.GetLabels())
 }
 
+// TestTenantCreatePassesIsolationClass: the word reaches the RPC as its enum
+// value, and an absent or empty one asks for no class.
+func TestTenantCreatePassesIsolationClass(t *testing.T) {
+	for word, want := range map[string]platformv1.TenantIsolationClass{
+		"shared-network":    platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_SHARED_NETWORK,
+		"dedicated-cluster": platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER,
+		"":                  platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED,
+	} {
+		server := newRecordingTenantServer()
+		_, err := newTenantToolRegistry(server).ExecuteTool(boundContext("t1"), "tenant_create",
+			map[string]interface{}{"name": "n", "isolation_class": word})
+		require.NoError(t, err, word)
+		assert.Equal(t, want, server.requests["CreateTenant"].(*platformv1.CreateTenantRequest).GetIsolationClass(), word)
+	}
+}
+
+// TestTenantCreateRefusesUnknownIsolationClass: a value that names no class is
+// refused as the server refuses one, and is never read as no class.
+func TestTenantCreateRefusesUnknownIsolationClass(t *testing.T) {
+	for _, value := range []interface{}{"shared", float64(1), true, []interface{}{"shared-network"}} {
+		server := newRecordingTenantServer()
+		_, err := newTenantToolRegistry(server).ExecuteTool(boundContext("t1"), "tenant_create",
+			map[string]interface{}{"name": "n", "isolation_class": value})
+		assert.Equal(t, codes.InvalidArgument, status.Code(err), "%v: %v", value, err)
+		assert.ErrorContains(t, err, tenant.ErrInvalidIsolationClass{Value: fmt.Sprint(value)}.Error())
+		assert.NotContains(t, server.requests, "CreateTenant", "%v", value)
+	}
+}
+
 // TestTenantListPassesPagination: limit and offset reach the RPC.
 func TestTenantListPassesPagination(t *testing.T) {
 	server := newRecordingTenantServer()
@@ -524,6 +587,120 @@ func TestTenantListPassesPagination(t *testing.T) {
 	out := result.(map[string]interface{})
 	assert.Equal(t, 1, out["count"])
 	assert.Equal(t, int32(1), out["total"])
+}
+
+// TestTenantToolsNumberArguments: a number that does not fit its field is
+// refused by an error that names the argument, and no RPC is called. A zero, a
+// decimal string and a missing argument reach the RPC.
+func TestTenantToolsNumberArguments(t *testing.T) {
+	// current is the limit every quota has before tenant_update_quotas.
+	const current = int64(7)
+	type number struct {
+		tool, key, method string
+		base              map[string]interface{}
+		limit             float64
+		unset             int64
+		got               func(req interface{}) int64
+	}
+	numbers := []number{
+		{"tenant_list", "limit", "ListTenants", nil, math.MaxInt32, 0,
+			func(req interface{}) int64 { return int64(req.(*platformv1.ListTenantsRequest).GetLimit()) }},
+		{"tenant_list", "offset", "ListTenants", nil, math.MaxInt32, 0,
+			func(req interface{}) int64 { return int64(req.(*platformv1.ListTenantsRequest).GetOffset()) }},
+		{"tenant_check_quota", "amount", "CheckQuota",
+			map[string]interface{}{"tenant_id": "t1", "resource_type": "vms"}, math.MaxInt64, 0,
+			func(req interface{}) int64 { return req.(*platformv1.CheckQuotaRequest).GetAmount() }},
+		{"platform_tenant_barrier_init", "threshold", "InitTenantBarrier",
+			map[string]interface{}{"tenant_id": "t1"}, math.MaxInt32, 0,
+			func(req interface{}) int64 {
+				return int64(req.(*platformv1.InitTenantBarrierRequest).GetThreshold())
+			}},
+		{"platform_tenant_barrier_init", "shares", "InitTenantBarrier",
+			map[string]interface{}{"tenant_id": "t1"}, math.MaxInt32, 0,
+			func(req interface{}) int64 { return int64(req.(*platformv1.InitTenantBarrierRequest).GetShares()) }},
+	}
+	// Both requests carry the three quota sections under the same getters.
+	type quotaRequest struct {
+		compute *platformv1.ComputeQuota
+		network *platformv1.NetworkQuota
+		storage *platformv1.StorageQuota
+	}
+	sections := func(req interface{}) quotaRequest {
+		if create, ok := req.(*platformv1.CreateTenantRequest); ok {
+			return quotaRequest{create.GetComputeQuota(), create.GetNetworkQuota(), create.GetStorageQuota()}
+		}
+		update := req.(*platformv1.UpdateQuotasRequest)
+		return quotaRequest{update.GetCompute(), update.GetNetwork(), update.GetStorage()}
+	}
+	for key, get := range map[string]func(quotaRequest) int64{
+		"max_vms":            func(q quotaRequest) int64 { return q.compute.GetMaxVms() },
+		"max_containers":     func(q quotaRequest) int64 { return q.compute.GetMaxContainers() },
+		"max_vcpus":          func(q quotaRequest) int64 { return q.compute.GetMaxVcpus() },
+		"max_memory_mb":      func(q quotaRequest) int64 { return q.compute.GetMaxMemoryMb() },
+		"max_bridges":        func(q quotaRequest) int64 { return q.network.GetMaxBridges() },
+		"max_ports":          func(q quotaRequest) int64 { return q.network.GetMaxPorts() },
+		"max_bandwidth_mbps": func(q quotaRequest) int64 { return q.network.GetMaxBandwidthMbps() },
+		"max_volumes_gb":     func(q quotaRequest) int64 { return q.storage.GetMaxVolumesGb() },
+		"max_snapshots":      func(q quotaRequest) int64 { return q.storage.GetMaxSnapshots() },
+	} {
+		got := func(req interface{}) int64 { return get(sections(req)) }
+		numbers = append(numbers,
+			number{"tenant_create", key, "CreateTenant", map[string]interface{}{"name": "n"}, math.MaxInt64, 0, got},
+			number{"tenant_update_quotas", key, "UpdateQuotas", map[string]interface{}{"tenant_id": "t1"}, math.MaxInt64, current, got})
+	}
+
+	for _, n := range numbers {
+		// call runs the tool with value under the argument, or without the
+		// argument when value is nil.
+		call := func(value interface{}) (*recordingTenantServer, error) {
+			server := newRecordingTenantServer()
+			server.quotas = &platformv1.GetQuotasResponse{
+				Compute: &platformv1.ComputeQuota{MaxVms: current, MaxContainers: current, MaxVcpus: current, MaxMemoryMb: current},
+				Network: &platformv1.NetworkQuota{MaxBridges: current, MaxPorts: current, MaxBandwidthMbps: current},
+				Storage: &platformv1.StorageQuota{MaxVolumesGb: current, MaxSnapshots: current},
+			}
+			args := maps.Clone(n.base)
+			if args == nil {
+				args = map[string]interface{}{}
+			}
+			if value != nil {
+				args[n.key] = value
+			}
+			_, err := newTenantToolRegistry(server).ExecuteTool(boundContext("t1"), n.tool, args)
+			return server, err
+		}
+		for name, value := range map[string]interface{}{
+			"negative":                float64(-1),
+			"negative decimal string": "-1",
+			"fraction":                1.5,
+			"above the range":         n.limit * 4,
+			"string above the range":  "18446744073709551615",
+			"text":                    "many",
+		} {
+			t.Run(n.tool+" "+n.key+" "+name, func(t *testing.T) {
+				server, err := call(value)
+				var invalid ErrInvalidArgument
+				assert.ErrorAs(t, err, &invalid)
+				assert.ErrorContains(t, err, n.key)
+				assert.Empty(t, server.calls)
+			})
+		}
+		for name, tc := range map[string]struct {
+			value interface{}
+			want  int64
+		}{
+			"decimal string": {"3", 3},
+			"zero":           {float64(0), n.unset},
+			"missing":        {nil, n.unset},
+		} {
+			t.Run(n.tool+" "+n.key+" "+name, func(t *testing.T) {
+				server, err := call(tc.value)
+				require.NoError(t, err)
+				require.Contains(t, server.requests, n.method)
+				assert.Equal(t, tc.want, n.got(server.requests[n.method]))
+			})
+		}
+	}
 }
 
 // TestTenantDEKStatusIncludesProgress: re-encryption progress is answered
@@ -581,6 +758,58 @@ func TestFormatTenant_ShowsIsolationClass(t *testing.T) {
 			}
 			assert.Equal(t, tt.want, out["isolation_class"])
 		})
+	}
+}
+
+// vrfTenantServer answers tenant reads with a tenant of the given VRF.
+type vrfTenantServer struct {
+	platformv1.UnimplementedTenantServiceServer
+	vrf *platformv1.TenantVRF
+}
+
+func (s *vrfTenantServer) GetTenant(_ context.Context, req *platformv1.GetTenantRequest) (*platformv1.GetTenantResponse, error) {
+	return &platformv1.GetTenantResponse{Tenant: &platformv1.Tenant{Id: req.GetTenantId(), Vrf: s.vrf}}, nil
+}
+
+func (s *vrfTenantServer) ListTenants(context.Context, *platformv1.ListTenantsRequest) (*platformv1.ListTenantsResponse, error) {
+	return &platformv1.ListTenantsResponse{Tenants: []*platformv1.Tenant{{Id: "t1", Vrf: s.vrf}}, Total: 1}, nil
+}
+
+// TestTenantTools_Get_CarriesVRF asserts the tenant_get and tenant_list tools
+// show the tenant's VRF, and no vrf key for a tenant without one.
+func TestTenantTools_Get_CarriesVRF(t *testing.T) {
+	read := func(t *testing.T, vrf *platformv1.TenantVRF) []map[string]interface{} {
+		t.Helper()
+		registry := newTenantToolRegistry(&vrfTenantServer{vrf: vrf})
+		got, err := registry.ExecuteTool(boundContext("t1"), "tenant_get", map[string]interface{}{"tenant_id": "t1"})
+		require.NoError(t, err)
+		list, err := registry.ExecuteTool(boundContext("t1"), "tenant_list", map[string]interface{}{})
+		require.NoError(t, err)
+
+		raw, err := json.Marshal([]interface{}{got, list})
+		require.NoError(t, err)
+		var replies []struct {
+			ID      string                   `json:"id"`
+			VRF     json.RawMessage          `json:"vrf"`
+			Tenants []map[string]interface{} `json:"tenants"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &replies))
+		require.Equal(t, "t1", replies[0].ID)
+		require.Len(t, replies[1].Tenants, 1)
+		single := map[string]interface{}{}
+		if replies[0].VRF != nil {
+			var value interface{}
+			require.NoError(t, json.Unmarshal(replies[0].VRF, &value))
+			single["vrf"] = value
+		}
+		return []map[string]interface{}{single, replies[1].Tenants[0]}
+	}
+
+	for _, shown := range read(t, &platformv1.TenantVRF{Name: "vrf-acme", L3Vni: 50001}) {
+		assert.Equal(t, map[string]interface{}{"name": "vrf-acme", "l3vni": float64(50001)}, shown["vrf"])
+	}
+	for _, shown := range read(t, nil) {
+		assert.NotContains(t, shown, "vrf")
 	}
 }
 

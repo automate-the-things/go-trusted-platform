@@ -425,4 +425,3 @@ case "${1:-bash}" in
         exec "$@"
         ;;
 esac
-# Cache buster: 1768847248

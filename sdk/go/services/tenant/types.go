@@ -86,6 +86,9 @@ type Tenant struct {
 	// IsolationClass is the isolation class the tenant shows; empty when it
 	// shows none.
 	IsolationClass IsolationClass `json:"isolation_class,omitempty" yaml:"isolation_class,omitempty"`
+	// VRF is the tenant's virtual routing domain, which the platform assigns;
+	// nil when the tenant has none.
+	VRF *VRF `json:"vrf,omitempty" yaml:"vrf,omitempty"`
 	// Labels are key-value metadata labels.
 	Labels map[string]string `json:"labels,omitempty" yaml:"labels,omitempty"`
 	// Annotations are key-value metadata annotations.
@@ -100,6 +103,14 @@ type Tenant struct {
 	NetworkQuota *NetworkQuota `json:"network_quota,omitempty" yaml:"network_quota,omitempty"`
 	// StorageQuota contains storage resource limits.
 	StorageQuota *StorageQuota `json:"storage_quota,omitempty" yaml:"storage_quota,omitempty"`
+}
+
+// VRF is the virtual routing domain the platform gave a tenant.
+type VRF struct {
+	// Name is the VRF's name.
+	Name string `json:"name" yaml:"name"`
+	// L3VNI is the VRF's layer-3 VXLAN network identifier.
+	L3VNI uint32 `json:"l3vni" yaml:"l3vni"`
 }
 
 // ComputeQuota defines compute resource limits for a tenant.
@@ -138,6 +149,9 @@ type CreateParams struct {
 	Name string
 	// DisplayName is the human-readable display name.
 	DisplayName string
+	// IsolationClass is the class the tenant asks for. Empty asks for none. A
+	// class the deployment does not give is refused, and no tenant is created.
+	IsolationClass IsolationClass
 	// ComputeQuota contains optional compute resource limits.
 	ComputeQuota *ComputeQuota
 	// NetworkQuota contains optional network resource limits.

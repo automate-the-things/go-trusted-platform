@@ -51,6 +51,44 @@ the platform's DHCP server recognises. This needs the legacy network stack
 Kconfig, and if a `# CONFIG_X is not set` line (here `NET_LWIP`) came back
 enabled.
 
+## One start of a staged image
+
+The boot command starts `EFI/Linux/trusted-platform-next.efi` once, when
+`EFI/TRUSTED_PLATFORM/bootcount` on the same partition asks for it. At any
+other start it runs `altbootcmd`, which is the standard boot flow. The file is
+the one of U-Boot's boot counter (`drivers/bootcount/bootcount_fs.c`), four
+bytes:
+
+| Byte | Meaning |
+|---|---|
+| 0 | the magic, `0xbd` |
+| 1 | the version, 1 |
+| 2 | the count of starts |
+| 3 | `upgrade_available`: 0 nothing armed, 2 armed |
+
+While `upgrade_available` is not 0, U-Boot adds one to the count and writes the
+file before it runs any boot command. The boot command compares the whole file
+with `bd 01 01 02`, armed and counted once:
+
+- **The first start after arming** starts the staged image. If the image is
+  missing, is refused by Secure Boot, or returns, U-Boot resets.
+- **The next start** has a count of 2, which is over the limit of 1, and U-Boot
+  runs `altbootcmd` in place of the boot command.
+- **A missing or damaged file** makes U-Boot write a new one with
+  `upgrade_available` 1. That value is not 2, so it starts nothing. This is why
+  armed is 2.
+- **A count that could not be written** stays 0 on the disk, and the default
+  image starts.
+
+`bootefi` checks the staged image against the same db as the default one.
+
+U-Boot looks at the first partition of one device: the SD card (`mmc 0`) on the
+Pi, the virtio disk on the QEMU board. A Pi that starts from USB or NVMe always
+starts its default image. The names and the boot command are in
+`configs/common-efi.config`. The device, the address the file is read to and
+`altbootcmd` differ between the boards and are in `configs/<board>-tpm.config`.
+`pkg/bootonce` writes the file.
+
 ## Why the keys are compiled in
 
 With `EFI_SECURE_BOOT` on, U-Boot deliberately does not restore
@@ -87,6 +125,7 @@ left off because U-Boot rewrites `/chosen/kaslr-seed` on every boot.
 - The root of trust is the U-Boot binary on an unauthenticated FAT
   partition; Raspberry Pi OTP signed boot is out of scope for this builder.
 - `ubootefi.var` on the ESP still carries the non-authenticated variables
-  (boot order and the like) and can be edited by anyone with the card.
+  (boot order and the like) and can be edited by anyone with the card. So can
+  the boot count file: it chooses between two images that db accepts.
 - `rpi_arm64_defconfig` covers Pi 3B+/4B/CM4/400; Pi 5 support in mainline is
   recent and unvalidated here.

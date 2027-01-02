@@ -121,8 +121,8 @@ type ndKey struct {
 }
 
 // ndCounters are the ND suppression counters. The queue and meter drops of
-// stopped controllers and deleted meters are folded into queueDropped and
-// meterDropped; meterCurrent is the running meter's count, last read.
+// stopped controllers and of deleted or restarted meters are folded into
+// queueDropped and meterDropped; meterCurrent is the running meter's count, last read.
 type ndCounters struct {
 	received     atomic.Uint64
 	answered     atomic.Uint64
@@ -227,10 +227,11 @@ func (h *OverlayModeHandler) runND(ctx context.Context, done chan<- struct{}) {
 
 // ndLosses is how many punted solicitations were neither answered nor
 // flooded: dropped over the meter or the controller's queue, or lost with a
-// packet-out the switch refused. Caller holds mu, with the controller
+// packet-out the switch refused. It never falls while a controller runs,
+// also when the meter starts over. Caller holds mu, with the controller
 // running.
 func (h *OverlayModeHandler) ndLosses() uint64 {
-	return h.nd.meterCurrent.Load() + h.ndController.QueueDropped() + h.nd.sendFailed.Load()
+	return h.nd.meterDropped.Load() + h.nd.meterCurrent.Load() + h.ndController.QueueDropped() + h.nd.sendFailed.Load()
 }
 
 // ndTick is one round of the ND watch. A punt lost since the last round is
@@ -493,14 +494,21 @@ func ndFlush() *openflow.FlowMod {
 }
 
 // refreshNDMeterDrops reads how many punts the meter has dropped. A failed
-// read keeps the last count.
+// read keeps the last count. A reading below the last one is a meter that
+// started over with its switch: the last count is folded into the total.
 func (h *OverlayModeHandler) refreshNDMeterDrops(ctx context.Context) {
 	stats, err := h.ofClient.GetMeterStats(ctx, overlayNDMeterID)
 	if err != nil {
 		h.logger.Debug("reading the overlay ND meter", slog.Any("error", err))
 		return
 	}
-	h.nd.meterCurrent.Store(stats.BandPackets())
+	drops := stats.BandPackets()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if last := h.nd.meterCurrent.Load(); drops < last {
+		h.nd.meterDropped.Add(last)
+	}
+	h.nd.meterCurrent.Store(drops)
 }
 
 // ndStatus reports the ND counters. Caller holds mu.

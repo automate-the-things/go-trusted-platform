@@ -20,6 +20,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/util"
 )
 
 func TestRemoveFileIfExists_FileExists(t *testing.T) {
@@ -88,11 +90,11 @@ func TestFileExists_True(t *testing.T) {
 	defer os.Remove(tmpFile.Name())
 	tmpFile.Close()
 
-	assert.True(t, fileExists(tmpFile.Name()))
+	assert.True(t, util.FileExists(tmpFile.Name()))
 }
 
 func TestFileExists_False(t *testing.T) {
-	assert.False(t, fileExists("/nonexistent/path/file.txt"))
+	assert.False(t, util.FileExists("/nonexistent/path/file.txt"))
 }
 
 func TestFileExists_Directory(t *testing.T) {
@@ -101,8 +103,8 @@ func TestFileExists_Directory(t *testing.T) {
 	require.NoError(t, err)
 	defer os.RemoveAll(tmpDir)
 
-	// fileExists returns true for directories too (it uses os.Stat)
-	assert.True(t, fileExists(tmpDir))
+	// FileExists returns true for directories too (it uses os.Stat)
+	assert.True(t, util.FileExists(tmpDir))
 }
 
 func TestDirExists_True(t *testing.T) {

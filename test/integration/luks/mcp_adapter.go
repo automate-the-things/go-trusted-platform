@@ -41,7 +41,7 @@ const (
 	mcpClientVersion   = "1.0.0"
 )
 
-// MCP LUKS tool names per pkg/api/mcp/phase35_tools.go.
+// MCP LUKS tool names per pkg/api/mcp/ceremony_piv_luks_fido2_tools.go.
 const (
 	mcpToolStatus           = "platform_luks_status"
 	mcpToolListSlots        = "platform_luks_list_slots"

@@ -50,20 +50,24 @@ type Bucket struct {
 }
 
 // bucketLength returns the encoded bucket length (fixed part plus actions)
-func (b *Bucket) bucketLength() uint16 {
+func (b *Bucket) bucketLength() int {
 	length := bucketFixedLength
 	for _, action := range b.Actions {
 		length += int(action.Length())
 	}
-	return uint16((length + 7) & ^7)
+	return (length + 7) & ^7
 }
 
-// MarshalBinary encodes the bucket
+// MarshalBinary encodes the bucket, refusing one too long for its 16-bit
+// length field.
 func (b *Bucket) MarshalBinary() ([]byte, error) {
 	length := b.bucketLength()
+	if length > MaxMessageSize {
+		return nil, &ErrMessageLengthOverflow{MessageType: OFPTGroupMod, Length: length}
+	}
 	data := make([]byte, length)
 
-	ByteOrder.PutUint16(data[0:2], length)
+	ByteOrder.PutUint16(data[0:2], uint16(length))
 	ByteOrder.PutUint16(data[2:4], b.Weight)
 	ByteOrder.PutUint32(data[4:8], b.WatchPort)
 	ByteOrder.PutUint32(data[8:12], b.WatchGroup)
@@ -116,7 +120,8 @@ func (g *GroupMod) AddBucket(weight uint16, actions ...Action) *GroupMod {
 	return g
 }
 
-// MarshalBinary encodes the GroupMod
+// MarshalBinary encodes the GroupMod, refusing one too long for the 16-bit
+// OpenFlow length field.
 func (g *GroupMod) MarshalBinary() ([]byte, error) {
 	bucketsData := make([]byte, 0)
 	for i := range g.Buckets {
@@ -129,6 +134,9 @@ func (g *GroupMod) MarshalBinary() ([]byte, error) {
 
 	// Total length: header (8) + body (8) + buckets
 	length := HeaderSize + groupModFixedLength + len(bucketsData)
+	if length > MaxMessageSize {
+		return nil, &ErrMessageLengthOverflow{MessageType: OFPTGroupMod, Length: length}
+	}
 	g.Header.Length = uint16(length)
 
 	data := make([]byte, length)

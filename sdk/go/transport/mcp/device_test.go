@@ -240,7 +240,7 @@ func TestDeviceMCP_AttestDevice_NoChallengeAndZeroBaseline(t *testing.T) {
 }
 
 // TestDeviceMCP_IssueAttestationChallenge_CallsTheToolAndDecodesTheChallenge
-// pins the MCP challenge issue (owner ruling 1234: challenges are issued over
+// pins the MCP challenge issue (challenges are issued over
 // MCP, not QUIC): the SDK calls device_attest_challenge with the device id and
 // decodes the daemon's reply, which pkg/api/mcp marshalResult builds by
 // json.Marshal of the IssueAttestationChallengeResponse then json.Unmarshal

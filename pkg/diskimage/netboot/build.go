@@ -15,6 +15,8 @@ package netboot
 
 import (
 	"context"
+	"debug/pe"
+	"fmt"
 	"io/fs"
 	"os"
 	"path"
@@ -43,6 +45,8 @@ const (
 	TFTPTreeDir = "rpi-tftp"
 	// ARM64IPXEFile is the db-signed arm64 iPXE, served as snponly-aarch64.efi.
 	ARM64IPXEFile = "firmware/snponly-aarch64.efi"
+	// X86_64IPXEFile is the db-signed x86-64 iPXE, served as ipxe.efi.
+	X86_64IPXEFile = "firmware/ipxe.efi"
 )
 
 // Set is one media set a netboot build produces.
@@ -132,6 +136,11 @@ type Config struct {
 	// IPXEFile is the arm64 iPXE the build signs (the ipxe-builder's
 	// bin-arm64-efi/snponly.efi, verified against its SHA256SUMS).
 	IPXEFile string
+	// X86IPXEFile is the x86-64 iPXE the build signs when it builds an
+	// x86_64 set (the ipxe-builder's bin-x86_64-efi/ipxe.efi, verified
+	// against its SHA256SUMS). Empty leaves it out of the build, and the
+	// container serves upstream's unsigned one.
+	X86IPXEFile string
 	// CacheDir caches the pinned Alpine netboot tarballs.
 	CacheDir string
 	// OutputDir receives the build; it is replaced.
@@ -169,6 +178,7 @@ type Result struct {
 
 // Build produces a netboot media build: one media set per Set, the
 // Raspberry Pi TFTP tree and the signed arm64 iPXE when the Pi set is built,
+// the signed x86-64 iPXE when an x86_64 set is built and the file is given,
 // the index and the checksums. The result is loaded back through the
 // container's own loaders before Build returns, so a build the container
 // would refuse is a build error.
@@ -193,6 +203,12 @@ func Build(ctx context.Context, cfg *Config) (*Result, error) {
 			return nil, err
 		}
 		index.MediaSets = append(index.MediaSets, set.Name)
+		if set.Architecture == ipxe.ArchitectureX86_64 && c.X86IPXEFile != "" && index.X86_64IPXE == "" {
+			if err := c.placeX86IPXE(set.Name, staged.media.secureBoot); err != nil {
+				return nil, err
+			}
+			index.X86_64IPXE = X86_64IPXEFile
+		}
 		if set.Name != container.MediaSetRaspberryPi {
 			continue
 		}
@@ -520,34 +536,76 @@ func placeKernel(src, dst string, material *iso.SecureBootMaterial) error {
 // the Pi set's own packages and U-Boot build, and the arm64 iPXE U-Boot
 // chains, db-signed.
 func (c *Config) piBootFiles(ctx context.Context, set *stagedSet) error {
-	fail := func(step string, err error) error {
-		return &BuildError{Set: container.MediaSetRaspberryPi, Step: step, Err: err}
-	}
 	image := set.media.image
 	prefetch := filepath.Join(image.MediaDir, "apks-prefetch", string(image.Target.Architecture()))
 	if err := Stage(ctx, Inputs{Model: c.Model, PrefetchDir: prefetch, UBoot: image.UBoot}, filepath.Join(c.OutputDir, TFTPTreeDir)); err != nil {
-		return fail("staging the TFTP tree", err)
+		return &BuildError{Set: container.MediaSetRaspberryPi, Step: "staging the TFTP tree", Err: err}
 	}
+	return c.placeIPXE(ipxeInput{set: container.MediaSetRaspberryPi, name: "arm64 iPXE", src: c.IPXEFile, dst: ARM64IPXEFile}, set.media.secureBoot)
+}
 
-	if err := artifacts.VerifyChecksums(filepath.Dir(c.IPXEFile), "run `make ipxe-build`"); err != nil {
-		return fail("verifying the arm64 iPXE", err)
+// placeX86IPXE puts the x86-64 iPXE in the build for the named set: checked
+// to be a program x86-64 firmware can start, then db-signed as the arm64 one.
+func (c *Config) placeX86IPXE(set string, material *iso.SecureBootMaterial) error {
+	return c.placeIPXE(ipxeInput{set: set, name: "x86-64 iPXE", src: c.X86IPXEFile, dst: X86_64IPXEFile, check: checkX86_64EFI}, material)
+}
+
+// ipxeInput is an unsigned iPXE and where the build puts it.
+type ipxeInput struct {
+	// set and name say in an error which program of which set failed.
+	set, name string
+	// src is the ipxe-builder's output, dst its path in the build.
+	src, dst string
+	// check, when set, refuses a program the set's firmware cannot start.
+	check func(file string) error
+}
+
+// placeIPXE verifies an iPXE against the SHA256SUMS beside it and puts it in
+// the build: db-signed when the build has Secure Boot material, as built
+// otherwise.
+func (c *Config) placeIPXE(in ipxeInput, material *iso.SecureBootMaterial) error {
+	fail := func(step string, err error) error { return &BuildError{Set: in.set, Step: step, Err: err} }
+	if err := artifacts.VerifyChecksums(filepath.Dir(in.src), "run `make ipxe-build`"); err != nil {
+		return fail("verifying the "+in.name, err)
 	}
-	dst := filepath.Join(c.OutputDir, filepath.FromSlash(ARM64IPXEFile))
+	if in.check != nil {
+		if err := in.check(in.src); err != nil {
+			return fail("checking the "+in.name, err)
+		}
+	}
+	dst := filepath.Join(c.OutputDir, filepath.FromSlash(in.dst))
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return fail("creating the firmware directory", err)
 	}
-	if set.media.secureBoot == nil {
-		data, err := os.ReadFile(c.IPXEFile)
+	if material == nil {
+		data, err := os.ReadFile(in.src)
 		if err != nil {
-			return fail("reading the arm64 iPXE", err)
+			return fail("reading the "+in.name, err)
 		}
 		if err := os.WriteFile(dst, data, 0o644); err != nil {
-			return fail("placing the arm64 iPXE", err)
+			return fail("placing the "+in.name, err)
 		}
 		return nil
 	}
-	if err := set.media.secureBoot.DB.SignFile(c.IPXEFile, dst); err != nil {
-		return fail("signing the arm64 iPXE", err)
+	if err := material.DB.SignFile(in.src, dst); err != nil {
+		return fail("signing the "+in.name, err)
+	}
+	return nil
+}
+
+// checkX86_64EFI refuses a file that is not an x86-64 EFI application.
+func checkX86_64EFI(file string) error {
+	image, err := pe.Open(file)
+	if err != nil {
+		return &NotX86_64EFIError{File: file, Reason: "not a PE image", Err: err}
+	}
+	defer image.Close()
+	if image.Machine != pe.IMAGE_FILE_MACHINE_AMD64 {
+		return &NotX86_64EFIError{File: file, Reason: fmt.Sprintf("its machine is %#x", image.Machine)}
+	}
+	header, ok := image.OptionalHeader.(*pe.OptionalHeader64)
+	if !ok || header.Subsystem != pe.IMAGE_SUBSYSTEM_EFI_APPLICATION {
+		return &NotX86_64EFIError{File: file, Reason: "its subsystem is not EFI application"}
 	}
 	return nil
 }

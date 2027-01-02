@@ -216,8 +216,8 @@ type DeployConfig struct {
 
 	// NetbootMediaDir is the netboot media build on this machine
 	// (container.NetbootMedia), staged into DataDir as it is laid out;
-	// required: the container serves every media set from it. Its TFTP tree and arm64 iPXE configure the container
-	// (BOOTSTRAP_TFTP_DIR, BOOTSTRAP_ARM64_IPXE).
+	// required: the container serves every media set from it. Its TFTP tree and iPXE binaries configure the container
+	// (BOOTSTRAP_TFTP_DIR, BOOTSTRAP_ARM64_IPXE, BOOTSTRAP_X86_64_IPXE).
 	NetbootMediaDir string
 
 	// BootstrapProxyDHCP runs the container's DHCP server as a proxy
@@ -409,8 +409,14 @@ func (c *DeployConfig) ValidateRouter() error {
 // boot node's data_dir and firmware cache must be absolute, persistent and
 // apart from each other, and a firmware cache without boot-node mode would
 // be silently ignored.
+//
+// Without boot-node mode data_dir only has to be absolute, or empty for the
+// default: the container runtime takes a relative path for a volume name.
 func (c *DeployConfig) ValidateBootNode() error {
 	if !c.BootNode {
+		if c.DataDir != "" && !filepath.IsAbs(c.DataDir) {
+			return ErrInvalidDeployConfig{Field: "data_dir", Reason: c.DataDir + " must be an absolute host path"}
+		}
 		if c.FirmwareCacheDir != "" {
 			return ErrInvalidBootNodeConfig{Field: "firmware_cache_dir", Value: c.FirmwareCacheDir, Reason: "is mounted only in boot-node mode (boot_node: true)"}
 		}

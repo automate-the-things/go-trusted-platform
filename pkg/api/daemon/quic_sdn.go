@@ -208,6 +208,10 @@ func (h *QUICServiceHandler) handleSDNOperation(ctx context.Context, req *quicwi
 	case quicwire.OpSDNListBridges:
 		return h.handleSDNListBridges(ctx, req)
 
+	// Topology of every host
+	case quicwire.OpSDNGetTopology:
+		return h.handleSDNGetTopology(ctx, req)
+
 	// Port operations
 	case quicwire.OpSDNCreatePort:
 		return h.handleSDNCreatePort(ctx, req)
@@ -255,6 +259,25 @@ func (h *QUICServiceHandler) handleSDNOperation(ctx context.Context, req *quicwi
 	default:
 		return h.errorResponse(quicwire.StatusNotImplemented, ErrQUICUnknownOpcode{Opcode: req.Opcode})
 	}
+}
+
+// handleSDNGetTopology answers the network topology of every host the caller
+// may see. The service decides from the caller in ctx what that is; its gRPC
+// status codes become the matching QUIC statuses.
+func (h *QUICServiceHandler) handleSDNGetTopology(ctx context.Context, req *quicwire.Request) *quicwire.Response {
+	var topologyReq platformv1.GetNetworkTopologyRequest
+	if len(req.Payload) > 0 {
+		if err := quicwire.DecodePayload(req.Payload, &topologyReq); err != nil {
+			return h.errorResponse(quicwire.StatusInvalidRequest, ErrQUICDecodingFailed{Cause: err})
+		}
+	}
+
+	resp, err := h.sdnService.GetNetworkTopology(ctx, &topologyReq)
+	if err != nil {
+		h.logger.Error(err, "failed to get the network topology")
+		return h.grpcDelegateErrorToQUIC("get the network topology", err)
+	}
+	return h.encodeSDNResponse(resp)
 }
 
 // =============================================================================
@@ -379,7 +402,7 @@ func (h *QUICServiceHandler) handleSDNDeletePort(ctx context.Context, req *quicw
 	if err != nil {
 		h.logger.Error(err, "failed to delete SDN port",
 			"bridge", deleteReq.GetBridgeId(), "port", deleteReq.GetPortId())
-		return h.errorResponse(quicwire.StatusInternalError, ErrQUICOperationFailed{Op: "SDNDeletePort", Cause: err})
+		return h.errorResponse(sdnQUICStatus(err), ErrQUICOperationFailed{Op: "SDNDeletePort", Cause: err})
 	}
 
 	return h.encodeSDNResponse(resp)
@@ -622,7 +645,7 @@ func (h *QUICServiceHandler) handleSDNSetVLAN(ctx context.Context, req *quicwire
 	})
 	if err != nil {
 		h.logger.Error(err, "failed to set VLAN", "port", setReq.PortName, "vlan", setReq.VLAN)
-		return h.errorResponse(quicwire.StatusInternalError, ErrQUICOperationFailed{Op: "SDNSetVLAN", Cause: err})
+		return h.errorResponse(sdnQUICStatus(err), ErrQUICOperationFailed{Op: "SDNSetVLAN", Cause: err})
 	}
 
 	return h.encodeSDNResponse(&SDNSetVLANResponse{
@@ -812,6 +835,13 @@ func (h *QUICServiceHandler) handleSDNListPolicies(ctx context.Context, req *qui
 // Metrics Handler (daemon-native)
 // =============================================================================
 
+// sdnMetricsError fails the metrics call: a count that could not be read is
+// not reported as a lower one.
+func (h *QUICServiceHandler) sdnMetricsError(listing string, err error) *quicwire.Response {
+	h.logger.Error(err, "failed to read SDN metrics", "listing", listing)
+	return h.errorResponse(sdnQUICStatus(err), ErrQUICOperationFailed{Op: "SDNGetMetrics", Cause: err})
+}
+
 func (h *QUICServiceHandler) handleSDNGetMetrics(ctx context.Context, req *quicwire.Request) *quicwire.Response {
 	var metricsReq SDNGetMetricsRequest
 	if len(req.Payload) > 0 {
@@ -825,51 +855,41 @@ func (h *QUICServiceHandler) handleSDNGetMetrics(ctx context.Context, req *quicw
 	}
 
 	bridgesResp, err := h.sdnService.ListBridges(ctx, &platformv1.ListBridgesRequest{})
-	if err == nil {
-		metrics.BridgeCount = len(bridgesResp.GetBridges())
+	if err != nil {
+		return h.sdnMetricsError("bridges", err)
 	}
+	metrics.BridgeCount = len(bridgesResp.GetBridges())
 
-	if metricsReq.BridgeName != "" {
-		flowsResp, flowErr := h.sdnService.ListFlows(ctx, &platformv1.ListFlowsRequest{
-			BridgeId: metricsReq.BridgeName,
-		})
-		if flowErr == nil {
-			metrics.FlowCount = len(flowsResp.GetFlows())
-		}
-
-		portsResp, portErr := h.sdnService.ListPorts(ctx, &platformv1.ListPortsRequest{
-			BridgeId: metricsReq.BridgeName,
-		})
-		if portErr == nil {
-			metrics.PortCount = len(portsResp.GetPorts())
-		}
-	} else if bridgesResp != nil {
+	bridgeIDs := []string{metricsReq.BridgeName}
+	if metricsReq.BridgeName == "" {
+		bridgeIDs = bridgeIDs[:0]
 		for _, bridge := range bridgesResp.GetBridges() {
 			bridgeID := bridge.GetId()
-			if bridgeID == "" && bridge.GetConfig() != nil {
+			if bridgeID == "" {
 				bridgeID = bridge.GetConfig().GetName()
 			}
-
-			flowsResp, flowErr := h.sdnService.ListFlows(ctx, &platformv1.ListFlowsRequest{
-				BridgeId: bridgeID,
-			})
-			if flowErr == nil {
-				metrics.FlowCount += len(flowsResp.GetFlows())
-			}
-
-			portsResp, portErr := h.sdnService.ListPorts(ctx, &platformv1.ListPortsRequest{
-				BridgeId: bridgeID,
-			})
-			if portErr == nil {
-				metrics.PortCount += len(portsResp.GetPorts())
-			}
+			bridgeIDs = append(bridgeIDs, bridgeID)
 		}
 	}
+	for _, bridgeID := range bridgeIDs {
+		flowsResp, err := h.sdnService.ListFlows(ctx, &platformv1.ListFlowsRequest{BridgeId: bridgeID})
+		if err != nil {
+			return h.sdnMetricsError("flows", err)
+		}
+		metrics.FlowCount += len(flowsResp.GetFlows())
 
-	policiesResp, policyErr := h.sdnService.ListPolicies(ctx, &platformv1.ListPoliciesRequest{})
-	if policyErr == nil {
-		metrics.PolicyCount = len(policiesResp.GetPolicies())
+		portsResp, err := h.sdnService.ListPorts(ctx, &platformv1.ListPortsRequest{BridgeId: bridgeID})
+		if err != nil {
+			return h.sdnMetricsError("ports", err)
+		}
+		metrics.PortCount += len(portsResp.GetPorts())
 	}
+
+	policiesResp, err := h.sdnService.ListPolicies(ctx, &platformv1.ListPoliciesRequest{})
+	if err != nil {
+		return h.sdnMetricsError("policies", err)
+	}
+	metrics.PolicyCount = len(policiesResp.GetPolicies())
 
 	return h.encodeSDNResponse(&SDNGetMetricsResponse{
 		Metrics:   metrics,

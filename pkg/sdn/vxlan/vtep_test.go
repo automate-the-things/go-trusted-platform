@@ -14,6 +14,7 @@
 package vxlan
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -68,6 +69,7 @@ func (f *fakeOVS) AddVXLANPortWithName(_ context.Context, _, port string, cfg *o
 		IsFlowRemote: cfg.RemoteFlow,
 		IsFlowKey:    cfg.Key == 0,
 		DstPort:      cfg.DstPort,
+		LocalIP:      cfg.LocalIP,
 	}
 	f.preload(port, p)
 	return p, nil
@@ -200,9 +202,11 @@ func TestVTEPManager_StartAdoptsMatchingPort(t *testing.T) {
 
 func TestVTEPManager_StartRefusesForeignPort(t *testing.T) {
 	tests := map[string]*ovs.VXLANPort{
-		"fixed remote":   {IsFlowRemote: false, IsFlowKey: true, RemoteIP: netip.MustParseAddr("192.0.2.9")},
-		"fixed key":      {IsFlowRemote: true, IsFlowKey: false, Key: 100},
-		"other UDP port": {IsFlowRemote: true, IsFlowKey: true, DstPort: 8472},
+		"fixed remote":        {IsFlowRemote: false, IsFlowKey: true, RemoteIP: netip.MustParseAddr("192.0.2.9")},
+		"fixed key":           {IsFlowRemote: true, IsFlowKey: false, Key: 100},
+		"other UDP port":      {IsFlowRemote: true, IsFlowKey: true, DstPort: 8472, LocalIP: netip.MustParseAddr("192.0.2.1")},
+		"other local address": {IsFlowRemote: true, IsFlowKey: true, DstPort: DefaultVXLANPort, LocalIP: netip.MustParseAddr("192.0.2.7")},
+		"no local address":    {IsFlowRemote: true, IsFlowKey: true, DstPort: DefaultVXLANPort},
 	}
 	for name, existing := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -348,4 +352,20 @@ func TestVTEPManager_ResolveOFPortFailures(t *testing.T) {
 
 		assert.ErrorIs(t, err, ErrOFPortUnassigned)
 	})
+}
+
+func TestWithVTEPLogger_ReplacesTheConstructorLogger(t *testing.T) {
+	var constructorOut, optionOut bytes.Buffer
+	constructorLogger := slog.New(slog.NewTextHandler(&constructorOut, nil))
+	optionLogger := slog.New(slog.NewTextHandler(&optionOut, nil))
+
+	m, err := NewVTEPManager(validVTEPConfig(), newFakeOVS(), "br-int", constructorLogger,
+		WithVTEPLogger(optionLogger))
+	require.NoError(t, err)
+
+	require.NoError(t, m.Start(context.Background()))
+
+	assert.Contains(t, optionOut.String(), "VTEP manager started")
+	assert.Contains(t, optionOut.String(), "local_vtep=192.0.2.1")
+	assert.Empty(t, constructorOut.String(), "the option logger supersedes the constructor's")
 }

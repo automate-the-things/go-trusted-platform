@@ -49,10 +49,13 @@ type BootProfileFinder interface {
 	FindProfileForDevice(ctx context.Context, dev *entities.Device) (*entities.DeviceProfile, error)
 }
 
-// BootAttestor is the quote verifier every transport shares; the in-process
-// DeviceService gRPC implementation satisfies it.
+// BootAttestor judges a boot quote with the quote verifier every transport
+// shares, against channelNonce, the nonce derived from the TLS connection the
+// delivery arrived on. That nonce is the boot challenge, so the request names
+// no challenge_id. The in-process DeviceService gRPC implementation satisfies
+// it; the method is served on no transport.
 type BootAttestor interface {
-	AttestDevice(ctx context.Context, req *platformv1.AttestDeviceRequest) (*platformv1.AttestDeviceResponse, error)
+	AttestBootDevice(ctx context.Context, req *platformv1.AttestDeviceRequest, channelNonce []byte) (*platformv1.AttestDeviceResponse, error)
 }
 
 // BootCABundle is the platform CA's PEM bundle (roots and intermediates).
@@ -99,7 +102,8 @@ type BootService struct {
 	ca       BootCABundle
 
 	// window is the time allowed from the TLS handshake to quote
-	// verification for one boot delivery (owner ruling 369 d).
+	// verification for one boot delivery, so the nonce taken from the
+	// handshake is still fresh when the quote is judged.
 	window time.Duration
 	now    func() time.Time
 }
@@ -189,8 +193,9 @@ func (s *BootService) Certificate(ctx context.Context, in BootCertificateInput) 
 // that its boot state verifies, and only then returns that device's
 // material. Every check fails closed.
 func (s *BootService) Deliver(ctx context.Context, in BootDeliveryInput) (*BootDeliveryResponse, error) {
-	// Owner ruling 369 d: one boot delivery per TLS connection. The claim
-	// comes before every other check and holds whatever the outcome, so a
+	// One boot delivery per TLS connection, because the fresh nonce comes
+	// from the connection and is good for one delivery only. The claim comes
+	// before every other check and holds whatever the outcome, so a
 	// second delivery on the connection is always refused (fail closed).
 	conn, err := channelbind.ClaimDeliver(ctx)
 	if err != nil {
@@ -234,7 +239,7 @@ func (s *BootService) Deliver(ctx context.Context, in BootDeliveryInput) (*BootD
 	// records a verdict.
 	attestCtx, cancel := context.WithDeadline(ctx, conn.Deadline(s.window))
 	defer cancel()
-	verdict, err := s.attest(attestCtx, dev, in.Evidence)
+	verdict, err := s.attest(attestCtx, dev, in)
 	if err != nil {
 		if werr := conn.Within(now(), s.window); werr != nil {
 			return nil, ErrBootRefused{Serial: dev.Serial, Reason: "boot delivery window exceeded", Cause: werr}
@@ -283,14 +288,15 @@ func (s *BootService) resolve(ctx context.Context, identity string) (*entities.D
 	return dev, nil
 }
 
-// attest runs the shared verifier. A negative verdict and a call the
+// attest runs the shared verifier on the delivery's evidence and the channel
+// nonce of its connection. A negative verdict and a call the
 // verifier refused to evaluate (unusable evidence, no trustworthy AK) both
 // refuse the boot; only a fault on the server's side is unavailable.
-func (s *BootService) attest(ctx context.Context, dev *entities.Device, evidence []byte) (*platformv1.AttestDeviceResponse, error) {
-	verdict, err := s.attestor.AttestDevice(ctx, &platformv1.AttestDeviceRequest{
+func (s *BootService) attest(ctx context.Context, dev *entities.Device, in BootDeliveryInput) (*platformv1.AttestDeviceResponse, error) {
+	verdict, err := s.attestor.AttestBootDevice(ctx, &platformv1.AttestDeviceRequest{
 		DeviceId: strconv.FormatUint(dev.ID, 10),
-		Evidence: evidence,
-	})
+		Evidence: in.Evidence,
+	}, in.ChannelNonce)
 	if err != nil {
 		switch status.Code(err) {
 		case codes.InvalidArgument, codes.FailedPrecondition, codes.NotFound, codes.PermissionDenied:

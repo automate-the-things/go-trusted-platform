@@ -59,10 +59,15 @@ const (
 // SDR repository can be read; a failed SDR read degrades to unnamed
 // sensors rather than failing the log.
 func (c *ipmiClient) GetEventLog(ctx context.Context) (*EventLog, error) {
+	return retryUnsent(func() (*EventLog, error) { return c.getEventLogOnce(ctx) })
+}
+
+// getEventLogOnce is one attempt of GetEventLog.
+func (c *ipmiClient) getEventLogOnce(ctx context.Context) (*EventLog, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, ErrEventLogRead{Operation: "info", Cause: err}
 	}
-	release, acqErr := c.acquire()
+	release, acqErr := c.acquire(ctx)
 	if acqErr != nil {
 		return nil, acqErr
 	}

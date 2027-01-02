@@ -29,9 +29,6 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// contextKey is a typed key for context values to satisfy SA1029.
-type unixContextKey string
-
 // =============================================================================
 // Error Type Tests
 // =============================================================================
@@ -1040,22 +1037,4 @@ func TestUnixAuthInfo_AuthType(t *testing.T) {
 
 func TestUnixAuthInfo_ImplementsAuthInfo(t *testing.T) {
 	var _ credentials.AuthInfo = unixAuthInfo{}
-}
-
-// =============================================================================
-// Wrapped Server Stream Tests
-// =============================================================================
-
-func TestWrappedServerStream_Context(t *testing.T) {
-	originalCtx := context.Background()
-	newCtx := context.WithValue(context.Background(), unixContextKey("test"), "value")
-
-	wrapped := &wrappedServerStream{
-		ServerStream: &mockServerStream{ctx: originalCtx},
-		ctx:          newCtx,
-	}
-
-	if got := wrapped.Context(); got != newCtx {
-		t.Error("Context() should return the wrapped context")
-	}
 }

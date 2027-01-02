@@ -24,6 +24,7 @@ import (
 
 	restapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil/publicnames"
 	restiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/iam"
 )
 
@@ -42,7 +43,8 @@ const minimumDaemonRoutes = 100
 // tables pkg/webservice/v1 TestRegisterRoutes_EveryRouteStillExists guards).
 // It compares the built table with testdata/daemon_routes.golden: a removed
 // line is a route the daemon no longer serves, an added line a new route.
-// Edit the golden by hand; there is no -update flag.
+// make update-public-surface rewrites the golden; review the diff. After the
+// freeze it is also compared with the golden of the last release.
 //
 // Public surface guard: rest-daemon-route-golden.
 func TestDaemonREST_EveryRouteStillExists(t *testing.T) {
@@ -52,6 +54,9 @@ func TestDaemonREST_EveryRouteStillExists(t *testing.T) {
 		"the route walk enumerated only %d routes, below the %d vacuity floor: the fixture failed to build the table",
 		len(built), minimumDaemonRoutes)
 
+	if publicnames.Updating() {
+		require.NoError(t, os.WriteFile(daemonRouteGoldenPath, testutil.RenderLines(built), 0o600))
+	}
 	added, removed := diffDaemonRouteGolden(t, built)
 	if len(removed) > 0 {
 		t.Errorf("%d route(s) the daemon used to serve are GONE from its REST table.\n"+
@@ -62,6 +67,7 @@ func TestDaemonREST_EveryRouteStillExists(t *testing.T) {
 		t.Errorf("%d new route(s) are not recorded in %s.\nAdd these lines, and check each is gated:\n  %s",
 			len(added), daemonRouteGoldenPath, strings.Join(added, "\n  "))
 	}
+	testutil.CheckReleasedGolden(t, "rest-daemon-route-golden", testutil.LineFacts, "pkg/api/daemon/"+daemonRouteGoldenPath)
 }
 
 // TestDaemonREST_GoldenCatchesDroppedGroup proves the golden sees a group

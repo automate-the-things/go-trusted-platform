@@ -191,3 +191,67 @@ func TestReloadFromDiskWithSnapshot(t *testing.T) {
 		t.Errorf("sections = %v", sections)
 	}
 }
+
+func TestCov964NewFileSnapshotStoreEmptyRoot(t *testing.T) {
+	store, err := NewFileSnapshotStore("")
+	if store != nil {
+		t.Fatalf("store = %v, want nil", store)
+	}
+	var cfgErr ErrInvalidSnapshotConfig
+	if !errors.As(err, &cfgErr) || cfgErr.Field != "root" {
+		t.Fatalf("err = %v, want ErrInvalidSnapshotConfig on root", err)
+	}
+}
+
+func TestCov964NewFileSnapshotStoreRootIsFile(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewFileSnapshotStore(dir)
+	if err != nil {
+		t.Fatalf("NewFileSnapshotStore: %v", err)
+	}
+	if err := store.Put(&Snapshot{ID: "file"}); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	// A root below a regular file cannot be created.
+	_, err = NewFileSnapshotStore(filepath.Join(store.pathFor("file"), "sub"))
+	var wrapped *WrappedError
+	if !errors.As(err, &wrapped) {
+		t.Fatalf("err = %v, want *WrappedError", err)
+	}
+}
+
+func TestCov964PutRejectsMissingID(t *testing.T) {
+	store, err := NewFileSnapshotStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFileSnapshotStore: %v", err)
+	}
+	for name, snap := range map[string]*Snapshot{"nil": nil, "empty id": {}} {
+		t.Run(name, func(t *testing.T) {
+			var cfgErr ErrInvalidSnapshotConfig
+			if err := store.Put(snap); !errors.As(err, &cfgErr) || cfgErr.Field != "snapshot.id" {
+				t.Fatalf("Put = %v, want ErrInvalidSnapshotConfig on snapshot.id", err)
+			}
+		})
+	}
+}
+
+func TestCov964DeleteExistingThenMissing(t *testing.T) {
+	store, err := NewFileSnapshotStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFileSnapshotStore: %v", err)
+	}
+	if err := store.Put(&Snapshot{ID: "snap-1"}); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	if err := store.Delete("snap-1"); err != nil {
+		t.Fatalf("Delete existing: %v", err)
+	}
+	var notFound ErrSnapshotNotFound
+	if _, err := store.Get("snap-1"); !errors.As(err, &notFound) {
+		t.Fatalf("Get after Delete = %v, want ErrSnapshotNotFound", err)
+	}
+	err = store.Delete("snap-1")
+	if !errors.As(err, &notFound) || notFound.ID != "snap-1" {
+		t.Fatalf("Delete missing = %v, want ErrSnapshotNotFound{snap-1}", err)
+	}
+}

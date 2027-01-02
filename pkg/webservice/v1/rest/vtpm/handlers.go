@@ -114,6 +114,11 @@ func (h *VTPMHandlers) handleServiceError(w http.ResponseWriter, r *http.Request
 		h.respWriter.Error400(w, r, err)
 		return
 	}
+	var unreadable vtpm.ErrBundleUnreadable
+	if errors.As(err, &unreadable) {
+		h.respWriter.Error500(w, r, err)
+		return
+	}
 
 	errMsg := err.Error()
 
@@ -431,12 +436,30 @@ func (h *VTPMHandlers) ExportBundle(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/gzip")
 	w.Header().Set("Content-Disposition", "attachment; filename=\""+id+".tar.gz\"")
 
-	err := h.service.ExportBundle(ctx, id, w)
-	if err != nil {
-		// If we haven't written anything yet, we can send an error response
+	body := &startedWriter{ResponseWriter: w}
+	if err := h.service.ExportBundle(ctx, id, body); err != nil {
+		if body.started {
+			h.logger.Errorf("vtpm: export of bundle %s failed after the first byte: %v", id, err)
+			// The 200 is sent: only a broken connection tells the client
+			// that the archive is incomplete.
+			panic(http.ErrAbortHandler)
+		}
+		w.Header().Del("Content-Disposition")
 		h.handleServiceError(w, r, err)
 		return
 	}
+}
+
+// startedWriter records whether a write reached the response, which commits
+// its status and headers.
+type startedWriter struct {
+	http.ResponseWriter
+	started bool
+}
+
+func (w *startedWriter) Write(p []byte) (int, error) {
+	w.started = true
+	return w.ResponseWriter.Write(p)
 }
 
 // ImportBundle handles POST /api/v1/vtpm/bundles/import
@@ -470,6 +493,11 @@ func (h *VTPMHandlers) ValidateBundle(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	err := h.service.ValidateBundle(ctx, id)
+	if fault := vtpm.ValidationFault(id, err); fault != nil {
+		h.logger.Error(err, "bundle validation could not run", "id", id)
+		h.handleServiceError(w, r, fault)
+		return
+	}
 	if err != nil {
 		h.respWriter.Success200(w, r, ValidateBundleResponse{
 			Valid:  false,
