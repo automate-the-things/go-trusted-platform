@@ -94,10 +94,11 @@ func pcrArg(args map[string]interface{}) (int, error) {
 }
 
 // pcrListArg reads the PCR selection pcrs. A missing one is no selection; an
-// entry that is no PCR index, or a value that is no list, is refused.
+// entry that is no PCR index, or a value that is no list, null included, is
+// refused.
 func pcrListArg(args map[string]interface{}) ([]int, error) {
-	raw := args["pcrs"]
-	if raw == nil {
+	raw, present := args["pcrs"]
+	if !present {
 		return nil, nil
 	}
 	invalid := ErrInvalidArgument{Msg: "pcrs must be a list of PCR indices"}
