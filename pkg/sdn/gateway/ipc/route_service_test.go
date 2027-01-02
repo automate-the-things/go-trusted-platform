@@ -51,6 +51,8 @@ type fakeRoutes struct {
 	syncTable  int
 	ended      []rib.Producer
 	lost       chan rib.Producer
+	// calls are the registrations and losses in their order.
+	calls []string
 	// session is the answer to a registration.
 	session rib.Session
 	// originated are the prefixes of the last EndOfSync that named any.
@@ -72,6 +74,7 @@ func newFakeRoutes() *fakeRoutes {
 }
 
 func (f *fakeRoutes) Lost(p rib.Producer) error {
+	f.calls = append(f.calls, "lost "+string(p))
 	f.lost <- p
 	return f.err
 }
@@ -81,6 +84,7 @@ func (f *fakeRoutes) StartSession(p rib.Producer) (rib.Session, error) {
 		return rib.Session{}, f.err
 	}
 	f.registered[p] = true
+	f.calls = append(f.calls, "start "+string(p))
 	return f.session, nil
 }
 

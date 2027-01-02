@@ -14,6 +14,7 @@
 package ipc
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -89,6 +90,49 @@ func TestRouteSession_EndOfAnOlderConnectionLosesNothing(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 	requireLost(t, owner, rib.Tunnels)
+}
+
+// A registration on a new connection can come before the end of the older one
+// was handled. The route owner then hears of the loss first, and only once.
+func TestRouteSession_LossComesBeforeTheNextRegistration(t *testing.T) {
+	owner := newFakeRoutes()
+	server := NewServer(&fakeNode{}, Policy{})
+	server.SetServices(Services{Routes: func() (RouteOwner, error) { return owner, nil }})
+	register := func(conn *boundConn) {
+		t.Helper()
+		ctx := peer.NewContext(testContext(t), &peer.Peer{AuthInfo: boundAuthInfo{conn: conn}})
+		if _, err := server.registerProducer(ctx, owner, rib.BGP); err != nil {
+			t.Fatalf("registerProducer: %v", err)
+		}
+	}
+	older, newer := &boundConn{ended: make(chan struct{})}, &boundConn{ended: make(chan struct{})}
+	// The older connection has ended, and nothing has waited for it yet.
+	close(older.ended)
+	server.routes.conns = map[rib.Producer]*boundConn{rib.BGP: older}
+	owner.registered[rib.BGP] = true
+
+	register(newer)
+	want := []string{"lost bgp", "start bgp"}
+	if !slices.Equal(owner.calls, want) {
+		t.Fatalf("the route owner got %q, want %q", owner.calls, want)
+	}
+	// The wait for the older connection finds its loss reported.
+	server.awaitProducerEnd(rib.BGP, older)
+	if !slices.Equal(owner.calls, want) {
+		t.Fatalf("the route owner got %q, want %q", owner.calls, want)
+	}
+	if server.routes.conns[rib.BGP] != newer {
+		t.Fatal("the newer connection is not the producer's")
+	}
+
+	// One that is still open is replaced without a loss.
+	last := &boundConn{ended: make(chan struct{})}
+	register(last)
+	if want = append(want, "start bgp"); !slices.Equal(owner.calls, want) {
+		t.Fatalf("the route owner got %q, want %q", owner.calls, want)
+	}
+	close(newer.ended)
+	close(last.ended)
 }
 
 // A connection whose producer never registered, or was refused, ends without
