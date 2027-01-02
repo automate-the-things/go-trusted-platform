@@ -15,6 +15,7 @@ package qemu
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"os"
@@ -28,8 +29,12 @@ import (
 )
 
 // greetingRetryPause is the time between two connections to a QMP socket when
-// the first did not begin with a greeting.
+// the first did not begin with a greeting or got the reply to another command.
 const greetingRetryPause = 50 * time.Millisecond
+
+// connectionCheck is the command that shows whether a new connection gets its
+// own replies. It changes nothing in QEMU.
+const connectionCheck = "query-version"
 
 // VMStatus represents the current status of a QEMU virtual machine.
 type VMStatus string
@@ -193,9 +198,12 @@ func (m *Monitor) Connect(ctx context.Context) error {
 }
 
 // connectGreeted connects to the QMP socket until a connection begins with a
-// real greeting. go-qemu takes any first message for the greeting, so after an
-// early event every reply would be read one command late. Such a connection is
-// closed and made again, within the monitor's timeout and until ctx ends.
+// real greeting and gives a command its own reply. go-qemu takes any first
+// message for the greeting and any second one for the reply to its
+// qmp_capabilities, but QEMU can send an event at any time, and the reply to a
+// command of an earlier connection to a later one. After either, every reply
+// would be read one command late. Such a connection is closed and made again,
+// within the monitor's timeout and until ctx ends.
 func (m *Monitor) connectGreeted(ctx context.Context) (*qmp.SocketMonitor, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -208,6 +216,10 @@ func (m *Monitor) connectGreeted(ctx context.Context) (*qmp.SocketMonitor, error
 		defer cancel()
 	}
 
+	// foreign is set once a connection got a reply that was not its own. Its
+	// check may still wait in QEMU, so a refusal that the next handshake reads
+	// can be the reply to that check and does not end the attempts.
+	foreign := false
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -218,10 +230,17 @@ func (m *Monitor) connectGreeted(ctx context.Context) (*qmp.SocketMonitor, error
 			return nil, ErrMonitorConnectionFailed{SocketPath: m.socketPath, Cause: err}
 		}
 
+		operation := "qmp_capabilities"
 		inTime, err := handshake(bounded, mon)
 		greeted := mon.Version != nil && mon.Version.QEMU.Major > 0
 		if inTime && err == nil && greeted {
-			return mon, nil
+			var own bool
+			operation = connectionCheck
+			inTime, own = getsOwnReply(bounded, mon)
+			if inTime && own {
+				return mon, nil
+			}
+			foreign = foreign || inTime
 		}
 
 		// Disconnect closes the socket and waits for the listener to end.
@@ -229,12 +248,15 @@ func (m *Monitor) connectGreeted(ctx context.Context) (*qmp.SocketMonitor, error
 		switch {
 		case ctx.Err() != nil:
 			return nil, ctx.Err()
+		case foreign:
+			m.logger.Debugf("Refused connection to QMP socket %s: a reply was not for its command", m.socketPath)
 		case !inTime && greeted:
-			return nil, ErrMonitorHandshakeFailed{Cause: ErrMonitorTimeout{Operation: "qmp_capabilities"}}
+			return nil, ErrMonitorHandshakeFailed{Cause: ErrMonitorTimeout{Operation: operation}}
 		case inTime && err != nil:
 			return nil, ErrMonitorHandshakeFailed{Cause: err}
+		default:
+			m.logger.Debugf("Refused connection to QMP socket %s: it did not begin with a greeting", m.socketPath)
 		}
-		m.logger.Debugf("Refused connection to QMP socket %s: it did not begin with a greeting", m.socketPath)
 
 		pause := time.NewTimer(greetingRetryPause)
 		select {
@@ -244,9 +266,30 @@ func (m *Monitor) connectGreeted(ctx context.Context) (*qmp.SocketMonitor, error
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
+			if foreign {
+				return nil, ErrMonitorHandshakeFailed{Cause: ErrMonitorForeignReply{SocketPath: m.socketPath}}
+			}
 			return nil, ErrMonitorNoGreeting{SocketPath: m.socketPath}
 		}
 	}
+}
+
+// getsOwnReply sends connectionCheck with an id that no other command has and
+// reports whether the reply carries it. QEMU copies the id of a command into
+// its reply. An error has no id in go-qemu, so it counts as another's reply.
+// When ctx ends first, the connection is closed and inTime is false.
+func getsOwnReply(ctx context.Context, mon *qmp.SocketMonitor) (inTime, own bool) {
+	// After the handshake nothing writes the fields that Disconnect reads.
+	stop := context.AfterFunc(ctx, func() { _ = mon.Disconnect() })
+	id := rand.Text()
+	raw, err := mon.Run([]byte(`{"execute":"` + connectionCheck + `","id":"` + id + `"}`))
+	if !stop() {
+		return false, false
+	}
+	var reply struct {
+		ID string `json:"id"`
+	}
+	return true, err == nil && json.Unmarshal(raw, &reply) == nil && reply.ID == id
 }
 
 // handshake performs the QMP handshake of go-qemu, which has no deadline of

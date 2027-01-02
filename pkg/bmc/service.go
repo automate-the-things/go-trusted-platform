@@ -462,6 +462,17 @@ func (s *Service) GetSystemInfo(ctx context.Context, profileID uint64) (*SystemI
 	return client.GetSystemInfo(ctx)
 }
 
+// DiscoverMACs returns every MAC address the controller of the given profile ID
+// reports for its machine, the primary first. Its errors are those of the
+// package function DiscoverMACs, which opens its own connection.
+func (s *Service) DiscoverMACs(ctx context.Context, profileID uint64) ([]string, error) {
+	config, err := s.profileConfig(ctx, profileID)
+	if err != nil {
+		return nil, err
+	}
+	return DiscoverMACs(ctx, config, s.logger)
+}
+
 // Close removes the clients cached when it is called and closes each one,
 // returning the first close error. The removal is one step under cacheMu, so
 // Close and Invalidate never both take one client, and a replacement cached

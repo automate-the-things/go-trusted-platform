@@ -284,7 +284,12 @@ func (f *fakeTunnelManager) Uplinks() []tunnel.UplinkStatus {
 	return f.uplinks
 }
 
-func (f *fakeTunnelManager) Close() error { f.mu.Lock(); f.closed = true; f.mu.Unlock(); return nil }
+func (f *fakeTunnelManager) Close(context.Context) error {
+	f.mu.Lock()
+	f.closed = true
+	f.mu.Unlock()
+	return nil
+}
 
 // fakeHostFWApplier records the rendered rulesets the host filter applies.
 type fakeHostFWApplier struct {
@@ -371,9 +376,9 @@ func TestEnabledServices_EveryEntryIsBuiltOrRefused(t *testing.T) {
 	names := cfg.EnabledServices()
 	require.Len(t, names, 14)
 	assert.Equal(t, []string{
-		ServiceFirewall, ServiceNAT, ServiceLoadBalancer, ServiceNAT64, ServiceHostFW, ServiceRIB, ServiceTunnels, ServiceTransit,
+		ServiceRIB, ServiceFirewall, ServiceNAT, ServiceLoadBalancer, ServiceNAT64, ServiceHostFW, ServiceTunnels, ServiceTransit,
 		ServiceOverlay, ServiceEdge, ServiceDHCP, ServicePXE, ServiceInspection, ServiceManagementVPN,
-	}, names, "datapath services first, then host services, then the edge sections")
+	}, names, "rib first, then datapath services, then host services, then the edge sections")
 
 	built := map[string]bool{}
 	refused := map[string]bool{}
@@ -410,7 +415,7 @@ func TestNewGateway_RegistersHandlersInDeclaredOrder(t *testing.T) {
 	cfg.Tunnels = tunnels
 	gw, err := NewGateway(cfg)
 	require.NoError(t, err)
-	assert.Equal(t, []string{ServiceFirewall, ServiceRIB, ServiceTunnels}, gw.serviceOrder)
+	assert.Equal(t, []string{ServiceRIB, ServiceFirewall, ServiceTunnels}, gw.serviceOrder)
 	_, isBacked := gw.serviceHandlers[ServiceFirewall].(*backedServiceHandler)
 	assert.True(t, isBacked)
 

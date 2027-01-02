@@ -40,9 +40,9 @@ func (m *memoryZone) AddTLSARecord(_ context.Context, _ string, record *dnsentit
 	return nil
 }
 
-func (m *memoryZone) SaveAndSign(context.Context, *dnsentities.Zone) error { return nil }
-
-func (m *memoryZone) Zone(context.Context, string) (*dnsentities.Zone, error) { return &m.zone, nil }
+func (m *memoryZone) ChangeZone(_ context.Context, _ string, change func(*dnsentities.Zone) error) error {
+	return change(&m.zone)
+}
 
 // at returns the TLSA records published for the controller on port.
 func (m *memoryZone) at(port int) string {
@@ -159,7 +159,7 @@ func TestBMCTrust_EachPortKeepsItsPinAndTLSARecord(t *testing.T) {
 				zone.zone.RecordSet.TLSARecords = nil
 				for p, id := range devices {
 					old := trustTestLeaf(t)
-					if err := putPin(ctx, sharedBMCHost, p, certSPKISHA256(old), certDERSHA256(old)); err != nil {
+					if err := putPin(ctx, sharedBMCHost, p, certSPKISHA256(old), bmc.CertDERSHA256Hex(old)); err != nil {
 						t.Fatal(err)
 					}
 					if err := a.danePublisher.PrePublishRollover(ctx, old, sharedBMCDNSName, uint16(p), "internal."); err != nil {

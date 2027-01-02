@@ -15,6 +15,7 @@ package container
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/spf13/cobra"
 
@@ -70,7 +71,7 @@ Examples:
 
   # Create container with resource limits
   platformctl container create --name myapp --image nginx:latest \
-    --memory 512m --cpu 0.5
+    --memory 512m --cpu 2
 
   # Create container with TPM access
   platformctl container create --name myapp --image myimage \
@@ -96,7 +97,7 @@ Examples:
 	cmd.Flags().BoolVar(&opts.privileged, "privileged", false, "run container in privileged mode")
 	cmd.Flags().StringVar(&opts.networkMode, "network-mode", "", "network mode (bridge, host, none)")
 	cmd.Flags().StringVar(&opts.memory, "memory", "", "memory limit (e.g., 512m, 1g)")
-	cmd.Flags().StringVar(&opts.cpu, "cpu", "", "CPU limit (e.g., 1, 2, 4)")
+	cmd.Flags().StringVar(&opts.cpu, "cpu", "", "CPU limit, a whole number (e.g., 1, 2, 4)")
 	cmd.Flags().StringArrayVar(&opts.command, "cmd", nil, "command to run in container")
 	cmd.Flags().StringVarP(&opts.workDir, "workdir", "w", "", "working directory inside container")
 	cmd.Flags().BoolVar(&opts.tpmAccess, "tpm-access", false, "mount host TPM device into container")
@@ -162,7 +163,7 @@ func runCreate(flags *cli.CommonFlags, opts *createOptions) error {
 		return err
 	}
 
-	cpuLimit, err := parseCPUCount(opts.cpu)
+	cpuLimit, err := parseCPULimit(opts.cpu)
 	if err != nil {
 		return err
 	}
@@ -265,6 +266,23 @@ func printContainerDetails(printer *cli.Printer, container *computesvc.Container
 	if container.HostID != "" {
 		printer.PrintKeyValue("Host ID", container.HostID)
 	}
+}
+
+// parseCPULimit parses the --cpu limit. The create request carries a whole
+// number of CPUs, and zero there means no limit, so a limit it cannot carry is
+// refused.
+func parseCPULimit(spec string) (uint32, error) {
+	value, err := parseCPU(spec)
+	if err != nil {
+		return 0, err
+	}
+	if value != math.Trunc(value) || value > math.MaxUint32 {
+		return 0, ErrInvalidContainerConfig{
+			Field:  "cpu",
+			Reason: fmt.Sprintf("%s is not a whole number of CPUs up to %d", spec, uint32(math.MaxUint32)),
+		}
+	}
+	return parseCPUCount(spec)
 }
 
 // parseCPUCount parses a CPU count specification (e.g., 1, 2, 4)

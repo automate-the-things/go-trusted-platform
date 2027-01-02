@@ -10,6 +10,17 @@ import { ComputeService, oldestLogPosition } from '../compute-service.js';
 
 const GONE = 'log position is gone: the oldest position left is ';
 
+/** The body of the refusal of a log position that is gone. */
+function goneBody(oldest: string): unknown {
+  return {
+    code: 400,
+    error: `${GONE}${oldest}`,
+    success: false,
+    reason: 'LOG_POSITION_GONE',
+    details: { context: { oldest_position: oldest } },
+  };
+}
+
 /** A compute service whose server gives one answer to every request. */
 function serve(status: number, body: unknown): { service: ComputeService; requested: () => URL } {
   const fetch = vi.fn(
@@ -96,7 +107,7 @@ describe('readVMLogs', () => {
   });
 
   it('gives the oldest position left when the position is gone', async () => {
-    const { service } = serve(400, { success: false, error: `${GONE}c9` });
+    const { service } = serve(400, goneBody('c9'));
 
     const result = await service.readVMLogs({ id: 'vm-1', cursor: 'c2' });
 
@@ -136,7 +147,7 @@ describe('readContainerLogs', () => {
   });
 
   it('gives the oldest position left when the position is gone', async () => {
-    const { service } = serve(400, { success: false, error: `${GONE}c9` });
+    const { service } = serve(400, goneBody('c9'));
 
     const result = await service.readContainerLogs({ id: 'c-1', cursor: 'c2' });
 
@@ -145,6 +156,16 @@ describe('readContainerLogs', () => {
 });
 
 describe('oldestLogPosition', () => {
+  it('gives nothing for an invalid since that repeats the sentence', async () => {
+    const error = `invalid since: "${GONE}c9"`;
+    const { service } = serve(400, { code: 400, error, success: false });
+
+    const result = await service.readVMLogs({ id: 'vm-1', since: `${GONE}c9` });
+
+    expect(result.error?.message).toContain(GONE);
+    expect(oldestLogPosition(result.error)).toBeUndefined();
+  });
+
   it('gives nothing without an error or without a position', () => {
     expect(oldestLogPosition(undefined)).toBeUndefined();
     expect(oldestLogPosition({ message: GONE })).toBeUndefined();

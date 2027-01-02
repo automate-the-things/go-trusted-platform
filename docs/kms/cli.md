@@ -159,8 +159,9 @@ Generate a key.
 (`api.md` §2). `--name` is a display name, not the ID: the generate request
 has no display-name field, so once the key exists the command sets it as key
 metadata, as `key metadata update <key-id> --name` does, and prints it. If that
-update fails the key still exists and the command exits non-zero; rerun
-`key metadata update` to set the name.
+update fails the key still exists, the error says so, and the command exits
+non-zero; run `key metadata update` to set the name. The connection that sets
+the name is opened first: when it cannot be opened, no key is created.
 
 Algorithms: `aes-128`, `aes-192`, `aes-256`, `chacha20-poly1305`, `rsa-2048`,
 `rsa-3072`, `rsa-4096`, `ecdsa-p256`, `ecdsa-p384`, `ecdsa-p521`, `ed25519`,
@@ -302,7 +303,7 @@ Replace the key's access policy. No flag has a short form.
 | `--operation` | string array, repeatable: `encrypt`, `decrypt`, `sign`, `verify`, `wrap-key`, `derive-key` | none |
 | `--allow-principal` | string array, e.g. `user:alice`, `role:admin` | none |
 | `--deny-principal` | string array | none |
-| `--expires-in` | string, e.g. `24h`, `7d` | none |
+| `--expires-in` | string, e.g. `24h`, `7d`; days are a whole number and stand alone, so `1.5d` and `1d12h` are refused | none |
 | `--rotation-required` | bool | `false` |
 | `--max-usage` | uint64 | `0` |
 | `--require-mfa` | bool | `false` |
@@ -504,7 +505,7 @@ Unkeyed: it proves integrity against accidental change, never origin. Use
 | `--input` | `-i` | path | stdin |
 | `--output` | `-o` | path | stdout |
 | `--algorithm` | | string | `sha256` (same set as `sign`) |
-| `--format` | | `hex` \| `base64` | `hex` |
+| `--format` | | `hex` \| `base64`; any other value is refused | `hex` |
 
 ```bash
 platformctl kms crypto hash --input release.tar.gz --algorithm sha3-256
@@ -518,7 +519,10 @@ Random bytes from the backend's CSPRNG.
 |---|---|---|---|
 | `--bytes` | | int32 | `32` |
 | `--output` | `-o` | path | stdout |
-| `--format` | | `base64` \| `hex` \| `raw` | `base64` |
+| `--format` | | `base64` \| `hex` \| `raw`; any other value is refused | `base64` |
+
+`raw` is refused when the global output format is JSON or YAML: their text fields
+cannot carry the bytes unchanged.
 
 ```bash
 platformctl kms crypto random --bytes 64 --format raw --output seed.bin
@@ -558,6 +562,8 @@ or stdin:
 | `--key-id` | | string | | yes |
 | `--input` | `-i` | path | stdin | no |
 | `--json` | | bool | `true` — **accepted and ignored**; input is always parsed as JSON | no |
+
+An input file that cannot be read is refused with its path and the reason.
 
 These verbs have no local `--output`, so the global `-o json` applies.
 

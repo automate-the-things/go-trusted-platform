@@ -32,17 +32,19 @@ func toggleGrant(tenant string) *platformtoken.AuthorizedContext {
 	return &platformtoken.AuthorizedContext{Subject: "u", TenantID: tenant, Scopes: []string{"bmc:admin"}}
 }
 
-// The BMC account toggles admit a platform-token caller only in the system
-// tenant, on every transport and validation path, and a caller
-// authenticated by its operator certificate (a peer grant with no token)
-// whatever tenant its certificate names.
-func TestBMCToggle_TokenCallerTenantRule(t *testing.T) {
+// bmcTenantCase is one caller of a system-tenant BMC verb and whether the verb
+// admits it.
+type bmcTenantCase struct {
+	name  string
+	ctx   context.Context
+	admit bool
+}
+
+// bmcTenantCases holds a caller of the system tenant and of another tenant for
+// every transport and validation path.
+func bmcTenantCases() []bmcTenantCase {
 	bg := context.Background()
-	cases := []struct {
-		name  string
-		ctx   context.Context
-		admit bool
-	}{
+	return []bmcTenantCase{
 		{"no credential on ctx (embedded host, unix socket)", bg, true},
 
 		{"gRPC token in the system tenant", grpcapi.ContextWithToken(grpcapi.ContextWithAuthorizedContext(bg, toggleGrant(toggleSystemTenant)), "tok"), true},
@@ -63,7 +65,43 @@ func TestBMCToggle_TokenCallerTenantRule(t *testing.T) {
 		{"MCP certificate of another OU", mcp.ContextWithAuthorizedContext(bg, toggleGrant("operators")), false},
 		{"MCP operator certificate in the system tenant", mcp.ContextWithAuthorizedContext(bg, toggleGrant(toggleSystemTenant)), true},
 	}
-	for _, tc := range cases {
+}
+
+// DiscoverMACs answers the callers the account toggles admit and refuses the
+// others before the controller is reached.
+func TestBMCDiscoverMACs_CallerTenantRule(t *testing.T) {
+	for _, tc := range bmcTenantCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeBMCService{macs: []string{"00:25:90:aa:bb:01"}}
+			svc := newTestService(fake, nil)
+			svc.SetSystemTenant(toggleSystemTenant)
+
+			resp, err := svc.DiscoverMACs(tc.ctx, &platformv1.BMCDiscoverMACsRequest{ProfileId: 1})
+			if tc.admit {
+				if err != nil {
+					t.Fatalf("DiscoverMACs: %v, want an answer", err)
+				}
+				if len(resp.GetMacs()) != 1 || fake.calls().macsCalls != 1 {
+					t.Fatalf("macs = %v after %d backend calls, want one of each", resp.GetMacs(), fake.calls().macsCalls)
+				}
+				return
+			}
+			if got := statusCode(err); got != codes.PermissionDenied {
+				t.Errorf("code = %v, want PermissionDenied", got)
+			}
+			if got := fake.calls().macsCalls; got != 0 {
+				t.Errorf("backend calls = %d, want 0", got)
+			}
+		})
+	}
+}
+
+// The BMC account toggles admit a platform-token caller only in the system
+// tenant, on every transport and validation path, and a caller
+// authenticated by its operator certificate (a peer grant with no token)
+// whatever tenant its certificate names.
+func TestBMCToggle_TokenCallerTenantRule(t *testing.T) {
+	for _, tc := range bmcTenantCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := &fakeBMCService{}
 			svc := newTestService(fake, nil)

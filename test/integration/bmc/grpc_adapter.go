@@ -190,6 +190,15 @@ func (g *GRPCAdapter) GetSystemInfo(ctx context.Context, profileID uint64) (*bmc
 	return info, nil
 }
 
+// DiscoverMACs queries the host MAC addresses via gRPC.
+func (g *GRPCAdapter) DiscoverMACs(ctx context.Context, profileID uint64) ([]string, error) {
+	macs, err := g.client.DiscoverMACs(ctx, profileID)
+	if err != nil {
+		return nil, ErrGRPCCallFailed{Method: "DiscoverMACs", Err: err}
+	}
+	return macs, nil
+}
+
 // =============================================================================
 // Certificate Operations
 // =============================================================================

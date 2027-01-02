@@ -792,7 +792,9 @@ and returns the one named `name`, or `NotFound`.
 | `dns_list_records` | `dns:read` | `zone` (required) |
 | `dns_resolve` | `dns:read` | `name` (required); `record_type` (default `A`) |
 
-The older tools take a record's FQDN, not a zone and a relative name.
+The older tools take a record's FQDN, not a zone and a relative name. A `ttl`
+that is negative, a fraction, text or above 2147483647 is refused by an error
+that names it; 0 is the default.
 `record_type` is one of A, AAAA, CNAME, MX, NS, TXT, SRV, CAA and TLSA, in any
 case; any other type is `ErrRecordTypeNotSupported`. The `value` of A, AAAA,
 CNAME, MX (the exchange), NS and TXT is stored as given. SRV, CAA and TLSA take

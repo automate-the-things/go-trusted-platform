@@ -359,6 +359,7 @@ console makes against the routes the server registers.
 | `BMCService.SetUserPrivilege` | `PUT /api/v1/bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}/privilege` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
 | `BMCService.EnableUser` | `POST /api/v1/bmc/{profileID:[0-9]+}/users/{slot}/enable` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
 | `BMCService.DisableUser` | `POST /api/v1/bmc/{profileID:[0-9]+}/users/{slot}/disable` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
+| `BMCService.DiscoverMACs` | `GET /api/v1/bmc/{profileID:[0-9]+}/macs` | - | - | - | missing |
 
 ### CAService (`ca.proto`)
 
@@ -1050,7 +1051,7 @@ bodies.
 |---|---|---|---|---|---|---|---|
 | AttestationService | 16 | 15 | 0 | 0 | 1 | 0 | 0 |
 | BarrierService | 5 | 0 | 0 | 0 | 5 | 0 | 0 |
-| BMCService | 25 | 25 | 0 | 0 | 0 | 0 | 0 |
+| BMCService | 26 | 25 | 0 | 1 | 0 | 0 | 0 |
 | CAService | 13 | 7 | 0 | 6 | 0 | 0 | 0 |
 | CacheService | 4 | 0 | 0 | 0 | 0 | 4 | 0 |
 | CeremonyService | 7 | 0 | 0 | 7 | 0 | 0 | 0 |
@@ -1094,7 +1095,7 @@ need a spec, or the write added to a read-only page). An area split over two ite
 lists them all under its first item.
 
 1. **AttestationService: Manifest, AttestationQuote, HostAttestation, VMAttestation, ContainerAttestation, DeviceVerdicts**: none open.
-2. **BMCService (1/2): On, Off, Reset, Cycle, Status, BootDevice…**: none open.
+2. **BMCService (1/2): On, Off, Reset, Cycle, Status, BootDevice…**: 1 missing: DiscoverMACs.
 3. **BMCService (2/2): ReplaceWebCertificate, BMC, FactoryCert, User**: see item 2.
 4. **CAService: CAInfo, CA, CACertificate, CSR, Certificate**: 6 missing: GetCAInfo, InitCA, InstallCACertificates, UninstallCACertificates, SignCSR, VerifyCertificate.
 5. **CeremonyService: Init, Status, Cert, Share, CSR**: 7 missing: Init, Status, ClaimCertBegin, ClaimCertComplete, ClaimShareBegin, ClaimShareComplete, SignCSR.

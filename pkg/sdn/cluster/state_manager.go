@@ -15,6 +15,8 @@ package cluster
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -109,7 +111,9 @@ func (sm *QuicBaaSStateManager) UpdateBridge(
 }
 
 // DeleteBridge deletes a bridge with optimistic locking.
-// This also deletes all associated ports and flows.
+// This also deletes all associated ports and flows. When one of them cannot be
+// deleted the bridge stays and the error names each one left; one that is
+// already gone is no failure.
 func (sm *QuicBaaSStateManager) DeleteBridge(ctx context.Context, bridgeID string, expectedVersion uint64) error {
 	// First verify the bridge exists and get its current state
 	bridge, err := sm.bridgeDAO.Get(ctx, bridgeID)
@@ -132,27 +136,42 @@ func (sm *QuicBaaSStateManager) DeleteBridge(ctx context.Context, bridgeID strin
 	if err != nil {
 		return err
 	}
+	var failures []error
 	for _, flow := range flows {
-		if delErr := sm.flowDAO.Delete(ctx, bridgeID, flow.ID, flow.Version); delErr != nil {
-			sm.logger.Warn("Failed to delete flow during bridge deletion",
-				"bridge", bridgeID, "flow", flow.ID, "error", delErr)
+		delErr := sm.flowDAO.Delete(ctx, bridgeID, flow.ID, flow.Version)
+		if delErr != nil && !isGone[ErrFlowNotFound](delErr) {
+			failures = append(failures, ErrOperationFailed{Operation: "delete flow " + flow.ID, Cause: delErr})
 		}
 	}
 
 	// Delete all associated ports
 	ports, err := sm.portDAO.ListByBridge(ctx, bridgeID)
 	if err != nil {
-		return err
+		return errors.Join(append(failures, err)...)
 	}
 	for _, port := range ports {
-		if delErr := sm.portDAO.Delete(ctx, port.ID, port.Version); delErr != nil {
-			sm.logger.Warn("Failed to delete port during bridge deletion",
-				"bridge", bridgeID, "port", port.ID, "error", delErr)
+		delErr := sm.portDAO.Delete(ctx, port.ID, port.Version)
+		if delErr != nil && !isGone[ErrPortNotFound](delErr) {
+			failures = append(failures, ErrOperationFailed{Operation: "delete port " + port.ID, Cause: delErr})
+		}
+	}
+
+	// A bridge with a flow or a port left stays, so the call can be repeated.
+	if len(failures) > 0 {
+		return ErrOperationFailed{
+			Operation: fmt.Sprintf("delete bridge %s: %d of its flows and ports could not be deleted", bridgeID, len(failures)),
+			Cause:     errors.Join(failures...),
 		}
 	}
 
 	// Finally delete the bridge
 	return sm.bridgeDAO.Delete(ctx, bridgeID, expectedVersion)
+}
+
+// isGone reports whether err is the not-found error of type T.
+func isGone[T error](err error) bool {
+	var gone T
+	return errors.As(err, &gone)
 }
 
 // GetBridge retrieves a bridge by its ID.

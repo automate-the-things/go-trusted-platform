@@ -1995,7 +1995,8 @@ When it does not fit, `Start` creates a private run directory with a short name
   directory. After an swtpm that ended by itself, the next `Start` does the same
 - When the copy fails, `Stop` and `Start` return the error. The run directory
   stays, because it holds the only copy of the newest state, and no swtpm starts
-  until the copy succeeds
+  until the copy succeeds. The VM stays stopped meanwhile: its start and its
+  delete return the error, remove nothing, and work once the copy succeeds
 
 If that path is still too long, `Start` fails with `ErrSocketPathTooLong`; use a
 shorter compute work directory. swtpm never uses the system temporary directory.

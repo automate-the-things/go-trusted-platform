@@ -23,3 +23,10 @@ import (
 func init() {
 	grpcMethodToMCPToolMap[platformv1.IDevIDService_CreateLDevID_FullMethodName] = "idevid_create_ldevid"
 }
+
+// init registers the IDevID certificate chain read, whose request has no
+// fields. The tool answers the certificates and the verdict under the JSON
+// names of the response, which the generic decoder carries.
+func init() {
+	grpcMethodToMCPToolMap[platformv1.IDevIDService_GetIDevIDChain_FullMethodName] = "idevid_get_chain"
+}

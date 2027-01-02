@@ -1,0 +1,69 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package iso
+
+import (
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+)
+
+// writeWholeFile puts what write produces at path with the given mode. The
+// data goes to a temporary file of its own in the same directory, which is
+// renamed to path only when it is complete and closed: an error leaves an
+// earlier file at path as it was and no temporary file, and two writers of one
+// path do not touch each other's data.
+//
+// A killed build can leave its temporary file behind. Its name starts with a
+// dot and ends in a number, so no pattern for a finished file (*.apk,
+// APKINDEX*) matches it.
+func writeWholeFile(path string, mode fs.FileMode, write func(*os.File) error) (err error) {
+	// A link at path keeps pointing at the file it names.
+	target := path
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		target = resolved
+	}
+	// A rename would put a regular file in the place of a device or a pipe.
+	if info, err := os.Lstat(target); err == nil && !info.Mode().IsRegular() {
+		return &MessageError{Msg: path + " exists and is not a regular file"}
+	}
+
+	out, err := os.CreateTemp(filepath.Dir(target), "."+filepath.Base(target)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	closed := false
+	defer func() {
+		if err == nil {
+			return
+		}
+		if !closed {
+			err = errors.Join(err, out.Close())
+		}
+		err = errors.Join(err, os.Remove(out.Name()))
+	}()
+
+	if err := write(out); err != nil {
+		return err
+	}
+	if err := out.Chmod(mode); err != nil {
+		return err
+	}
+	closed = true
+	if err := closeOutput(out); err != nil {
+		return err
+	}
+	return os.Rename(out.Name(), target)
+}

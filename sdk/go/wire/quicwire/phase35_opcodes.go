@@ -153,4 +153,7 @@ const (
 	BMCSubEnableUser byte = 0x18
 	// BMCSubDisableUser disables a BMC user account.
 	BMCSubDisableUser byte = 0x19
+	// BMCSubDiscoverMACs reads the MAC addresses of the server's network
+	// interfaces.
+	BMCSubDiscoverMACs byte = 0x1A
 )

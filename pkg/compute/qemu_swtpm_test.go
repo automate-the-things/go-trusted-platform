@@ -480,16 +480,25 @@ func TestCov964_StartSWTPMFailures(t *testing.T) {
 	})
 }
 
-func TestCov964_SWTPMStopFailureDoesNotBlockTeardown(t *testing.T) {
-	t.Run("Delete", func(t *testing.T) {
+func TestCov964_SWTPMStopFailure(t *testing.T) {
+	t.Run("Delete is refused until swtpm stops", func(t *testing.T) {
 		orch, qi := cov964Created(t)
 		emulator := &cov964Emulator{running: true, stopErr: errCov964Stop}
 		qi.swtpm = emulator
 		workDir := qi.instance.Config.WorkDir
 
+		err := orch.Delete(context.Background(), qi.instance.ID)
+
+		assert.ErrorIs(t, err, errCov964Stop)
+		cov964WrappedMsg(t, err, "failed to stop swtpm")
+		assert.Equal(t, 1, emulator.stopCalls)
+		assert.Contains(t, orch.instances, qi.instance.ID)
+		assert.DirExists(t, workDir)
+
+		emulator.stopErr = nil
 		require.NoError(t, orch.Delete(context.Background(), qi.instance.ID))
 
-		assert.Equal(t, 1, emulator.stopCalls)
+		assert.Equal(t, 2, emulator.stopCalls)
 		assert.NotContains(t, orch.instances, qi.instance.ID)
 		assert.NoDirExists(t, workDir)
 	})

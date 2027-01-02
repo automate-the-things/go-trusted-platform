@@ -167,6 +167,11 @@ func (c *Customizer) StageMedia(ctx context.Context) error {
 		if err := c.CopyPlatformInitrdBinary(ctx, platformInitrdBinary); err != nil {
 			return &WrappedError{Msg: "failed to copy platform-initrd binary", Err: err}
 		}
+		// The login program of a node with a registered hardware key sits
+		// next to platform-initrd.
+		if err := c.copyPlatformLoginBinary(filepath.Join(filepath.Dir(platformInitrdBinary), "platform-login")); err != nil {
+			return err
+		}
 	}
 
 	// Copy gatewayd for gateway-role nodes (#66). Boot-critical when the
@@ -640,6 +645,30 @@ func (c *Customizer) removeStagedBinary(name string) error {
 	path := filepath.Join(c.config.Directories.ISO, "platformd-bin", name)
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		return &WrappedError{Msg: "failed to remove stale " + name + " binary", Err: err}
+	}
+	return nil
+}
+
+// copyPlatformLoginBinary puts platform-login in platformd-bin, where the
+// installer takes it from. A build without it leaves it off the medium: a node
+// installed from that medium asks for the password on every terminal.
+func (c *Customizer) copyPlatformLoginBinary(binaryPath string) error {
+	if _, err := os.Stat(binaryPath); os.IsNotExist(err) {
+		c.logger.Warn("platform-login binary not found, a hardware key will not log in at the screen", "path", binaryPath)
+		return c.removeStagedBinary("platform-login")
+	}
+	if err := c.validateTargetBinary(binaryPath); err != nil {
+		return &WrappedError{Msg: "platform-login binary validation failed", Err: err}
+	}
+	destPath := filepath.Join(c.config.Directories.ISO, "platformd-bin", "platform-login")
+	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
+		return &WrappedError{Msg: "failed to create destination directory", Err: err}
+	}
+	if err := copyFile(binaryPath, destPath); err != nil {
+		return &WrappedError{Msg: "failed to copy platform-login binary", Err: err}
+	}
+	if err := os.Chmod(destPath, 0o755); err != nil {
+		return &WrappedError{Msg: "failed to set executable permissions", Err: err}
 	}
 	return nil
 }
@@ -5436,9 +5465,6 @@ func repackInitramfs(initramfsDir, outputPath string) error {
 		return &WrappedError{Msg: "failed to change to initramfs directory", Err: err}
 	}
 
-	// Create temporary file for new initramfs
-	tmpFile := outputPath + ".new"
-
 	// Create cpio archive and compress with zstd. Every entry is owned by
 	// root (-R 0:0) whoever runs the build: the files are the early root
 	// filesystem's, not the builder's.
@@ -5457,47 +5483,38 @@ func repackInitramfs(initramfsDir, outputPath string) error {
 		return &WrappedError{Msg: "failed to create cpio->zstd pipe", Err: err}
 	}
 
-	// Create output file
-	outFile, err := os.Create(tmpFile)
-	if err != nil {
-		return &WrappedError{Msg: "failed to create output file", Err: err}
-	}
-	defer outFile.Close()
+	// The new initramfs replaces the one on the media when it is complete.
+	return writeWholeFile(outputPath, 0o644, func(outFile *os.File) error {
+		zstdCmd.Stdout = outFile
 
-	zstdCmd.Stdout = outFile
+		// Start commands in order
+		if err := zstdCmd.Start(); err != nil {
+			return &WrappedError{Msg: "failed to start zstd", Err: err}
+		}
 
-	// Start commands in order
-	if err := zstdCmd.Start(); err != nil {
-		return &WrappedError{Msg: "failed to start zstd", Err: err}
-	}
+		if err := cpioCmd.Start(); err != nil {
+			return &WrappedError{Msg: "failed to start cpio", Err: err}
+		}
 
-	if err := cpioCmd.Start(); err != nil {
-		return &WrappedError{Msg: "failed to start cpio", Err: err}
-	}
+		if err := findCmd.Start(); err != nil {
+			return &WrappedError{Msg: "failed to start find", Err: err}
+		}
 
-	if err := findCmd.Start(); err != nil {
-		return &WrappedError{Msg: "failed to start find", Err: err}
-	}
+		// Wait for completion
+		if err := findCmd.Wait(); err != nil {
+			return &WrappedError{Msg: "find failed", Err: err}
+		}
 
-	// Wait for completion
-	if err := findCmd.Wait(); err != nil {
-		return &WrappedError{Msg: "find failed", Err: err}
-	}
+		if err := cpioCmd.Wait(); err != nil {
+			return &WrappedError{Msg: "cpio failed", Err: err}
+		}
 
-	if err := cpioCmd.Wait(); err != nil {
-		return &WrappedError{Msg: "cpio failed", Err: err}
-	}
+		if err := zstdCmd.Wait(); err != nil {
+			return &WrappedError{Msg: "zstd failed", Err: err}
+		}
 
-	if err := zstdCmd.Wait(); err != nil {
-		return &WrappedError{Msg: "zstd failed", Err: err}
-	}
-
-	// Replace original with new file
-	if err := os.Rename(tmpFile, outputPath); err != nil {
-		return &WrappedError{Msg: "failed to replace initramfs", Err: err}
-	}
-
-	return nil
+		return nil
+	})
 }
 
 // validateBinary validates that the file is a valid ELF 64-bit binary

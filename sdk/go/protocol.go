@@ -11,9 +11,6 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// Package platform provides the Go SDK for go-trusted-platform.
-// It offers a unified client abstraction for connecting to the platform daemon
-// via multiple protocols including Unix socket, gRPC, REST, QUIC, and MCP.
 package platform
 
 // Protocol represents the communication protocol used to connect to the daemon.

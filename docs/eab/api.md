@@ -107,8 +107,9 @@ envelope (`WebServiceResponse`, `sdk/go/wire/restwire/envelope.go`): `code`,
 ([`docs/daemon/api.md`](../daemon/api.md) §1). Field names use the `key_id`
 spelling, ids are decimal strings, statuses are `active`, `revoked`, `expired`
 or `used`, and times are RFC 3339. An id argument may be a JSON number or a
-decimal string; use a string beyond 2^53. An id that does not parse is read as
-`0` and refused as missing.
+decimal string; use a string beyond 2^53. A number argument that is
+negative, has a fraction, is too large for its field or is not a number is refused
+with `InvalidArgument`, and the message names the argument.
 
 ### MCP tool arguments
 

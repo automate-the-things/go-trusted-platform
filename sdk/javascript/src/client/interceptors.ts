@@ -138,6 +138,15 @@ const CREDENTIAL_HEADER = /^(?:proxy-)?authorization$|^cookie$|^x-auth-token$|ap
 type HeaderInput = Headers | [string, string][] | Record<string, string>;
 
 /**
+ * Tells the forms that iterate over pairs from a plain record. It does not ask
+ * for the Headers class: a Headers object of another realm, such as an iframe,
+ * is no instance of the local one.
+ */
+function isIterable(headers: HeaderInput): headers is Headers | [string, string][] {
+  return typeof (headers as Partial<Iterable<unknown>>)[Symbol.iterator] === 'function';
+}
+
+/**
  * Copies headers for the log with every credential replaced by '[REDACTED]'.
  * The headers passed in are not changed.
  */
@@ -149,7 +158,7 @@ function redactHeaders(headers: HeaderInput): [string, string][] | Record<string
   if (Array.isArray(headers)) {
     return headers.map(redact);
   }
-  const entries = headers instanceof Headers ? Array.from(headers) : Object.entries(headers);
+  const entries = isIterable(headers) ? Array.from(headers) : Object.entries(headers);
   return Object.fromEntries(entries.map(redact));
 }
 
@@ -159,13 +168,17 @@ function redactHeaders(headers: HeaderInput): [string, string][] | Record<string
  * The body of an unseal request and of a barrier init is logged as
  * '[REDACTED]': it holds the key that opens the barrier. So are the values
  * of the headers that carry a credential.
+ *
+ * The headers logged are those of the request as the interceptors before this
+ * one left it, so register it last to log what is sent.
  */
 export function createLoggingRequestInterceptor(
   logger: (message: string, data?: unknown) => void = console.log
 ): RequestInterceptor {
   return (config, context) => {
     logger(`[API Request] ${context.method} ${context.url}`, {
-      headers: redactHeaders(context.headers),
+      // The context holds the headers from before the interceptors ran.
+      headers: redactHeaders(config.headers ?? context.headers),
       body: context.body !== undefined && UNSEAL_SECRET_PATH.test(context.url) ? '[REDACTED]' : context.body,
       attempt: context.attempt,
     });
@@ -196,9 +209,9 @@ export function createLoggingResponseInterceptor(
  * fetch would join the two into one header.
  */
 function withHeader(headers: HeadersInit | undefined, name: string, value: string): Record<string, string> {
+  const given = headers ?? {};
   // A Headers object joins repeated pairs, as fetch does; a record keeps its keys as written.
-  const record: Headers | Record<string, string> = Array.isArray(headers) ? new Headers(headers) : headers ?? {};
-  const entries: Array<[string, string]> = record instanceof Headers ? Array.from(record) : Object.entries(record);
+  const entries = isIterable(given) ? Array.from(new Headers(given)) : Object.entries(given);
   const rest = entries.filter(([key]) => key.toLowerCase() !== name.toLowerCase());
 
   return { ...Object.fromEntries(rest), [name]: value };

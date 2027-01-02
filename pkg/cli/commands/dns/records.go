@@ -19,6 +19,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	dnssvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/dns"
 )
 
 // recordTypePrefix is the proto enum prefix the --type mnemonic omits.
@@ -151,17 +152,14 @@ var recordKinds = map[platformv1.RecordType]recordKind{
 }
 
 // parseRecordType reads a --type mnemonic (A, aaaa, MX, ...). An empty
-// mnemonic is RECORD_TYPE_UNSPECIFIED, which list reads as "every type".
+// mnemonic is RECORD_TYPE_UNSPECIFIED, which list reads as "every type". The
+// enum name (RECORD_TYPE_A) is not a mnemonic and is refused.
 func parseRecordType(mnemonic string) (platformv1.RecordType, error) {
-	if mnemonic == "" {
-		return platformv1.RecordType_RECORD_TYPE_UNSPECIFIED, nil
-	}
-	upper := strings.ToUpper(mnemonic)
-	value, ok := platformv1.RecordType_value[recordTypePrefix+upper]
-	if !ok || upper == "UNSPECIFIED" {
+	recordType, ok := dnssvc.ParseRecordType(mnemonic)
+	if !ok || strings.HasPrefix(strings.ToUpper(mnemonic), recordTypePrefix) {
 		return platformv1.RecordType_RECORD_TYPE_UNSPECIFIED, &ErrUnknownRecordType{Type: mnemonic}
 	}
-	return platformv1.RecordType(value), nil
+	return recordType, nil
 }
 
 // requireRecordType reads a --type that must be present.

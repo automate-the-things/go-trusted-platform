@@ -14,11 +14,8 @@
 package iam
 
 import (
-	"time"
-
-	"google.golang.org/protobuf/types/known/timestamppb"
-
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/services/common"
 )
 
 // UserFromProto converts a platformv1.IAMUser to a domain User.
@@ -35,7 +32,7 @@ func UserFromProto(p *platformv1.IAMUser) *User {
 		Groups:      p.Groups,
 		Attributes:  p.Attributes,
 		MfaVerified: p.MfaVerified,
-		CreatedAt:   timestampToTime(p.CreatedAt),
+		CreatedAt:   common.TimestampToTime(p.CreatedAt),
 	}
 	if p.UpdatedAt != nil {
 		t := p.UpdatedAt.AsTime()
@@ -59,7 +56,7 @@ func GroupFromProto(p *platformv1.IAMGroup) *Group {
 		Name:        p.Name,
 		Description: p.Description,
 		Members:     p.Members,
-		CreatedAt:   timestampToTime(p.CreatedAt),
+		CreatedAt:   common.TimestampToTime(p.CreatedAt),
 		// Kept so an empty Members is never read as a group with none.
 		MembersUnavailable: p.MembersUnavailable,
 	}
@@ -81,7 +78,7 @@ func RoleFromProto(p *platformv1.IAMRole) *Role {
 		Name:        p.Name,
 		Description: p.Description,
 		Permissions: p.Permissions,
-		CreatedAt:   timestampToTime(p.CreatedAt),
+		CreatedAt:   common.TimestampToTime(p.CreatedAt),
 	}
 	if p.UpdatedAt != nil {
 		t := p.UpdatedAt.AsTime()
@@ -102,7 +99,7 @@ func PolicyFromProto(p *platformv1.IAMPolicy) *Policy {
 		Priority:    p.Priority,
 		SpecYAML:    p.SpecYaml,
 		Labels:      p.Labels,
-		CreatedAt:   timestampToTime(p.CreatedAt),
+		CreatedAt:   common.TimestampToTime(p.CreatedAt),
 	}
 	if p.UpdatedAt != nil {
 		t := p.UpdatedAt.AsTime()
@@ -119,7 +116,7 @@ func TenantFromProto(p *platformv1.IAMTenant) *Tenant {
 	t := &Tenant{
 		ID:        p.Id,
 		Name:      p.Name,
-		CreatedAt: timestampToTime(p.CreatedAt),
+		CreatedAt: common.TimestampToTime(p.CreatedAt),
 	}
 	if p.UpdatedAt != nil {
 		ts := p.UpdatedAt.AsTime()
@@ -159,7 +156,7 @@ func AppFromProto(p *platformv1.IAMApp) *App {
 		GrantTypes:     p.GrantTypes,
 		ResponseTypes:  p.ResponseTypes,
 		ResourcePrefix: p.ResourcePrefix,
-		CreatedAt:      timestampToTime(p.CreatedAt),
+		CreatedAt:      common.TimestampToTime(p.CreatedAt),
 	}
 	if p.UpdatedAt != nil {
 		t := p.UpdatedAt.AsTime()
@@ -177,12 +174,4 @@ func StatusFromProto(p *platformv1.Status) *OperationStatus {
 		Success: p.Success,
 		Message: p.Message,
 	}
-}
-
-// timestampToTime converts a protobuf Timestamp to time.Time.
-func timestampToTime(ts *timestamppb.Timestamp) time.Time {
-	if ts == nil {
-		return time.Time{}
-	}
-	return ts.AsTime()
 }

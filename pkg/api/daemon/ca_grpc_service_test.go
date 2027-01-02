@@ -2757,6 +2757,11 @@ func (m *mockCertStore) GetCertificate(id string) (*x509.Certificate, error) {
 	if cert, ok := m.certs[id]; ok {
 		return cert, nil
 	}
+	for _, cert := range m.certs {
+		if cert.Subject.CommonName == id {
+			return cert, nil
+		}
+	}
 	return nil, errors.New("certificate not found")
 }
 

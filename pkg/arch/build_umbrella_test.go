@@ -159,6 +159,7 @@ func TestBuildUmbrellaCloudProviders(t *testing.T) {
 // WITH_OBJSTORE_MINIO is gone, so setting it adds no tag and does not turn
 // objstore on.
 func TestBuildTagsStorageBackends(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("make"); err != nil {
 		t.Skip("make is not on PATH")
 	}

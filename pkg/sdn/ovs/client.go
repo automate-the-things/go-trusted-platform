@@ -159,11 +159,9 @@ func (c *Client) Connect(ctx context.Context) error {
 		}
 	}
 
-	// Wait for any old dispatcher to exit before proceeding.
-	// Unlock briefly so the dispatcher goroutine can finish if needed.
-	c.mu.Unlock()
+	// Wait for any old dispatcher to exit before proceeding. The dispatcher
+	// never takes c.mu, and holding it keeps a second call from connecting too.
 	c.wg.Wait()
-	c.mu.Lock()
 
 	// Connect to the Unix socket
 	var d net.Dialer
@@ -206,10 +204,9 @@ func (c *Client) Disconnect() error {
 
 	// Close connection — unblocks any pending decoder.Decode in the dispatcher
 	if c.conn != nil {
-		if err := c.conn.Close(); err != nil {
-			// Log but continue cleanup - connection may already be closed
-			_ = err // best-effort close during shutdown
-		}
+		// The error is dropped: the connection may already be closed, and
+		// the rest of the cleanup runs either way.
+		_ = c.conn.Close()
 	}
 
 	// Wait for the dispatcher goroutine to exit
@@ -217,12 +214,8 @@ func (c *Client) Disconnect() error {
 
 	// Close all OpenFlow clients
 	c.ofClientsMu.Lock()
-	for name, ofClient := range c.ofClients {
-		if err := ofClient.Close(); err != nil {
-			// Log but continue cleanup for remaining clients
-			_ = err // best-effort close during shutdown
-		}
-		delete(c.ofClients, name)
+	for name := range c.ofClients {
+		c.closeOpenFlowClientLocked(name)
 	}
 	c.ofClientsMu.Unlock()
 
@@ -361,11 +354,6 @@ func connectionError(err error) error {
 	return err
 }
 
-// isConnectionLoss reports whether err is a connection that failed or closed.
-func isConnectionLoss(err error) bool {
-	return errors.Is(err, ErrConnectionClosed) || errors.Is(err, ErrConnectionFailed)
-}
-
 // markDisconnected sets the client state to disconnected. Safe to call from
 // the dispatcher goroutine only.
 func (c *Client) markDisconnected() {
@@ -406,13 +394,18 @@ func (c *Client) call(ctx context.Context, method string, params []interface{}) 
 		result: make(chan callResult, 1),
 	}
 
+	// Connect replaces both channels under c.mu: read them together there.
+	c.mu.Lock()
+	done, requests := c.done, c.requests
+	c.mu.Unlock()
+
 	// Send to dispatcher, respecting context cancellation and shutdown
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
-	case <-c.done:
+	case <-done:
 		return nil, ErrConnectionClosed
-	case c.requests <- req:
+	case requests <- req:
 	}
 
 	// Wait for the dispatcher to process the request and return a result
@@ -569,11 +562,9 @@ func (c *Client) getOpenFlowClient(ctx context.Context, bridgeName string) (*ope
 		if ofClient.IsConnected() {
 			return ofClient, nil
 		}
-		// Disconnect stale client
-		if err := ofClient.Close(); err != nil {
-			// Log but continue - we're replacing this client anyway
-			_ = err // best-effort close of stale client
-		}
+		// Disconnect the stale client. The error is dropped: this client is
+		// replaced either way.
+		_ = ofClient.Close()
 	}
 
 	// Create new OpenFlow client
@@ -605,16 +596,24 @@ func (c *Client) sendPortMod(ctx context.Context, bridgeName string, portNo uint
 	return ofClient.SetPortDown(ctx, portNo, hwAddr, down)
 }
 
-// closeOpenFlowClient closes the OpenFlow client for a specific bridge
+// closeOpenFlowClient closes the OpenFlow client of a bridge and forgets it,
+// so the next use of that bridge name connects anew. A bridge without a
+// client is left as it is.
 func (c *Client) closeOpenFlowClient(bridgeName string) {
 	c.ofClientsMu.Lock()
 	defer c.ofClientsMu.Unlock()
+	c.closeOpenFlowClientLocked(bridgeName)
+}
 
-	if ofClient, ok := c.ofClients[bridgeName]; ok {
-		if err := ofClient.Close(); err != nil {
-			// Best-effort close during cleanup
-			_ = err
-		}
-		delete(c.ofClients, bridgeName)
+// closeOpenFlowClientLocked is closeOpenFlowClient for a caller that holds
+// ofClientsMu for writing.
+func (c *Client) closeOpenFlowClientLocked(bridgeName string) {
+	ofClient, ok := c.ofClients[bridgeName]
+	if !ok {
+		return
 	}
+	// The error is dropped: the client is forgotten whether or not its
+	// close succeeds, and the caller has nothing left to undo.
+	_ = ofClient.Close()
+	delete(c.ofClients, bridgeName)
 }

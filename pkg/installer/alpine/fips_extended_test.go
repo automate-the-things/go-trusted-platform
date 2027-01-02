@@ -186,7 +186,7 @@ exit 0
 	fipsInstaller := installer.(*FIPSInstaller)
 
 	// Test generateFIPSModuleConfig - should work with our setup
-	err = fipsInstaller.generateFIPSModuleConfig()
+	err = fipsInstaller.generateFIPSModuleConfig(context.Background())
 	if err != nil {
 		// May fail due to chroot restrictions in test environment
 		if !strings.Contains(err.Error(), "chroot") {
@@ -235,7 +235,7 @@ func TestFIPSInstaller_generateFIPSModuleConfig_OpenSSLNotFound(t *testing.T) {
 	}
 
 	fipsInstaller := installer.(*FIPSInstaller)
-	err = fipsInstaller.generateFIPSModuleConfig()
+	err = fipsInstaller.generateFIPSModuleConfig(context.Background())
 	if err == nil {
 		t.Error("expected error when openssl binary not found")
 	}
@@ -288,7 +288,7 @@ func TestFIPSInstaller_generateFIPSModuleConfig_FipsinstallFails(t *testing.T) {
 	}
 
 	fipsInstaller := installer.(*FIPSInstaller)
-	err = fipsInstaller.generateFIPSModuleConfig()
+	err = fipsInstaller.generateFIPSModuleConfig(context.Background())
 	if err == nil {
 		t.Error("expected error when openssl fipsinstall fails")
 	}
@@ -338,7 +338,7 @@ func TestFIPSInstaller_generateFIPSModuleConfig_ConfigNotCreated(t *testing.T) {
 	}
 
 	fipsInstaller := installer.(*FIPSInstaller)
-	err = fipsInstaller.generateFIPSModuleConfig()
+	err = fipsInstaller.generateFIPSModuleConfig(context.Background())
 	if err == nil {
 		t.Error("expected error when fipsmodule.cnf is not created")
 	}

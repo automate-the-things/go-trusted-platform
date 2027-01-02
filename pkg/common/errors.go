@@ -42,3 +42,21 @@ func (e *WrappedError) Error() string {
 func (e *WrappedError) Unwrap() error {
 	return e.Err
 }
+
+// CommandOutputError wraps a failed external command with captured output
+// or a remediation hint appended after the underlying cause.
+type CommandOutputError struct {
+	Msg    string
+	Err    error
+	Detail string
+}
+
+// Error implements the error interface.
+func (e *CommandOutputError) Error() string {
+	return e.Msg + ": " + e.Err.Error() + e.Detail
+}
+
+// Unwrap returns the wrapped cause.
+func (e *CommandOutputError) Unwrap() error {
+	return e.Err
+}

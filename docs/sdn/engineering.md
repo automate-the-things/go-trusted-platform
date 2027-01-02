@@ -35,7 +35,7 @@ plus a handful of files at the root.
 | `pkg/sdn/gateway` | **Not this feature** — see [`docs/gateway/`](../gateway/) |
 | root: `config.go`, `errors.go`, `identity.go`, `networks.go` | Configuration (builds the plan), typed errors, port identity, per-zone flow summaries |
 
-`pkg/switch/` is separate and small: physical switch management — `ssh.go`,
+`pkg/switch/` is separate and small: physical switch management — `transport/ssh.go`,
 `ssh_manager.go`, `cisco_nexus.go`, `factory.go`, `manager_factory.go`,
 `noop.go`, `noop_manager.go`, `memory_manager.go`, `port_name.go`,
 `service.go`, `types.go`, `errors.go`.
@@ -399,7 +399,9 @@ for that address: `arp.DuplicateAddressDetector.Check` sends three
 RFC 5227 ARP probes on the zone port — sender protocol address
 `0.0.0.0`, so no receiver caches the probe itself — and listens one second
 after each. A reply, or another host's request, carrying that address from a
-MAC that is not ours is a defence, and the address is refused.
+MAC that is not ours is a defence, and the address is refused. Another host's
+probe for the address is refused the same way, so two hosts that probe at once
+do not both take it.
 
 The refusal is narrow by design, and the boundaries matter:
 

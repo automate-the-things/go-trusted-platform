@@ -17,10 +17,13 @@ import (
 	"context"
 	"encoding/base64"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/miekg/dns"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -200,11 +203,16 @@ func newTransferRequest(keyName string) *dns.Msg {
 	return r
 }
 
+// withTransferKeys authorizes the keys, given with their secrets, for transfers
+// signed with hmac-sha256.
 func withTransferKeys(t *testing.T, keys map[string]string) {
 	t.Helper()
 	prevKeys := transferKeys
 	prevConf := Configuration
-	transferKeys = keys
+	transferKeys = make(map[string]string, len(keys))
+	for name := range keys {
+		transferKeys[name] = dns.HmacSHA256
+	}
 	Configuration = &Config{Logger: logging.DefaultLogger()}
 	t.Cleanup(func() {
 		transferKeys = prevKeys
@@ -416,4 +424,158 @@ func TestZoneTransfer_TSIGRoundTrip(t *testing.T) {
 			t.Fatalf("wrong-secret transfer must not yield a clean full zone")
 		}
 	})
+}
+
+// transferSecret is a shared secret of 32 bytes in base64.
+func transferSecret() string {
+	return base64.StdEncoding.EncodeToString([]byte(strings.Repeat("transfer", 4)))
+}
+
+// useTransferConfig installs the keys as the start of the DNS server does and
+// returns the secrets for the server's TSIG table.
+func useTransferConfig(t *testing.T, keys ...TSIGKey) map[string]string {
+	t.Helper()
+	withTransferKeys(t, nil)
+	return configureTransfer(&TransferConfig{Enabled: true, TSIGKeys: keys})
+}
+
+// startTransferServer serves testTransferZone over TCP on a free loopback port
+// and returns the address.
+func startTransferServer(t *testing.T, secrets map[string]string) string {
+	t.Helper()
+	zone := testTransferZone()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	ready := make(chan struct{})
+	srv := &dns.Server{
+		Listener:          listener,
+		TsigSecret:        secrets,
+		NotifyStartedFunc: func() { close(ready) },
+		Handler: dns.HandlerFunc(func(w dns.ResponseWriter, r *dns.Msg) {
+			_, _ = TrustedPlatformPlugin{}.handleZoneTransfer(context.Background(), w, r, zone, r.Question[0].Name)
+		}),
+	}
+	go func() { _ = srv.ActivateAndServe() }()
+	<-ready
+	t.Cleanup(func() { _ = srv.Shutdown() })
+	return listener.Addr().String()
+}
+
+// transferRequest is an AXFR request that names the key and the algorithm.
+func transferRequest(keyName, algorithm string) *dns.Msg {
+	r := new(dns.Msg)
+	r.SetAxfr("example.com.")
+	r.SetTsig(keyName, algorithm, tsigFudge, time.Now().Unix())
+	return r
+}
+
+// exchangeTransfer signs a transfer request with the algorithm, sends it over
+// TCP and returns the first message of the answer, its signature verified.
+func exchangeTransfer(t *testing.T, addr, keyName, algorithm string) *dns.Msg {
+	t.Helper()
+	client := &dns.Client{Net: "tcp", TsigSecret: map[string]string{keyName: transferSecret()}}
+	reply, _, err := client.Exchange(transferRequest(keyName, algorithm), addr)
+	require.NoError(t, err)
+	return reply
+}
+
+// TestTransfer_KeyWithItsAlgorithm: each accepted algorithm, and a key that
+// names none, transfers the whole zone, and the answer is signed with it.
+func TestTransfer_KeyWithItsAlgorithm(t *testing.T) {
+	const keyName = "secondary1."
+	for configured, algorithm := range map[string]string{
+		"":             dns.HmacSHA256,
+		"hmac-sha256":  dns.HmacSHA256,
+		"HMAC-SHA384.": dns.HmacSHA384,
+		"hmac-sha512":  dns.HmacSHA512,
+	} {
+		t.Run("configured "+configured, func(t *testing.T) {
+			key := TSIGKey{Name: keyName, Algorithm: configured, Secret: transferSecret()}
+			require.NoError(t, (&Config{Transfer: &TransferConfig{Enabled: true, TSIGKeys: []TSIGKey{key}}}).Validate())
+			addr := startTransferServer(t, useTransferConfig(t, key))
+
+			tr := &dns.Transfer{TsigSecret: map[string]string{keyName: transferSecret()}}
+			envelopes, err := tr.In(transferRequest(keyName, algorithm), addr)
+			require.NoError(t, err)
+			var records []dns.RR
+			for envelope := range envelopes {
+				require.NoError(t, envelope.Error)
+				records = append(records, envelope.RR...)
+			}
+			assert.Len(t, records, len(BuildZoneTransfer(testTransferZone())))
+
+			signature := exchangeTransfer(t, addr, keyName, algorithm).IsTsig()
+			require.NotNil(t, signature)
+			assert.Equal(t, algorithm, signature.Algorithm)
+		})
+	}
+}
+
+// TestTransfer_KeyWithAnotherAlgorithmRefused: a request that holds the right
+// secret but is signed with another algorithm than the key's gets no zone data.
+func TestTransfer_KeyWithAnotherAlgorithmRefused(t *testing.T) {
+	const keyName = "secondary1."
+	for configured, own := range map[string]string{
+		"":            dns.HmacSHA256,
+		"hmac-sha256": dns.HmacSHA256,
+		"hmac-sha384": dns.HmacSHA384,
+		"hmac-sha512": dns.HmacSHA512,
+	} {
+		t.Run("configured "+configured, func(t *testing.T) {
+			addr := startTransferServer(t, useTransferConfig(t,
+				TSIGKey{Name: keyName, Algorithm: configured, Secret: transferSecret()}))
+			for _, algorithm := range []string{dns.HmacSHA224, dns.HmacSHA256, dns.HmacSHA384, dns.HmacSHA512} {
+				if algorithm == own {
+					continue
+				}
+				reply := exchangeTransfer(t, addr, keyName, algorithm)
+				assert.Equal(t, dns.RcodeRefused, reply.Rcode, algorithm)
+				assert.Empty(t, reply.Answer, algorithm)
+			}
+		})
+	}
+}
+
+// TestTransfer_SHA1Refused: a request that names HMAC-SHA1 or HMAC-MD5 is
+// refused though its signature verifies, and no key can be configured with
+// either.
+func TestTransfer_SHA1Refused(t *testing.T) {
+	const keyName = "secondary1."
+	for _, algorithm := range []string{dns.HmacSHA1, dns.HmacMD5} {
+		for _, configured := range []string{"", algorithm} {
+			t.Run(algorithm+" configured "+configured, func(t *testing.T) {
+				useTransferConfig(t,
+					TSIGKey{Name: "other.", Secret: transferSecret()},
+					TSIGKey{Name: keyName, Algorithm: configured, Secret: transferSecret()})
+				w := &mockTransferRW{remote: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 5353}}
+				rc, err := TrustedPlatformPlugin{}.handleZoneTransfer(context.Background(), w,
+					transferRequest(keyName, algorithm), testTransferZone(), "example.com.")
+				require.NoError(t, err)
+				assertRefused(t, rc, w)
+			})
+		}
+	}
+}
+
+// TestConfigValidate_TransferKeyAlgorithm: an unknown or refused algorithm
+// stops dns.Run with an error that names the key and the accepted values, also
+// while transfers are disabled.
+func TestConfigValidate_TransferKeyAlgorithm(t *testing.T) {
+	for _, algorithm := range []string{"hmac-sha1", "hmac-md5", dns.HmacMD5, "hmac-sha224", "sha256", "none"} {
+		for _, enabled := range []bool{true, false} {
+			cfg := &Config{Transfer: &TransferConfig{Enabled: enabled, TSIGKeys: []TSIGKey{
+				{Name: "secondary1.", Secret: transferSecret()},
+				{Name: "secondary2.", Algorithm: algorithm, Secret: transferSecret()},
+			}}}
+			want := ErrTransferKeyAlgorithm{Key: "secondary2.", Algorithm: algorithm}
+			assert.ErrorIs(t, cfg.Validate(), want)
+
+			err := Run("", "", nil, cfg)
+			require.ErrorIs(t, err, want)
+			for _, part := range []string{"secondary2.", algorithm, "hmac-sha256", "hmac-sha384", "hmac-sha512"} {
+				assert.Contains(t, err.Error(), part)
+			}
+			assert.NotContains(t, err.Error(), transferSecret())
+		}
+	}
 }

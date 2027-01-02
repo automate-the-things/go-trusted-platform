@@ -59,11 +59,15 @@ func newMockCertStoreForDaemon() *mockCertStoreForDaemon {
 }
 
 func (m *mockCertStoreForDaemon) GetCertificate(serial string) (*x509.Certificate, error) {
-	cert, ok := m.certificates[serial]
-	if !ok {
-		return nil, quic.ErrCACertNotFound{Serial: serial}
+	if cert, ok := m.certificates[serial]; ok {
+		return cert, nil
 	}
-	return cert, nil
+	for _, cert := range m.certificates {
+		if cert.Subject.CommonName == serial {
+			return cert, nil
+		}
+	}
+	return nil, quic.ErrCACertNotFound{Serial: serial}
 }
 
 func (m *mockCertStoreForDaemon) StoreCertificate(cert *x509.Certificate) error {

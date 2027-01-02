@@ -117,6 +117,7 @@ func webInstallFindings(files []string, read func(string) (string, error), exemp
 // provisioning and web service test fixtures on the RFC 5737 documentation
 // ranges or the RFC 2544 benchmark range: the repository is public (#2350).
 func TestWebAndInstallFixturesCarryNoPrivateAddresses(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	files := webInstallTestFiles(t, root, webInstallAddressRoots, webInstallCoveredPaths)
 	require.NotEmpty(t, files, "no test files to scan")

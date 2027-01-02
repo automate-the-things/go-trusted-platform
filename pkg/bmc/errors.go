@@ -394,6 +394,43 @@ func (e ErrUnsupportedOperation) Error() string {
 	return fmt.Sprintf("bmc: unsupported operation: %s", e.Operation)
 }
 
+// ErrConsoleInUse indicates that the serial console of the machine is already
+// open. It does not say by whom.
+type ErrConsoleInUse struct{}
+
+func (e ErrConsoleInUse) Error() string {
+	return "bmc: the serial console of this machine is already open"
+}
+
+// ErrConsoleMachineChanged indicates that a profile was changed to name
+// another controller while its console was being opened.
+type ErrConsoleMachineChanged struct {
+	ProfileID uint64
+}
+
+func (e ErrConsoleMachineChanged) Error() string {
+	return fmt.Sprintf("bmc: profile %d was changed to another controller while its console was being opened", e.ProfileID)
+}
+
+// ErrConsoleProfileStore indicates that the profile store cannot name a
+// profile's controller without reading its account, so no console opens.
+type ErrConsoleProfileStore struct{}
+
+// Error returns the error message.
+func (ErrConsoleProfileStore) Error() string {
+	return "bmc: the profile store cannot name the controller without its account"
+}
+
+// ErrNoConsole indicates that the controller has no serial console over the
+// protocol its profile names.
+type ErrNoConsole struct {
+	Protocol Protocol
+}
+
+func (e ErrNoConsole) Error() string {
+	return fmt.Sprintf("bmc: the controller has no serial console over %s", e.Protocol)
+}
+
 // ErrSensorRead indicates a failure reading sensor data from the BMC.
 type ErrSensorRead struct {
 	Cause error

@@ -30,6 +30,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc/bmctest"
 )
 
 // replaceTestCertPEM returns a self-signed leaf for bmc.example.test as PEM.
@@ -264,7 +266,7 @@ func replaceThrough(t *testing.T, profiles ProfileStore) (*fakeCertTrust, error)
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
-	return trust, svc.ReplaceWebCertificate(context.Background(), 4, replaceTestCertPEM(t), []byte(genTestKeyPEM()))
+	return trust, svc.ReplaceWebCertificate(context.Background(), 4, replaceTestCertPEM(t), []byte(bmctest.GenerateTestKeyPEM(t)))
 }
 
 // certProfile is a profile of the given protocol and port that uses the

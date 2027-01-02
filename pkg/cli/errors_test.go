@@ -15,6 +15,7 @@ package cli
 
 import (
 	"errors"
+	"io/fs"
 	"testing"
 )
 
@@ -167,5 +168,63 @@ func TestErrorWrapping(t *testing.T) {
 				t.Error("error message should not be empty")
 			}
 		})
+	}
+}
+
+// cov964Cause is the cause wrapped by the typed errors under test.
+var cov964Cause = errors.New("cov964 cause")
+
+func TestCov964TypedErrorMessagesAndCauses(t *testing.T) {
+	tests := []struct {
+		name    string
+		err     error
+		message string
+		wraps   bool
+	}{
+		{
+			name:    "embedded host unavailable",
+			err:     ErrEmbeddedHostUnavailable{},
+			message: "the embedded transport needs platformd hosted in this process, and this command cannot host it",
+		},
+		{
+			name:    "CA certificate load failed",
+			err:     ErrTLSCACertLoadFailed{Path: "/x/ca.pem", Err: cov964Cause},
+			message: "failed to load CA certificate /x/ca.pem: cov964 cause",
+			wraps:   true,
+		},
+		{
+			name:    "CA certificate invalid",
+			err:     ErrTLSCACertInvalid{Path: "/x/ca.pem"},
+			message: "CA certificate file contains no valid PEM data: /x/ca.pem",
+		},
+		{
+			name:    "wrapped error",
+			err:     &WrappedError{Msg: "loading", Err: cov964Cause},
+			message: "loading: cov964 cause",
+			wraps:   true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.err.Error(); got != tt.message {
+				t.Errorf("Error() = %q, want %q", got, tt.message)
+			}
+			if got := errors.Is(tt.err, cov964Cause); got != tt.wraps {
+				t.Errorf("errors.Is(cause) = %v, want %v", got, tt.wraps)
+			}
+		})
+	}
+}
+
+func TestCov964TLSCACertLoadFailedUnwrapsToPathError(t *testing.T) {
+	err := error(ErrTLSCACertLoadFailed{Path: "missing", Err: &fs.PathError{Op: "open", Path: "missing", Err: fs.ErrNotExist}})
+
+	var pathErr *fs.PathError
+	if !errors.As(err, &pathErr) {
+		t.Fatalf("errors.As(*fs.PathError) failed for %v", err)
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("errors.Is(fs.ErrNotExist) = false for %v", err)
 	}
 }

@@ -259,7 +259,7 @@ different request messages (`RegisterProvisioningDeviceRequest` versus
 
 ## 5. BMC
 
-`BMCService` (`pkg/api/grpc/proto/bmc.proto`) carries 25 RPCs, and each has one
+`BMCService` (`pkg/api/grpc/proto/bmc.proto`) carries 26 RPCs, and each has one
 QUIC sub-opcode under the BMC category opcode `0x9F` and one `platform_bmc_*`
 MCP tool. The REST paths below start with `/api/v1/bmc/{profileID}`
 (`RegisterRoutes` in `pkg/webservice/v1/bmc/routes.go`). The four power actions
@@ -292,6 +292,7 @@ share one route, with `action` in the body.
 | Set user privilege | `PUT …/users/{slot}/privilege` | `SetUserPrivilege` | `0x17` | `platform_bmc_set_user_privilege` | ✅ |
 | Enable user | `POST …/users/{slot}/enable` | `EnableUser` | `0x18` | `platform_bmc_enable_user` | ✅ |
 | Disable user | `POST …/users/{slot}/disable` | `DisableUser` | `0x19` | `platform_bmc_disable_user` | ✅ |
+| Discover host MACs | `GET …/macs` | `DiscoverMACs` | `0x1A` | `platform_bmc_discover_macs` | ✅ |
 
 *Provision* and *Provision status* need a bare-metal orchestrator, which
 platformd does not wire: they answer `Unavailable` (REST `503`). The other

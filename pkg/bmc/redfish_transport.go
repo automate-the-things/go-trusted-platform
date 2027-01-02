@@ -24,6 +24,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -201,6 +202,24 @@ func (t *redfishTransport) doRequest(ctx context.Context, method, path string, b
 	return t.doRequestHeader(ctx, method, path, body, nil)
 }
 
+// linkPath resolves link, as the resource at path from links to it, to the
+// path and query doRequest takes. A link to another scheme, host or port is
+// refused: following it would send the account to another machine.
+func (t *redfishTransport) linkPath(from, link string) (string, error) {
+	page, err := url.Parse(t.baseURL + from)
+	if err != nil {
+		return "", ErrRedfishLink{Link: link, Cause: err}
+	}
+	target, err := page.Parse(link)
+	if err != nil {
+		return "", ErrRedfishLink{Link: link, Cause: err}
+	}
+	if link == "" || !sameOrigin(page, target) {
+		return "", ErrRedfishLink{Link: link}
+	}
+	return target.RequestURI(), nil
+}
+
 // doRequestHeader is doRequest with extra request headers (If-Match for a
 // conditional account write).
 func (t *redfishTransport) doRequestHeader(ctx context.Context, method, path string, body any, header http.Header) (*http.Response, error) {
@@ -262,18 +281,25 @@ func (t *redfishTransport) doJSON(ctx context.Context, method, path string, body
 // peerCertificate performs a TLS handshake against host:port and returns
 // the leaf certificate the server presented. Used by GetWebCertificate
 // to read whatever cert the BMC is currently serving without going
-// through Redfish (which doesn't expose the leaf cert directly).
+// through Redfish (which doesn't expose the leaf cert directly). The
+// connection and the handshake end with ctx, and after
+// peerCertificateTimeout at the latest.
 func peerCertificate(ctx context.Context, host string, port int, tlsCfg *tls.Config) (*tls.ConnectionState, error) {
-	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	ctx, cancel := context.WithTimeout(ctx, peerCertificateTimeout)
+	defer cancel()
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
-	conn, err := tls.DialWithDialer(dialer, "tcp", addr, TLS13Only(tlsCfg))
+	conn, err := (&tls.Dialer{Config: TLS13Only(tlsCfg)}).DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return nil, ErrConnectionFailed{Address: host, Cause: TLS13Refusal(addr, err)}
 	}
 	defer conn.Close()
-	state := conn.ConnectionState()
+	state := conn.(*tls.Conn).ConnectionState() // the only type a tls.Dialer returns
 	return &state, nil
 }
+
+// peerCertificateTimeout is the longest peerCertificate waits for a
+// controller, whatever its caller's context allows.
+const peerCertificateTimeout = 10 * time.Second
 
 // redfishServiceRootPath is the Redfish service root, the one resource
 // DSP0266 requires a service to expose without authentication.

@@ -20,6 +20,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
+
 	kmssvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/kms"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
@@ -260,18 +262,27 @@ func runKeyGenerate(flags *cli.CommonFlags, keyID, algorithm, purpose string, ex
 		Owner:              owner,
 	}
 
+	// The client that sets the name is opened first, so a key is not created
+	// when its name cannot be set for want of that client.
+	var nameClient quicbaassdk.KMSClient
+	if name != "" {
+		nameClient, err = openKMSClient(base)
+		if err != nil {
+			return err
+		}
+	}
+
 	ctx := base.Context()
 	resp, err := sdkClient.GenerateKeyDomain(ctx, params)
 	if err != nil {
 		return &WrappedError{Msg: "failed to generate key", Err: err}
 	}
 	if name != "" {
-		kmsClient, err := openKMSClient(base)
-		if err != nil {
-			return err
-		}
-		if err := applyGeneratedKeyName(ctx, kmsClient, resp, name); err != nil {
-			return err
+		if err := applyGeneratedKeyName(ctx, nameClient, resp, name); err != nil {
+			return &WrappedError{
+				Msg: fmt.Sprintf("key %s was created, but its display name was not set", resp.Key.KeyID),
+				Err: err,
+			}
 		}
 	}
 

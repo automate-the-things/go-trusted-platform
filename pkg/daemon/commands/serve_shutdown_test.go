@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -75,31 +76,34 @@ func (b *blockingWebServer) Shutdown() {
 }
 
 // TestDrainWebServers pins that every web server is shut down once, all at the
-// same time, and has finished before the next step of the stop runs.
+// same time, and has finished before the next step of the stop runs. It runs in
+// a synctest bubble, so the fakes' drain time is virtual.
 func TestDrainWebServers(t *testing.T) {
-	var barrier sync.WaitGroup
-	fakes := make([]*blockingWebServer, 3)
-	servers := make([]webServer, len(fakes))
-	barrier.Add(len(fakes))
-	for i := range fakes {
-		fakes[i] = &blockingWebServer{barrier: &barrier}
-		servers[i] = fakes[i]
-	}
-
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		drainWebServers(servers)
-		for i, f := range fakes {
-			assert.True(t, f.finished.Load(), "server %d was still draining at the next step", i)
-			assert.EqualValues(t, 1, f.calls.Load(), "server %d", i)
+	synctest.Test(t, func(t *testing.T) {
+		barrier := new(sync.WaitGroup)
+		fakes := make([]*blockingWebServer, 3)
+		servers := make([]webServer, len(fakes))
+		barrier.Add(len(fakes))
+		for i := range fakes {
+			fakes[i] = &blockingWebServer{barrier: barrier}
+			servers[i] = fakes[i]
 		}
-	}()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the web servers were not drained concurrently")
-	}
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			drainWebServers(servers)
+			for i, f := range fakes {
+				assert.True(t, f.finished.Load(), "server %d was still draining at the next step", i)
+				assert.EqualValues(t, 1, f.calls.Load(), "server %d", i)
+			}
+		}()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the web servers were not drained concurrently")
+		}
+	})
 }
 
 func TestDrainWebServers_Empty(t *testing.T) {

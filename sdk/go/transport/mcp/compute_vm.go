@@ -22,6 +22,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	bmcsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/bmc"
 	computesvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/compute"
 )
 
@@ -30,15 +31,28 @@ import (
 // idle disk and tens of seconds on a busy one.
 const createVMWindow = 2 * time.Minute
 
+// startVMWindow is how long a start may take to answer. The daemon answers
+// only once the machine's monitor does, and waits up to 30 seconds for that
+// after 5 for the vTPM's socket. Its longest path is a start that fails: up to
+// 10 seconds for each of 8 ports the last run left, 5 for the vTPM's socket,
+// 5 to stop the vTPM and 10 for each of the 8 new ports, 170 in all. The
+// window is longer, so the daemon's error reaches the caller. The daemon's
+// startReplyWindow (pkg/api/mcp/tool_reply_window.go) is the same length.
+const startVMWindow = 3 * time.Minute
+
 // mcpReplyWindows routes the methods whose reply may outlast the client's
 // timeout to how long the client waits for it: a graceful stop or reboot
-// answers only once the guest has powered down, and a create only once the
-// disk image is written (docs/compute/api.md §2). Methods absent from this
-// map use the client's timeout.
+// answers only once the guest has powered down, a create only once the disk
+// image is written, a start only once the machine's monitor answers (both
+// docs/compute/api.md §2), and a BMC address discovery only once the BMC has
+// answered for each of its interfaces (docs/bmc/api.md). Methods absent from
+// this map use the client's timeout.
 var mcpReplyWindows = map[string]func(args interface{}) time.Duration{
 	platformv1.ComputeService_CreateVM_FullMethodName: createVMReplyWindow,
+	platformv1.ComputeService_StartVM_FullMethodName:  startVMReplyWindow,
 	platformv1.ComputeService_StopVM_FullMethodName:   stopVMReplyWindow,
 	platformv1.ComputeService_RebootVM_FullMethodName: rebootVMReplyWindow,
+	platformv1.BMCService_DiscoverMACs_FullMethodName: discoverMACsReplyWindow,
 }
 
 // replyWindow is how long method's reply may take, or zero for the client's
@@ -58,6 +72,13 @@ func createVMReplyWindow(args interface{}) time.Duration {
 	return createVMWindow
 }
 
+func startVMReplyWindow(args interface{}) time.Duration {
+	if _, ok := args.(*platformv1.StartVMRequest); !ok {
+		return 0
+	}
+	return startVMWindow
+}
+
 func stopVMReplyWindow(args interface{}) time.Duration {
 	req, ok := args.(*platformv1.StopVMRequest)
 	if !ok {
@@ -74,6 +95,15 @@ func rebootVMReplyWindow(args interface{}) time.Duration {
 		return 0
 	}
 	return computesvc.StopReplyWindow(req.GetForce(), 0)
+}
+
+// discoverMACsReplyWindow is the same for every discovery: the request says
+// nothing of how many interfaces the BMC reports.
+func discoverMACsReplyWindow(args interface{}) time.Duration {
+	if _, ok := args.(*platformv1.BMCDiscoverMACsRequest); !ok {
+		return 0
+	}
+	return bmcsvc.DiscoverMACsReplyWindow
 }
 
 // vmLifecycleToolMap maps the ComputeService VM lifecycle methods to the
@@ -277,7 +307,7 @@ func init() {
 	for method, entry := range logPageTools {
 		grpcMethodToMCPToolMap[method] = entry.tool
 		mcpArgBuilders[method] = entry.build(method)
-		mcpReplyDecoders[method] = protoJSONReply(method)
+		mcpRequestReplyDecoders[method] = logPageReply(method)
 	}
 	for method, entry := range vmSnapshotAttestTools {
 		grpcMethodToMCPToolMap[method] = entry.tool

@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -28,13 +29,19 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 )
 
+// errNoTLSARemoved ends a zone change that removed no record, so that the zone
+// is not saved.
+var errNoTLSARemoved = errors.New("bootstrap: no TLSA record removed")
+
 // DANEDNSService is the subset of dns.DNSService that DANEPublisher requires.
 // This follows the Go interface segregation principle: accept the narrowest
 // interface that satisfies the caller's needs.
 type DANEDNSService interface {
 	AddTLSARecord(ctx context.Context, zoneName string, record *entities.TLSARecord) error
-	SaveAndSign(ctx context.Context, zone *entities.Zone) error
-	Zone(ctx context.Context, zoneName string) (*entities.Zone, error)
+	// ChangeZone reads the named zone, hands it to change, then signs and saves
+	// it, with no other change of the zone in between. An error of change is
+	// returned as it is and nothing is saved.
+	ChangeZone(ctx context.Context, zoneName string, change func(*entities.Zone) error) error
 }
 
 // DANEPublisher publishes DANE TLSA records to the platform's DNS service.
@@ -100,12 +107,8 @@ func (p *DANEPublisher) PublishForCertificate(
 	}
 
 	// Re-sign the DNSSEC zone after adding records.
-	zone, err := p.dnsService.Zone(ctx, zoneName)
-	if err != nil {
-		return ErrDANEPublishFailed{Zone: zoneName, Cause: err}
-	}
-	if err := p.dnsService.SaveAndSign(ctx, zone); err != nil {
-		return ErrDANEPublishFailed{Zone: zoneName, Cause: err}
+	if err := p.signZone(ctx, zoneName); err != nil {
+		return err
 	}
 
 	p.logger.Info(
@@ -144,28 +147,22 @@ func (p *DANEPublisher) RemoveMatching(
 	match func(*entities.TLSARecord) bool,
 ) ([]*entities.TLSARecord, error) {
 
-	zone, err := p.dnsService.Zone(ctx, zoneName)
+	var kept []*entities.TLSARecord
+	err := p.dnsService.ChangeZone(ctx, zoneName, func(zone *entities.Zone) error {
+		var removed bool
+		kept, removed = filterTLSA(zone, tlsaRecordName(hostname, port), match)
+		if !removed {
+			return errNoTLSARemoved
+		}
+		return nil
+	})
+	if errors.Is(err, errNoTLSARemoved) {
+		return kept, nil
+	}
 	if err != nil {
 		return nil, ErrDANEPublishFailed{Zone: zoneName, Cause: err}
 	}
-	name := tlsaRecordName(hostname, port)
-	var kept []*entities.TLSARecord
-	found := false
-	for _, record := range zone.RecordSet.TLSARecords {
-		switch {
-		case !zone.SameOwner(record.Name, name):
-		case match(record):
-			found = true
-		default:
-			kept = append(kept, record)
-		}
-	}
-	if !found {
-		return kept, nil
-	}
-	if err := p.removeTLSA(ctx, hostname, port, zoneName, match); err != nil {
-		return nil, err
-	}
+	p.logRemoved(hostname, port, zoneName)
 	return kept, nil
 }
 
@@ -242,35 +239,50 @@ func (p *DANEPublisher) removeTLSA(
 	remove func(*entities.TLSARecord) bool,
 ) error {
 
-	zone, err := p.dnsService.Zone(ctx, zoneName)
+	err := p.dnsService.ChangeZone(ctx, zoneName, func(zone *entities.Zone) error {
+		filterTLSA(zone, tlsaRecordName(hostname, port), remove)
+		return nil
+	})
 	if err != nil {
 		return ErrDANEPublishFailed{Zone: zoneName, Cause: err}
 	}
+	p.logRemoved(hostname, port, zoneName)
+	return nil
+}
 
-	name := tlsaRecordName(hostname, port)
+// filterTLSA removes the TLSA records of zone that name owns and for which
+// remove returns true. It returns the records of name it leaves in place and
+// whether it removed one. remove is called once for each record of name.
+func filterTLSA(
+	zone *entities.Zone,
+	name string,
+	remove func(*entities.TLSARecord) bool,
+) (kept []*entities.TLSARecord, removed bool) {
 
 	// The entity RemoveTLSARecord only removes the first match, so filter the
 	// entire slice instead.
 	filtered := make([]*entities.TLSARecord, 0, len(zone.RecordSet.TLSARecords))
 	for _, record := range zone.RecordSet.TLSARecords {
-		if !zone.SameOwner(record.Name, name) || !remove(record) {
-			filtered = append(filtered, record)
+		if zone.SameOwner(record.Name, name) {
+			if remove(record) {
+				removed = true
+				continue
+			}
+			kept = append(kept, record)
 		}
+		filtered = append(filtered, record)
 	}
 	zone.SetTLSARecords(filtered)
+	return kept, removed
+}
 
-	if err := p.dnsService.SaveAndSign(ctx, zone); err != nil {
-		return ErrDANEPublishFailed{Zone: zoneName, Cause: err}
-	}
-
+func (p *DANEPublisher) logRemoved(hostname string, port uint16, zoneName string) {
 	p.logger.Info(
 		"DANE TLSA records removed",
 		slog.String("hostname", hostname),
 		slog.Int("port", int(port)),
 		slog.String("zone", zoneName),
 	)
-
-	return nil
 }
 
 // PrePublishRollover adds a new DANE-EE TLSA record for the new certificate
@@ -295,12 +307,8 @@ func (p *DANEPublisher) PrePublishRollover(
 		return err
 	}
 
-	zone, err := p.dnsService.Zone(ctx, zoneName)
-	if err != nil {
-		return ErrDANEPublishFailed{Zone: zoneName, Cause: err}
-	}
-	if err := p.dnsService.SaveAndSign(ctx, zone); err != nil {
-		return ErrDANEPublishFailed{Zone: zoneName, Cause: err}
+	if err := p.signZone(ctx, zoneName); err != nil {
+		return err
 	}
 
 	p.logger.Info(
@@ -390,6 +398,15 @@ func (p *DANEPublisher) addRecord(
 	return nil
 }
 
+// signZone signs the stored zone again and saves it.
+func (p *DANEPublisher) signZone(ctx context.Context, zoneName string) error {
+	unchanged := func(*entities.Zone) error { return nil }
+	if err := p.dnsService.ChangeZone(ctx, zoneName, unchanged); err != nil {
+		return ErrDANEPublishFailed{Zone: zoneName, Cause: err}
+	}
+	return nil
+}
+
 // PublishRecords writes a set of already-derived TLSA records to the given DNS
 // zone and re-signs the zone with DNSSEC. It performs NO cert→TLSA derivation:
 // the records are taken as authoritative. This is the canonical write path used
@@ -412,12 +429,8 @@ func (p *DANEPublisher) PublishRecords(
 		}
 	}
 
-	zone, err := p.dnsService.Zone(ctx, zoneName)
-	if err != nil {
-		return ErrDANEPublishFailed{Zone: zoneName, Cause: err}
-	}
-	if err := p.dnsService.SaveAndSign(ctx, zone); err != nil {
-		return ErrDANEPublishFailed{Zone: zoneName, Cause: err}
+	if err := p.signZone(ctx, zoneName); err != nil {
+		return err
 	}
 
 	p.logger.Info(

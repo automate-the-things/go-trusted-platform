@@ -59,6 +59,7 @@ type mockOVSClient struct {
 	addFlowErr        error
 	deleteFlowErr     error
 	listFlowsErr      error
+	getFlowStatsErr   error
 	deleteAllFlowsErr error
 
 	// Call tracking
@@ -391,6 +392,17 @@ func (m *mockOVSClient) ListFlows(ctx context.Context, bridgeName string) ([]*ov
 		return flows, nil
 	}
 	return []*ovs.Flow{}, nil
+}
+
+// GetFlowStats returns the flows of a bridge with their matches.
+func (m *mockOVSClient) GetFlowStats(ctx context.Context, bridgeName string, _ string) ([]*ovs.Flow, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	if m.getFlowStatsErr != nil {
+		return nil, m.getFlowStatsErr
+	}
+	return append([]*ovs.Flow(nil), m.flows[bridgeName]...), nil
 }
 
 func (m *mockOVSClient) DeleteAllFlows(ctx context.Context, bridgeName string) error {

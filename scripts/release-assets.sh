@@ -45,8 +45,8 @@
 #   go-trusted-platform-sdk-<version>.tgz  npm pack of sdk/javascript, built,
 #                                          its version <version>
 # and one <asset>.sha256 in sha256sum format for each. The server tarball is
-# reproducible: sorted, owner 0, mtime the commit's, gzip without a name or
-# time. The SDK is packed from the committed tree (git archive), so the
+# reproducible: sorted, owner 0, mtime the commit's, modes under umask 022,
+# gzip without a name or time. The SDK is packed from the committed tree (git archive), so the
 # checkout is never modified.
 #
 # push-images needs GITHUB_REPOSITORY and GHCR_TOKEN (the job's
@@ -148,6 +148,9 @@ build() {
   work=$(mktemp -d)
   # shellcheck disable=SC2064 # expand now: work is local
   trap "rm -rf '$work'" EXIT
+  # The server archive and the SDK package record the modes of the files
+  # made below: they are the release's, not the caller's umask's.
+  umask 022
 
   # The binaries, by the Makefile's build targets, stamped with the version.
   make build build-arm64 build-gatewayd-arm64 "APP_VERSION=$v" >&2

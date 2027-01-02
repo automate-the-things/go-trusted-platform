@@ -28,6 +28,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil/publicnames"
 )
 
 // initOnlyRouteGoldenPath records every route the platform serves before it
@@ -75,7 +76,7 @@ var initOnlyProbes = map[string]initOnlyProbe{
 // Public surface guard: rest-init-route-golden.
 func TestInitOnlyServer_EveryRouteStillExists(t *testing.T) {
 	built := rest.InitRouteLines()
-	if *updateRoutes {
+	if publicnames.Updating() {
 		require.NoError(t, os.WriteFile(initOnlyRouteGoldenPath, testutil.RenderLines(built), 0o600))
 	}
 	added, removed := diffInitOnlyRouteGolden(t, built)

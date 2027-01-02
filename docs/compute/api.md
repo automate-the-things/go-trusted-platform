@@ -225,7 +225,8 @@ a stop window plus a start, finishes over MCP as it does over gRPC. stdio has
 no request to end with its client, so there the server's `RequestTimeout`
 bounds each call, except that `vm_stop` and `vm_reboot` get
 `StopOptions.ReplyWindow` when it is longer, the window REST moves its reply
-deadline to (`toolReplyWindows`, `pkg/api/mcp/tool_reply_window.go`).
+deadline to, and `vm_start` gets three minutes (`toolReplyWindows`,
+`pkg/api/mcp/tool_reply_window.go`).
 
 The client waits as long. The SDK owns the window
 (`StopReplyWindow` in `sdk/go/services/compute/stop_window.go`) and
@@ -235,7 +236,9 @@ request's HTTP timeout when it is longer than the client's own
 (`platform.WithTimeout`, 5 seconds by default; `sdk/go/transport/mcp/compute_vm.go`,
 `mcpwire.Client.CallToolWithin`). It sends `vm_create` with a window of two
 minutes, because a create answers only once the VM's disk image is written.
-Every other call keeps the client's timeout. A shorter deadline on the caller's
+It sends `vm_start` with a window of three minutes, because a start answers
+only once the machine's monitor does, which the daemon alone waits 30 seconds
+for. Every other call keeps the client's timeout. A shorter deadline on the caller's
 own context still ends any of these calls.
 
 **List honours `states`, `selector` and `pagination`**
@@ -904,6 +907,10 @@ The arguments without effect that are objects have these shapes: `mounts` is
 `[{"container_port", "host_port", "host_ip", "protocol"}]`, and `resources` is
 `{"cpu_limit", "memory_limit", "pids_limit"}`.
 
+The `timeout` of `container_stop` and the `limit` of `container_list` are still
+checked: a negative number, a fraction, text or a number above the int32 range
+is refused by an error that names the argument. 0 is the default.
+
 `container_create` returns the container's fields and a `status`
 (`{"success", "message"}`), the status gRPC `CreateContainerResponse` carries.
 An orchestrator that cannot attest refuses a create with `attest_on_create`, and
@@ -916,7 +923,9 @@ nothing is created. A failed attestation still returns the container, with
 
 - **The end of the log.** Without a page argument, `vm_logs` answers the last
   100 entries, and `container_logs` the last 100 lines. `tail_lines` and `tail`
-  change that number.
+  change that number. The end is fixed when the call starts: what is written
+  while the call reads is not in the answer, `next_cursor` is the place of the
+  first entry after it, and `end` is false when `vm_logs` finds such an entry.
 - **A page from the oldest entry.** With `since`, `until`, `lines` or `cursor`,
   the tool answers what `ReadVMLogs` or `ReadContainerLogs` answers.
 

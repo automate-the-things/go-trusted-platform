@@ -72,8 +72,8 @@ var (
 )
 
 // ErrPortConflict is returned when a port of the VTEP's name exists but is
-// not a flow-based VXLAN port on the configured UDP port, so adopting it
-// would carry traffic somewhere other than the overlay intends.
+// not a flow-based VXLAN port on the configured UDP port and local address,
+// so adopting it would carry traffic somewhere other than the overlay intends.
 type ErrPortConflict struct {
 	Port    string
 	Options map[string]string
@@ -81,7 +81,7 @@ type ErrPortConflict struct {
 
 // Error implements the error interface.
 func (e *ErrPortConflict) Error() string {
-	return fmt.Sprintf("VXLAN port %s exists with options %v, not remote_ip=flow,key=flow on the configured UDP port",
+	return fmt.Sprintf("VXLAN port %s exists with options %v, not remote_ip=flow,key=flow on the configured UDP port and local address",
 		e.Port, e.Options)
 }
 

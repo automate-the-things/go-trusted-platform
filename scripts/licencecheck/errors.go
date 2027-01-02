@@ -46,16 +46,34 @@ func (e *ListOutputError) Error() string {
 
 func (e *ListOutputError) Unwrap() error { return e.Err }
 
-// ModuleNotDownloadedError reports a module that gives a package to the
-// build but whose source is not in the module cache, so its licence file
-// cannot be read. It is never a pass.
+// ModuleFileError reports a go.mod or go.sum that cannot be read or copied.
+type ModuleFileError struct {
+	Dir string
+	Err error
+}
+
+func (e *ModuleFileError) Error() string {
+	return fmt.Sprintf("licencecheck: copying go.mod and go.sum of %s: %v", e.Dir, e.Err)
+}
+
+func (e *ModuleFileError) Unwrap() error { return e.Err }
+
+// ModuleNotDownloadedError reports a module of the build list whose source
+// is not in the module cache, so its licence file cannot be read. It is
+// never a pass.
 type ModuleNotDownloadedError struct {
 	ModuleDir string
 	Module    string
 	Version   string
+	// Unbuilt is set for a module that gives no package to the build: only
+	// `go mod download all` fetches it.
+	Unbuilt bool
 }
 
 func (e *ModuleNotDownloadedError) Error() string {
+	if e.Unbuilt {
+		return fmt.Sprintf("licencecheck: %s %s is in the build list of %s but has no source directory; run `go mod download all` in %s", e.Module, e.Version, e.ModuleDir, e.ModuleDir)
+	}
 	return fmt.Sprintf("licencecheck: %s %s is needed by the build of %s but has no source directory; run `go mod download` in %s", e.Module, e.Version, e.ModuleDir, e.ModuleDir)
 }
 

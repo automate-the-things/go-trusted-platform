@@ -385,6 +385,7 @@ func findingAt(findings []dispatchFinding, op, at string) bool {
 
 // TestDispatchedOperationsReachRealImplementations is the check itself.
 func TestDispatchedOperationsReachRealImplementations(t *testing.T) {
+	t.Parallel()
 	root := moduleRoot(t)
 	cfg := servedDispatchConfig(root, modulePath(t, root), servedBuildTags(t))
 	rep := runDispatchCheck(cfg)
@@ -836,6 +837,7 @@ func probeModule(t *testing.T, root string) {
 // changes, and never replays a run that read a makefile outside the module
 // root.
 func TestMakeRun_CacheRerunsOnMakefileEdit(t *testing.T) {
+	t.Parallel()
 	goTool, err := exec.LookPath("go")
 	if err != nil {
 		t.Fatalf("go not on PATH: %v", err)

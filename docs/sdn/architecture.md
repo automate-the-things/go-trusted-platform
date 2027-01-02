@@ -1,6 +1,6 @@
 # SDN Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/sdn/` (excluding `pkg/sdn/gateway/`), `pkg/switch/` · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: `pkg/sdn/` (excluding `pkg/sdn/gateway/`), `pkg/switch/` · Last verified: 2027-01-01
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: architecture (this file) · [engineering.md](engineering.md) ·
 > [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
@@ -260,8 +260,10 @@ assigns a zone address to its OVS port (`zone<VLAN>`). It opens a raw
 `AF_PACKET` socket bound to that port and filtered to the ARP EtherType, sends
 three probes (`DefaultProbeCount`, `DefaultProbeInterval` apart) whose
 sender protocol address is `0.0.0.0`, and listens a second after each. A reply
-or request carrying the probed address from a foreign MAC is a
-`ConflictError` naming both hardware addresses.
+or request carrying the probed address from a foreign MAC, or another host's
+probe for the same address, is a `ConflictError` naming both hardware
+addresses. A probe for an address declared with `WithSharedAddress` is another
+member of the group and no conflict.
 
 ```go
 // ProbeTransport opens probe sessions; the production transport is the raw
@@ -534,6 +536,7 @@ overrides) and the resolved zone set, and returns an immutable `Plan`:
 | The reserved, never-allocatable ranges | gateway HA sync `/31`, host services, every gateway address |
 | A port class's VLANs | the zones that are members of the class |
 | An overlay network's VNI | `E·100000+n` |
+| A tenant VRF's L3VNI, and the platform-services VRF's | `10000000+E·100000+t`, where _t_ is the tenant VRF number, 1 to 99999, and 0 for the platform-services VRF |
 | Whether a tenant's own subnet fits its VRF | CheckTenantSubnet: network prefix, IPv4 /30 or wider, IPv6 /64 or wider, unicast across the whole prefix, clear of every zone gateway in both families, the reserved ranges and the service VIP pool |
 
 `sdn.Config.Validate` resolves the zones, validates them and builds the plan;
@@ -544,6 +547,32 @@ plan fails with a typed error rather than guessing.
 
 The lifecycle flow templates per zone (provisioning, quarantine) are in
 [configuration.md](configuration.md#per-zone-openflow-templates).
+
+## Tenant VRFs (`pkg/sdn/vrf`)
+
+`vrf.Allocator` gives each tenant one IP-VRF of the network plan. `Attach` takes
+the lowest tenant VRF number _t_ that is free, derives the name (`vrf-t<t>`) and
+the L3VNI from it, and stores the record before it returns; a tenant that has a
+VRF keeps it. With all 99,999 numbers taken it returns `ErrVRFExhausted`.
+`Detach` removes the record, and the number is free again.
+
+The records (type `sdn_tenant_vrf`, keyed by the L3VNI) hold the tenant ID, the
+name, the number and the L3VNI. platformd keeps them in the system tenant's store
+through the quicbaas SDK, so they survive a restart. One allocator makes one
+change at a time; two daemons that attach over one store at the same moment are
+not coordinated and can choose the same number.
+
+The tenant manager is the only caller: it attaches a VRF when it creates a tenant
+and detaches it when it deletes the tenant
+([tenant architecture](../tenant/architecture.md)). platformd gives it an
+allocator when `sdn.enabled` is set and `sdn.environment` is configured. The
+tenant record shows the name and the L3VNI on every transport and in
+`platformctl tenant show` ([tenant API](../tenant/api.md)).
+
+**Nothing programs a tenant VRF yet.** The gateway, the overlay, the BGP speaker
+and the host bridges do not read these records, so a VRF separates no traffic
+today, and suspending a tenant does not change its VRF. `pkg/sdn/servicevip`, the
+service addresses inside a tenant VRF, is not wired into platformd.
 
 ## Performance Considerations
 

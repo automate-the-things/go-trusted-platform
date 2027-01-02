@@ -158,7 +158,8 @@ type OverlayModeStatus struct {
 	NDCounters OverlayNDCounters
 }
 
-// OverlayNDCounters reports overlay neighbour-discovery datapath counters.
+// OverlayNDCounters is the part of NDSuppressionStatus the gateway snapshot
+// carries: Punted is its Received, FellThrough its Flooded.
 type OverlayNDCounters struct {
 	Punted       uint64
 	Answered     uint64
@@ -1280,6 +1281,13 @@ func (h *OverlayModeHandler) GetStatus() *OverlayModeStatus {
 		ARPSuppressionEnabled:    h.config.ARPSuppression,
 		NDSuppression:            h.ndStatus(),
 		AnycastGatewayConfigured: len(h.config.AnycastGateways) > 0,
+	}
+	status.NDCounters = OverlayNDCounters{
+		Punted:       status.NDSuppression.Received,
+		Answered:     status.NDSuppression.Answered,
+		MeterDropped: status.NDSuppression.MeterDropped,
+		QueueDropped: status.NDSuppression.QueueDropped,
+		FellThrough:  status.NDSuppression.Flooded,
 	}
 	vteps := make(map[netip.Addr]struct{})
 	for _, segment := range h.segments {

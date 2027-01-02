@@ -54,6 +54,20 @@ func pathServices(z *platformv1.NetworkZone) map[string][]string {
 	return out
 }
 
+// assertZonePolicy compares the whole policy of z: it is isolated, its port
+// classes and services are those given, and it has one allow_to path, into
+// itself, for the same services. msg says what a difference means.
+func assertZonePolicy(t *testing.T, z *platformv1.NetworkZone, portClasses, services []string, msg string) {
+	t.Helper()
+	require.NotNil(t, z, msg)
+	name := z.GetConfig().GetName()
+	assert.Equal(t, services, z.GetConfig().GetServices(), msg)
+	assert.Len(t, z.GetConfig().GetAllowTo(), 1, msg)
+	assert.Equal(t, map[string][]string{name: services}, pathServices(z), msg)
+	assert.True(t, z.GetConfig().GetIsolate(), msg)
+	assert.Equal(t, portClasses, z.GetConfig().GetPortClasses(), msg)
+}
+
 // TestConfigFile_SectionsMakeTheirObjects starts platformd with a file that
 // declares a proxy pool and a route, an address pool and a zone of the
 // operator's own. The API serves each as declared, and the zone's VLAN on the
@@ -188,26 +202,25 @@ func TestConfigFile_WritesNoSecondManager(t *testing.T) {
 
 // TestConfigFile_BuiltinZoneRulesAndOmission starts platformd with a file that
 // changes the rules of a built-in zone and leaves an optional one out, and does
-// the same to two others through the API. The daemon serves both alike.
+// the same to two others through the API. The daemon serves both alike. The new
+// rules leave the zone's default service out, so a daemon that adds the default
+// rules to them fails the test.
 func TestConfigFile_BuiltinZoneRulesAndOmission(t *testing.T) {
 	n := startNode(t, declared{
 		zones: []section{
 			{
 				"name":     "storage",
 				"isolate":  true,
-				"services": []string{"storage", "https"},
-				"allow_to": []section{{"zone": "storage", "services": []string{"storage", "https"}}},
+				"services": []string{"https", "nfs"},
+				"allow_to": []section{{"zone": "storage", "services": []string{"https", "nfs"}}},
 			},
 			{"name": "backup", "omit": true},
 		},
 	})
 
 	zones := n.zones(t)
-	storage := zones["storage"]
-	require.NotNil(t, storage)
-	assert.Equal(t, []string{"storage", "https"}, storage.GetConfig().GetServices())
-	assert.Equal(t, map[string][]string{"storage": {"storage", "https"}}, pathServices(storage))
-	assert.Equal(t, []string{"hypervisor"}, storage.GetConfig().GetPortClasses(), "a built-in zone keeps its identity")
+	assertZonePolicy(t, zones["storage"], []string{"hypervisor"}, []string{"https", "nfs"},
+		"the zone has the file's rules, without the default ones, and keeps its identity")
 	assert.NotContains(t, zones, "backup", "the daemon serves a zone the file leaves out")
 	require.Contains(t, zones, "hypervisor")
 	require.Contains(t, zones, "transit")
@@ -217,8 +230,8 @@ func TestConfigFile_BuiltinZoneRulesAndOmission(t *testing.T) {
 		Config: &platformv1.NetworkZoneConfig{
 			Name:     "hypervisor",
 			Isolate:  true,
-			Services: []string{"migration", "https"},
-			AllowTo:  []*platformv1.NetworkZonePath{{Zone: "hypervisor", Services: []string{"migration", "https"}}},
+			Services: []string{"https", "ssh"},
+			AllowTo:  []*platformv1.NetworkZonePath{{Zone: "hypervisor", Services: []string{"https", "ssh"}}},
 		},
 	})
 	require.NoError(t, err)
@@ -226,12 +239,10 @@ func TestConfigFile_BuiltinZoneRulesAndOmission(t *testing.T) {
 	require.NoError(t, err)
 
 	zones = n.zones(t)
-	hypervisor := zones["hypervisor"]
-	require.NotNil(t, hypervisor)
-	assert.Equal(t, []string{"migration", "https"}, hypervisor.GetConfig().GetServices())
-	assert.Equal(t, map[string][]string{"hypervisor": {"migration", "https"}}, pathServices(hypervisor))
+	assertZonePolicy(t, zones["hypervisor"], []string{"hypervisor"}, []string{"https", "ssh"},
+		"the zone has the API's rules, without the default ones, and keeps its identity")
 	assert.NotContains(t, zones, "transit", "the daemon serves a zone the API left out")
 	assert.NotContains(t, zones, "backup", "a change through the API brought back a zone the file leaves out")
-	assert.Equal(t, []string{"storage", "https"}, zones["storage"].GetConfig().GetServices(),
+	assertZonePolicy(t, zones["storage"], []string{"hypervisor"}, []string{"https", "nfs"},
 		"a change through the API undid the file's rules of another zone")
 }
