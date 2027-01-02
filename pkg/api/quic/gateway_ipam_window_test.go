@@ -73,6 +73,22 @@ func TestGatewayIPAMWindow_UpdateCarriesWindow(t *testing.T) {
 	assert.Equal(t, "198.18.9.200", out.Pool.RangeEnd)
 }
 
+// TestGatewayIPAMPoolUpdate_CarriesTheLeaseSwitch checks that the service learns
+// whether the request says its lease time is set.
+func TestGatewayIPAMPoolUpdate_CarriesTheLeaseSwitch(t *testing.T) {
+	for _, set := range []bool{false, true} {
+		svc := &windowGatewayService{testGatewayService: newTestGatewayService()}
+		handler := NewGatewayHandler(newGatewayTestLogger(), svc)
+		payload, err := quicwire.EncodePayload(&GatewayUpdateIPAMPoolRequest{PoolID: "lab", UpdateLeaseDuration: set})
+		require.NoError(t, err)
+
+		resp := handler.HandleRequest(context.Background(), &quicwire.Request{Opcode: quicwire.OpGatewayUpdateIPAMPool, Payload: payload})
+		require.Equal(t, quicwire.StatusOK, resp.Status)
+		assert.Equal(t, set, svc.lastUpdate.UpdateLeaseDuration)
+		assert.Zero(t, svc.lastUpdate.LeaseDuration)
+	}
+}
+
 // TestGatewayIPAMWindow_ErrorStatus maps a window refusal to
 // StatusInvalidArgument, and the detail error matches the sentinel.
 func TestGatewayIPAMWindow_ErrorStatus(t *testing.T) {
