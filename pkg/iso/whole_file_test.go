@@ -175,18 +175,18 @@ func TestCopyLocalPackage_FailureKeepsTheEarlierPackage(t *testing.T) {
 	require.NoError(t, os.WriteFile(dst, []byte("earlier package"), 0o644))
 
 	t.Run("unreadable source", func(t *testing.T) {
-		require.Error(t, copyLocalPackage(srcDir, dst))
+		require.Error(t, copyLocalPackage(context.Background(), srcDir, dst, takeAnyPackage))
 		requireFile(t, dst, "earlier package")
 		assert.Equal(t, []string{"p.apk"}, dirEntries(t, dir))
 	})
 	t.Run("close error", func(t *testing.T) {
 		failOutputClose(t)
-		require.ErrorIs(t, copyLocalPackage(src, dst), errOutput)
+		require.ErrorIs(t, copyLocalPackage(context.Background(), src, dst, takeAnyPackage), errOutput)
 		requireFile(t, dst, "earlier package")
 		assert.Equal(t, []string{"p.apk"}, dirEntries(t, dir))
 	})
 	t.Run("complete", func(t *testing.T) {
-		require.NoError(t, copyLocalPackage(src, dst))
+		require.NoError(t, copyLocalPackage(context.Background(), src, dst, takeAnyPackage))
 		requireFile(t, dst, "new package")
 		requireMode(t, dst, 0o644)
 		assert.Equal(t, []string{"p.apk"}, dirEntries(t, dir))
@@ -209,7 +209,7 @@ func TestDownloadCacheFiles_FailureKeepsTheEarlierFile(t *testing.T) {
 	t.Run("close error", func(t *testing.T) {
 		failOutputClose(t)
 		require.ErrorIs(t, downloadChecksum(context.Background(), config), errOutput)
-		require.ErrorIs(t, markAsVerified(config), errOutput)
+		require.ErrorIs(t, markAsVerified(context.Background(), config), errOutput)
 	})
 	requireFile(t, config.ChecksumPath(), "earlier checksum")
 	requireFile(t, config.VerifiedMarkerPath(), "earlier marker")
@@ -218,7 +218,7 @@ func TestDownloadCacheFiles_FailureKeepsTheEarlierFile(t *testing.T) {
 	require.NoError(t, downloadChecksum(context.Background(), config))
 	requireFile(t, config.ChecksumPath(), "checksum  test.iso")
 	requireMode(t, config.ChecksumPath(), 0o644)
-	require.NoError(t, markAsVerified(config))
+	require.NoError(t, markAsVerified(context.Background(), config))
 	requireMode(t, config.VerifiedMarkerPath(), 0o644)
 	assert.Equal(t, names, dirEntries(t, dir))
 }
@@ -236,7 +236,7 @@ func TestRepackInitramfs_FailureKeepsTheEarlierInitramfs(t *testing.T) {
 	}
 
 	t.Run("no compressor", func(t *testing.T) {
-		require.Error(t, repackInitramfs(tree, output))
+		require.Error(t, repackInitramfs(context.Background(), tree, output))
 		requireFile(t, output, "earlier initramfs")
 		assert.Equal(t, []string{"initramfs-lts"}, dirEntries(t, dir))
 	})
@@ -246,12 +246,12 @@ func TestRepackInitramfs_FailureKeepsTheEarlierInitramfs(t *testing.T) {
 	tool("zstd", "while read -r line; do echo \"$line\"; done")
 	t.Run("close error", func(t *testing.T) {
 		failOutputClose(t)
-		require.ErrorIs(t, repackInitramfs(tree, output), errOutput)
+		require.ErrorIs(t, repackInitramfs(context.Background(), tree, output), errOutput)
 		requireFile(t, output, "earlier initramfs")
 		assert.Equal(t, []string{"initramfs-lts"}, dirEntries(t, dir))
 	})
 	t.Run("complete", func(t *testing.T) {
-		require.NoError(t, repackInitramfs(tree, output))
+		require.NoError(t, repackInitramfs(context.Background(), tree, output))
 		requireFile(t, output, "new initramfs\n")
 		requireMode(t, output, 0o644)
 		assert.Equal(t, []string{"initramfs-lts"}, dirEntries(t, dir))
@@ -263,7 +263,7 @@ func TestRepackInitramfs_FailureKeepsTheEarlierInitramfs(t *testing.T) {
 func TestWriteWholeFile_TemporaryNameMatchesNoPattern(t *testing.T) {
 	for _, name := range []string{"busybox-1.0-r0.apk", "APKINDEX.tar.gz"} {
 		dir := t.TempDir()
-		require.NoError(t, writeWholeFile(filepath.Join(dir, name), 0o644, func(*os.File) error {
+		require.NoError(t, writeWholeFile(context.Background(), filepath.Join(dir, name), 0o644, func(*os.File) error {
 			assert.Len(t, dirEntries(t, dir), 1)
 			for _, pattern := range []string{"*.apk", "APKINDEX*", "*.tar.gz"} {
 				found, err := filepath.Glob(filepath.Join(dir, pattern))
@@ -283,7 +283,7 @@ func TestWriteWholeFile_RefusesWhatIsNotAFile(t *testing.T) {
 	require.NoError(t, os.Mkdir(path, 0o755))
 
 	var refused *MessageError
-	require.ErrorAs(t, writeWholeFile(path, 0o644, func(*os.File) error { return nil }), &refused)
+	require.ErrorAs(t, writeWholeFile(context.Background(), path, 0o644, func(*os.File) error { return nil }), &refused)
 	assert.DirExists(t, path)
 	assert.Equal(t, []string{"taken"}, dirEntries(t, dir))
 }

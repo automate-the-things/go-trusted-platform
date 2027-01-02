@@ -353,7 +353,7 @@ func TestMarkAsVerified(t *testing.T) {
 	}
 	require.NoError(t, config.Validate())
 
-	err := markAsVerified(config)
+	err := markAsVerified(context.Background(), config)
 	require.NoError(t, err)
 
 	// Verify marker file exists and contains timestamp
