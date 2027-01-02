@@ -54,15 +54,15 @@ func TestRecord_KeepsItsNameAfterRegistration(t *testing.T) {
 	for _, name := range []string{"device.example.internal.", "device.example.internal", "Device.Example.Internal."} {
 		t.Run(name, func(t *testing.T) {
 			svc := newSerialService(t, 7, serialZone)
-			require.NoError(t, svc.AddRecord(ctx, "device.example.internal.", "A", "10.0.0.5", 300))
-			_, err := svc.Register(ctx, "device.example.internal", "10.0.0.5")
+			require.NoError(t, svc.AddRecord(ctx, "device.example.internal.", "A", rfc1918TestAddr, 300))
+			_, err := svc.Register(ctx, "device.example.internal", rfc1918TestAddr)
 			require.NoError(t, err)
 			require.Len(t, addressesOf(t, svc), 1)
 
 			if name != "Device.Example.Internal." {
 				rec, err := svc.GetRecord(ctx, name, "A")
 				require.NoError(t, err)
-				assert.Equal(t, "10.0.0.5", rec.(*entities.ARecord).Value)
+				assert.Equal(t, rfc1918TestAddr, rec.(*entities.ARecord).Value)
 				require.NoError(t, svc.DeleteRecord(ctx, name, "A"))
 				assert.Empty(t, addressesOf(t, svc))
 				return
@@ -84,19 +84,19 @@ func TestAddRecord_TrailingDotIsNoSecondOwner(t *testing.T) {
 
 	for _, names := range [][2]string{{dotted, undotted}, {undotted, dotted}, {undotted, undotted}} {
 		svc := newSerialService(t, 7, serialZone)
-		require.NoError(t, svc.AddRecord(ctx, names[0], "A", "10.0.0.5", 300))
-		require.NoError(t, svc.AddRecord(ctx, names[1], "A", "10.0.0.5", 600))
-		assert.Equal(t, []string{dotted + " 10.0.0.5"}, addressesOf(t, svc), "added as %v", names)
+		require.NoError(t, svc.AddRecord(ctx, names[0], "A", "192.0.2.5", 300))
+		require.NoError(t, svc.AddRecord(ctx, names[1], "A", "192.0.2.5", 600))
+		assert.Equal(t, []string{dotted + " 192.0.2.5"}, addressesOf(t, svc), "added as %v", names)
 		result, err := svc.Resolve(ctx, dotted, "A")
 		require.NoError(t, err)
-		assert.Equal(t, []string{"10.0.0.5"}, result)
+		assert.Equal(t, []string{"192.0.2.5"}, result)
 	}
 
 	for _, name := range []string{dotted, undotted} {
 		svc := newSerialService(t, 7, serialZone)
-		storeAddress(t, svc, undotted, "10.0.0.5")
-		require.NoError(t, svc.AddRecord(ctx, name, "A", "10.0.0.5", 300))
-		assert.Equal(t, []string{dotted + " 10.0.0.5"}, addressesOf(t, svc), "added as %s", name)
+		storeAddress(t, svc, undotted, "192.0.2.5")
+		require.NoError(t, svc.AddRecord(ctx, name, "A", "192.0.2.5", 300))
+		assert.Equal(t, []string{dotted + " 192.0.2.5"}, addressesOf(t, svc), "added as %s", name)
 	}
 }
 
@@ -108,19 +108,19 @@ func TestRecord_StoredWithoutTheDotStaysReachable(t *testing.T) {
 	ctx := context.Background()
 	for _, name := range []string{"www.example.internal.", "www.example.internal"} {
 		svc := newSerialService(t, 7, serialZone)
-		storeAddress(t, svc, "www.example.internal", "10.0.0.5")
+		storeAddress(t, svc, "www.example.internal", "192.0.2.5")
 		rec, err := svc.GetRecord(ctx, name, "A")
 		require.NoError(t, err, name)
-		assert.Equal(t, "10.0.0.5", rec.(*entities.ARecord).Value)
+		assert.Equal(t, "192.0.2.5", rec.(*entities.ARecord).Value)
 		require.NoError(t, svc.DeleteRecord(ctx, name, "A"), name)
 		assert.Empty(t, addressesOf(t, svc))
 	}
 
 	svc := newSerialService(t, 7, serialZone)
-	storeAddress(t, svc, "www", "10.0.0.4")
-	storeAddress(t, svc, "www.example.internal", "10.0.0.5")
+	storeAddress(t, svc, "www", "192.0.2.4")
+	storeAddress(t, svc, "www.example.internal", "192.0.2.5")
 	require.NoError(t, svc.DeleteRecord(ctx, "www.example.internal", "A"))
-	assert.Equal(t, []string{"www 10.0.0.4"}, addressesOf(t, svc))
+	assert.Equal(t, []string{"www 192.0.2.4"}, addressesOf(t, svc))
 }
 
 // TestZoneScopedName_StaysRelative: in a call that names the zone, a name
@@ -128,10 +128,10 @@ func TestRecord_StoredWithoutTheDotStaysReachable(t *testing.T) {
 func TestZoneScopedName_StaysRelative(t *testing.T) {
 	ctx := context.Background()
 	svc := newSerialService(t, 7, serialZone)
-	require.NoError(t, svc.AddRecord(ctx, "www.example.internal.", "A", "10.0.0.5", 300))
+	require.NoError(t, svc.AddRecord(ctx, "www.example.internal.", "A", "192.0.2.5", 300))
 	require.NoError(t, svc.ChangeZone(ctx, serialZone, func(zone *entities.Zone) error {
-		zone.AddARecord(&entities.ARecord{Name: "www.example.internal", Value: "10.0.0.5", TTL: 300})
+		zone.AddARecord(&entities.ARecord{Name: "www.example.internal", Value: "192.0.2.5", TTL: 300})
 		return nil
 	}))
-	assert.Equal(t, []string{"www.example.internal. 10.0.0.5", "www.example.internal 10.0.0.5"}, addressesOf(t, svc))
+	assert.Equal(t, []string{"www.example.internal. 192.0.2.5", "www.example.internal 192.0.2.5"}, addressesOf(t, svc))
 }

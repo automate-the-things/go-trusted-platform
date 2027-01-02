@@ -110,7 +110,7 @@ var zoneChanges = map[string]func(context.Context, *Service) error{
 		})
 	},
 	"AddRecord": func(ctx context.Context, svc *Service) error {
-		return svc.AddRecord(ctx, "second.example.internal.", "A", "10.0.0.3", 300)
+		return svc.AddRecord(ctx, "second.example.internal.", "A", "192.0.2.3", 300)
 	},
 	"DeleteRecord": func(ctx context.Context, svc *Service) error {
 		return svc.DeleteRecord(ctx, "ns1.example.internal.", "A")
@@ -120,7 +120,7 @@ var zoneChanges = map[string]func(context.Context, *Service) error{
 			Name: "_443._tcp.www.example.internal.", Usage: 3, Selector: 1, MatchingType: 1, Data: "abcd", TTL: 300})
 	},
 	"Register": func(ctx context.Context, svc *Service) error {
-		_, err := svc.Register(ctx, "second.example.internal", "10.0.0.3")
+		_, err := svc.Register(ctx, "second.example.internal", rfc1918TestAddr)
 		return err
 	},
 	"RegisterWebservice": func(ctx context.Context, svc *Service) error {
@@ -188,7 +188,7 @@ func TestSave_OtherTenantLearnsNothingOfTheStore(t *testing.T) {
 
 // earlierChange is zone with a record and a serial a lagging read misses.
 func earlierChange(zone *entities.Zone) *entities.Zone {
-	zone.AddARecord(&entities.ARecord{Name: "first", Value: "10.0.0.2", TTL: 300})
+	zone.AddARecord(&entities.ARecord{Name: "first", Value: "192.0.2.2", TTL: 300})
 	zone.RecordSet.SOARecord.Serial = 20
 	return zone
 }
@@ -219,7 +219,7 @@ func TestRegister_UnreadableZoneIsNotCreated(t *testing.T) {
 	saved := false
 	zones.SaveFunc = func(context.Context, *entities.Zone) error { saved = true; return nil }
 
-	_, err := svc.Register(context.Background(), "www.example.lan", "10.0.0.3")
+	_, err := svc.Register(context.Background(), "www.example.lan", rfc1918TestAddr)
 	assert.ErrorIs(t, err, mocks.ErrMockGet)
 	assert.False(t, saved, "a zone is stored")
 }
@@ -241,7 +241,7 @@ func TestRegisterWithNetworkZone_ReadsTheStoredSubZone(t *testing.T) {
 		svc, storage := setup(t)
 		require.NoError(t, quicbaas.NewZoneDAO(storage.MockStorage, logging.DefaultLogger()).
 			Save(ctx, earlierChange(storage.current(t, subZone))))
-		require.NoError(t, svc.RegisterWithNetworkZone(ctx, "second", "trusted", "10.0.0.3"))
+		require.NoError(t, svc.RegisterWithNetworkZone(ctx, "second", "trusted", "192.0.2.3"))
 
 		zone := storage.current(t, subZone)
 		_, err := FindRecord(zone, "A", "first")
@@ -252,7 +252,7 @@ func TestRegisterWithNetworkZone_ReadsTheStoredSubZone(t *testing.T) {
 	t.Run("deleted", func(t *testing.T) {
 		svc, storage := setup(t)
 		require.NoError(t, svc.DeleteZone(ctx, subZone))
-		require.NoError(t, svc.RegisterWithNetworkZone(ctx, "second", "trusted", "10.0.0.3"))
+		require.NoError(t, svc.RegisterWithNetworkZone(ctx, "second", "trusted", "192.0.2.3"))
 		assert.Nil(t, storage.current(t, subZone), "the sub-zone is stored again")
 	})
 }

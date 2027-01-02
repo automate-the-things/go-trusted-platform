@@ -117,7 +117,7 @@ func TestPluginZoneSave_KeepsAParallelChange(t *testing.T) {
 				return nil
 			}))
 			zones := &changedBeforeSave{ZoneDAO: svc.zoneDAO, done: make(chan error, 1), change: func() error {
-				return svc.AddRecord(ctx, "second.example.internal.", "A", "10.0.0.3", 300)
+				return svc.AddRecord(ctx, "second.example.internal.", "A", "192.0.2.3", 300)
 			}}
 
 			require.NoError(t, tc.save(zones))
