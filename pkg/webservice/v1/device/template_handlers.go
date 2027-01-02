@@ -14,9 +14,15 @@
 package device
 
 import (
+	"cmp"
+	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/gorilla/mux"
@@ -24,6 +30,9 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
+	mwiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware/iam"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 )
 
@@ -59,7 +68,9 @@ type TemplateHandler struct {
 
 // NewTemplateHandler creates a new TemplateHandler. deviceService may be nil
 // when the deployment has no device service; the assign endpoint then
-// rejects device_id bindings.
+// rejects device_id bindings. Templates are held to the tenant of the caller
+// the webservice middleware verified, unless templateService is held already
+// (NewTenantTemplateService).
 func NewTemplateHandler(
 	logger *logging.Logger,
 	responseWriter response.HttpWriter,
@@ -70,10 +81,417 @@ func NewTemplateHandler(
 	return &TemplateHandler{
 		logger:          logger,
 		responseWriter:  responseWriter,
-		templateService: templateService,
+		templateService: NewTenantTemplateService(templateService, "", nil),
 		profileService:  profileService,
 		deviceService:   deviceService,
 	}
+}
+
+// ErrTemplateTenantForbidden refuses a template request that names a tenant
+// other than the caller's own.
+type ErrTemplateTenantForbidden struct {
+	Requested string
+}
+
+func (e ErrTemplateTenantForbidden) Error() string {
+	return fmt.Sprintf("device template request names tenant %q: caller may not act on another tenant", e.Requested)
+}
+
+// ErrTemplateCallerRefused refuses a template request whose caller acts in no
+// tenant. Cause says why, when the caller's identity was refused.
+type ErrTemplateCallerRefused struct {
+	Cause error
+}
+
+func (e ErrTemplateCallerRefused) Error() string {
+	const reason = "device template request refused: caller acts in no tenant"
+	if e.Cause == nil {
+		return reason
+	}
+	return reason + ": " + e.Cause.Error()
+}
+
+func (e ErrTemplateCallerRefused) Unwrap() error { return e.Cause }
+
+// ErrTemplateIDTaken refuses to store a template under an ID the caller's
+// tenant cannot use.
+type ErrTemplateIDTaken struct {
+	ID uint64
+}
+
+func (e ErrTemplateIDTaken) Error() string {
+	return fmt.Sprintf("device template id %d already exists", e.ID)
+}
+
+// TemplateCaller returns the tenant the caller on ctx acts in. An error, or
+// an empty tenant, refuses the caller.
+type TemplateCaller func(ctx context.Context) (string, error)
+
+// sessionTemplateCaller is the TemplateCaller of the webservice listener: the
+// tenant of the platform token or IAM session its middleware verified.
+func sessionTemplateCaller(ctx context.Context) (string, error) {
+	if authCtx, ok := mwiam.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+		return authCtx.TenantID, nil
+	}
+	if session, ok := mwiam.GetSessionFromContext(ctx); ok && session != nil {
+		return session.TenantID(), nil
+	}
+	return "", nil
+}
+
+const entityDeviceTemplate = "DeviceTemplate"
+
+// maxTemplateKeyTries bounds the search for a free random storage key.
+const maxTemplateKeyTries = 8
+
+// tenantTemplateService is a device.DeviceTemplateService held to the tenant
+// of the caller on each call's context. A template records the caller's
+// tenant when it is stored, a call that names another tenant is refused with
+// ErrTemplateTenantForbidden, and another tenant's template is answered as an
+// ID that is not stored. No tenant has a right in another one, the system
+// tenant included. A template stored without a tenant belongs to the system
+// tenant, or to nobody when none is configured.
+//
+// A template ID is the caller's tenant's own: a caller that picks an ID
+// another tenant uses gets it, and nothing tells it apart from a free one. The
+// store has one key per template, so such a template is stored under a random
+// key and carries the picked ID as its AliasID. Every template this service
+// hands out shows the picked ID.
+type tenantTemplateService struct {
+	device.DeviceTemplateService
+	// records reads and guards the store both the daemon and the webservice
+	// write, so a check made here holds until the write that follows it.
+	records        device.TenantRecords[*entities.DeviceTemplate]
+	systemTenantID string
+	caller         TemplateCaller
+}
+
+// NewTenantTemplateService holds templates to the tenant caller names. A nil
+// caller reads the platform token or IAM session of the webservice listener.
+// A nil service stays nil, and one that is held already is returned as is.
+func NewTenantTemplateService(
+	templates device.DeviceTemplateService,
+	systemTenantID string,
+	caller TemplateCaller,
+) device.DeviceTemplateService {
+	if templates == nil {
+		return nil
+	}
+	if held, ok := templates.(*tenantTemplateService); ok {
+		return held
+	}
+	if caller == nil {
+		caller = sessionTemplateCaller
+	}
+	return &tenantTemplateService{
+		DeviceTemplateService: templates,
+		records:               templateRecords(templates),
+		systemTenantID:        systemTenantID,
+		caller:                caller,
+	}
+}
+
+// callerFor returns the caller's tenant for a request that names requested,
+// where an empty requested means the caller's own.
+func (s *tenantTemplateService) callerFor(ctx context.Context, requested string) (string, error) {
+	caller, err := s.caller(ctx)
+	if err != nil || caller == "" {
+		return "", ErrTemplateCallerRefused{Cause: err}
+	}
+	if requested != "" && requested != caller {
+		return "", ErrTemplateTenantForbidden{Requested: requested}
+	}
+	return caller, nil
+}
+
+// presented returns the stored template as caller sees it.
+func presented(stored *entities.DeviceTemplate, caller string) *entities.DeviceTemplate {
+	template := *stored
+	template.TenantID = caller
+	if template.AliasID != 0 {
+		template.ID, template.AliasID = template.AliasID, 0
+	}
+	return &template
+}
+
+// ownStored reads every template of caller's tenant as the store holds it.
+func (s *tenantTemplateService) ownStored(ctx context.Context, caller string) ([]*entities.DeviceTemplate, error) {
+	stored, err := s.records.ListTenant(ctx, tenantsOf(s.systemTenantID, caller)...)
+	if err != nil {
+		return nil, ErrTenantRecordRead{EntityType: entityDeviceTemplate, Cause: err}
+	}
+	return stored, nil
+}
+
+// lookup reads caller's template id as the store holds it. msg opens the
+// error of a miss, so each verb answers another tenant's template with the
+// text it has for an ID that is not stored.
+func (s *tenantTemplateService) lookup(ctx context.Context, caller string, id uint64, msg string) (*entities.DeviceTemplate, error) {
+	stored, owner, err := s.records.LookupTenant(ctx, id, tenantsOf(s.systemTenantID, caller)...)
+	if err != nil {
+		return nil, ErrTenantRecordRead{EntityType: entityDeviceTemplate, Cause: err}
+	}
+	if owner == quicbaas.TenantLookupOwn && stored.AliasID == 0 {
+		return stored, nil
+	}
+	stored, owner, err = s.records.LookupAlias(ctx, id, tenantsOf(s.systemTenantID, caller)...)
+	if err != nil {
+		return nil, ErrTenantRecordRead{EntityType: entityDeviceTemplate, Cause: err}
+	}
+	if owner == quicbaas.TenantLookupOwn {
+		return stored, nil
+	}
+	return nil, &device.WrappedError{Msg: msg, Err: quicbaas.ErrNotFound{EntityType: entityDeviceTemplate, ID: id}}
+}
+
+// templateKeyFloor is the lowest random storage key. Every ID the platform
+// mints is below it.
+const templateKeyFloor = uint64(1) << 63
+
+// newTemplateKey returns a random storage key for a template whose picked ID
+// is another tenant's. It takes nothing from device.NewID: a gap in the IDs
+// that function hands out would tell a caller that its pick was in use.
+func newTemplateKey() (uint64, error) {
+	var random [8]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return 0, &device.WrappedError{Msg: "failed to generate a template storage key", Err: err}
+	}
+	return templateKeyFloor | binary.BigEndian.Uint64(random[:]), nil
+}
+
+// place gives a new template its storage key: its ID when nothing is stored
+// there, else a random one, with the ID kept as its AliasID.
+func (s *tenantTemplateService) place(ctx context.Context, template *entities.DeviceTemplate) error {
+	id := template.ID
+	for range maxTemplateKeyTries {
+		_, found, err := s.records.LookupTenant(ctx, template.ID)
+		if err != nil {
+			return ErrTenantRecordRead{EntityType: entityDeviceTemplate, Cause: err}
+		}
+		if found == quicbaas.TenantLookupMissing {
+			return nil
+		}
+		if template.ID, err = newTemplateKey(); err != nil {
+			return err
+		}
+		template.AliasID = id
+	}
+	return ErrTemplateIDTaken{ID: id}
+}
+
+// Save stores template in the caller's tenant.
+func (s *tenantTemplateService) Save(ctx context.Context, template *entities.DeviceTemplate) error {
+	if template == nil {
+		return device.ErrNilTemplate{}
+	}
+	caller, err := s.callerFor(ctx, template.TenantID)
+	if err != nil {
+		return err
+	}
+	template.TenantID, template.AliasID = caller, 0
+	if template.ID == 0 || template.Name == "" {
+		return s.DeviceTemplateService.Save(ctx, template)
+	}
+	return s.records.Exclusive(ctx, func(ctx context.Context) error {
+		record := *template
+		stored, err := s.lookup(ctx, caller, template.ID, "failed to get template")
+		switch {
+		case err == nil:
+			record.ID, record.AliasID = stored.ID, stored.AliasID
+		case !recordMissing(err):
+			return err
+		default:
+			if err := s.place(ctx, &record); err != nil {
+				return err
+			}
+		}
+		if err := s.DeviceTemplateService.Save(ctx, &record); err != nil {
+			return err
+		}
+		*template = *presented(&record, caller)
+		return nil
+	})
+}
+
+// Get returns the caller's template id.
+func (s *tenantTemplateService) Get(ctx context.Context, id uint64) (*entities.DeviceTemplate, error) {
+	caller, err := s.callerFor(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	if id == 0 {
+		return nil, device.ErrInvalidTemplateID{}
+	}
+	stored, err := s.lookup(ctx, caller, id, "failed to get template")
+	if err != nil {
+		return nil, err
+	}
+	return presented(stored, caller), nil
+}
+
+// Delete removes the caller's template.
+func (s *tenantTemplateService) Delete(ctx context.Context, template *entities.DeviceTemplate) error {
+	if template == nil {
+		return device.ErrNilTemplate{}
+	}
+	caller, err := s.callerFor(ctx, "")
+	if err != nil {
+		return err
+	}
+	if template.ID == 0 {
+		return device.ErrInvalidTemplateID{}
+	}
+	return s.records.Exclusive(ctx, func(ctx context.Context) error {
+		stored, err := s.lookup(ctx, caller, template.ID, "failed to get template")
+		if err != nil {
+			return err
+		}
+		return s.DeviceTemplateService.Delete(ctx, stored)
+	})
+}
+
+// keepBMCPassword returns update with the stored password when it names the
+// same account of the same controller without one. No reply shows the password,
+// so a caller that sends a template back as it read it cannot repeat it.
+func keepBMCPassword(update, stored *entities.BMCConfig) *entities.BMCConfig {
+	if update == nil || stored == nil || update.Password != "" ||
+		update.Address != stored.Address || update.Username != stored.Username {
+		return update
+	}
+	kept := *update
+	kept.Password = stored.Password
+	return &kept
+}
+
+// Update replaces the caller's template. The template stays in its tenant.
+func (s *tenantTemplateService) Update(ctx context.Context, template *entities.DeviceTemplate) error {
+	if template == nil {
+		return device.ErrNilTemplate{}
+	}
+	caller, err := s.callerFor(ctx, template.TenantID)
+	if err != nil {
+		return err
+	}
+	template.TenantID, template.AliasID = caller, 0
+	if template.ID == 0 || template.Name == "" {
+		return s.DeviceTemplateService.Update(ctx, template)
+	}
+	return s.records.Exclusive(ctx, func(ctx context.Context) error {
+		stored, err := s.lookup(ctx, caller, template.ID, "failed to get template for update")
+		if err != nil {
+			return err
+		}
+		record := *template
+		record.ID, record.AliasID = stored.ID, stored.AliasID
+		record.BMC = keepBMCPassword(record.BMC, stored.BMC)
+		record.Config = entities.KeepConfigPassword(record.Config, stored.Config)
+		if err := s.DeviceTemplateService.Update(ctx, &record); err != nil {
+			return err
+		}
+		*template = *presented(&record, caller)
+		return nil
+	})
+}
+
+// Count returns the number of the caller's templates.
+func (s *tenantTemplateService) Count(ctx context.Context) (int, error) {
+	templates, err := s.own(ctx, "")
+	return len(templates), err
+}
+
+// Page returns one page of the caller's templates. Its totals count the
+// caller's templates only.
+func (s *tenantTemplateService) Page(ctx context.Context, query datastore.PageQuery) (datastore.PageResult[*entities.DeviceTemplate], error) {
+	templates, err := s.own(ctx, "")
+	if err != nil {
+		return datastore.PageResult[*entities.DeviceTemplate]{}, err
+	}
+	return pageOf(templates, query), nil
+}
+
+// own reads every template of the caller's tenant in ascending order of the
+// IDs the caller knows them by. An empty requested means the caller's own.
+func (s *tenantTemplateService) own(ctx context.Context, requested string) ([]*entities.DeviceTemplate, error) {
+	caller, err := s.callerFor(ctx, requested)
+	if err != nil {
+		return nil, err
+	}
+	stored, err := s.ownStored(ctx, caller)
+	if err != nil {
+		return nil, err
+	}
+	templates := make([]*entities.DeviceTemplate, 0, len(stored))
+	for _, template := range stored {
+		templates = append(templates, presented(template, caller))
+	}
+	slices.SortFunc(templates, func(a, b *entities.DeviceTemplate) int { return cmp.Compare(a.ID, b.ID) })
+	return templates, nil
+}
+
+// FindByName returns the caller's template called name, the one with the
+// lowest ID when several are. An empty tenantID means the caller's own.
+func (s *tenantTemplateService) FindByName(ctx context.Context, tenantID, name string) (*entities.DeviceTemplate, error) {
+	templates, err := s.own(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	if name == "" {
+		return nil, device.ErrTemplateNameRequired{}
+	}
+	for _, template := range templates {
+		if template.Name == name {
+			return template, nil
+		}
+	}
+	return nil, &device.WrappedError{
+		Msg: "failed to find template by name",
+		Err: quicbaas.ErrNotFoundByIndex{EntityType: entityDeviceTemplate, IndexField: "Name", Value: name},
+	}
+}
+
+// SaveProfile stores a profile built from the caller's template in the
+// caller's tenant. Another tenant's profile under the same ID is left as it is
+// and refuses the write with device.ErrProfileIDTaken.
+func (s *tenantTemplateService) SaveProfile(ctx context.Context, profiles device.DeviceProfileService, profile *entities.DeviceProfile) error {
+	return NewTenantProfileService(profiles, s.systemTenantID, s.caller).Save(ctx, profile)
+}
+
+// ToProfile builds a profile of the caller's tenant from its template.
+func (s *tenantTemplateService) ToProfile(ctx context.Context, templateID uint64, overrides *entities.DeviceProfile) (*entities.DeviceProfile, error) {
+	return s.ToProfileWithConfigOverrides(ctx, templateID, overrides, nil)
+}
+
+// ToProfileWithConfigOverrides is ToProfile with configuration overrides. The
+// profile is built from the record the ownership check read. A second read by
+// ID could answer another record: the store may serve it below linearizable
+// consistency, and a deleted template's ID can be used again.
+func (s *tenantTemplateService) ToProfileWithConfigOverrides(
+	ctx context.Context,
+	templateID uint64,
+	overrides *entities.DeviceProfile,
+	configOverrides map[string]interface{},
+) (*entities.DeviceProfile, error) {
+	requested := ""
+	if overrides != nil {
+		requested = overrides.TenantID
+	}
+	caller, err := s.callerFor(ctx, requested)
+	if err != nil {
+		return nil, err
+	}
+	if templateID == 0 {
+		return nil, device.ErrInvalidTemplateID{}
+	}
+	stored, err := s.lookup(ctx, caller, templateID, "failed to get template for profile conversion")
+	if err != nil {
+		return nil, err
+	}
+	profile, err := device.ProfileFromTemplate(stored, overrides, configOverrides)
+	if err != nil {
+		return nil, err
+	}
+	profile.TenantID = caller
+	return profile, nil
 }
 
 // CreateTemplate handles POST /api/v1/device/templates
@@ -525,6 +943,8 @@ func (h *TemplateHandler) requestToTemplate(req *TemplateRequest) (*entities.Dev
 	return template, nil
 }
 
+// templateToResponse maps a template onto its reply. The management password
+// inside the configuration is write-only: the reply leaves it out.
 func (h *TemplateHandler) templateToResponse(t *entities.DeviceTemplate) *TemplateResponse {
 	if t == nil {
 		return nil
@@ -536,7 +956,7 @@ func (h *TemplateHandler) templateToResponse(t *entities.DeviceTemplate) *Templa
 		Name:        t.Name,
 		Description: t.Description,
 		Role:        string(t.Role),
-		Config:      t.Config,
+		Config:      entities.RedactConfigPassword(t.Config),
 		CreatedAt:   t.CreatedAt,
 		UpdatedAt:   t.UpdatedAt,
 	}

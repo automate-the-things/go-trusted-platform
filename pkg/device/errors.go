@@ -68,6 +68,17 @@ func (e ErrNoProfileForDevice) Error() string {
 	return fmt.Sprintf("device: no profile is bound to device %d (serial %q, ek_serial %q) and none matches it", e.DeviceID, e.Serial, e.EKSerial)
 }
 
+// ErrProfileIDTaken refuses to store a profile under an ID the caller's
+// tenant cannot use.
+type ErrProfileIDTaken struct {
+	ID uint64
+}
+
+// Error returns the error message.
+func (e ErrProfileIDTaken) Error() string {
+	return fmt.Sprintf("device profile id %d already exists", e.ID)
+}
+
 // ErrNoMatchingConfig indicates no config was found for the device.
 type ErrNoMatchingConfig struct {
 	EKSerial string

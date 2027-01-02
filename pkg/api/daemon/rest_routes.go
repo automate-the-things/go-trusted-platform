@@ -73,15 +73,14 @@ type RESTCoreRoutes struct {
 	Reporting   ReportingHandles
 
 	// DeviceService and DeviceProfiles gate the device group: it mounts
-	// when either is set. Devices and Profiles are the same services as
-	// the device facade sees them; DeviceAttest is the in-process
-	// DeviceService that verifies quotes (nil leaves the attest route
-	// unmounted).
+	// when either is set. Devices is the device service as the device
+	// facade sees it, and the facade serves DeviceProfiles too;
+	// DeviceAttest is the in-process DeviceService that verifies quotes
+	// (nil leaves the attest route unmounted).
 	DeviceService   device.DeviceService
 	DeviceProfiles  device.DeviceProfileService
 	DeviceTemplates device.DeviceTemplateService
 	Devices         restapi.DeviceServiceInterface
-	Profiles        restapi.ProfileServiceInterface
 	DeviceAttest    platformv1.DeviceServiceServer
 
 	DNS platformv1.DNSServiceServer
@@ -165,10 +164,10 @@ func mountRESTCoreRoutes(server *RESTServer, c *RESTCoreRoutes, guard *restapi.S
 		return err
 	}
 	if c.DeviceService != nil || c.DeviceProfiles != nil {
-		if err := server.SetDeviceRouterHandlers(c.Logger, c.DeviceService, c.DeviceProfiles, c.DeviceTemplates, c.DeviceAttest, guard); err != nil {
+		if err := server.SetDeviceRouterHandlers(c.Logger, c.DeviceService, c.DeviceProfiles, c.DeviceTemplates, c.DeviceAttest, guard, systemTenantID); err != nil {
 			return err
 		}
-		if err := server.SetDeviceHandlers(c.Devices, c.Profiles, c.DeviceAttest, guard); err != nil {
+		if err := server.SetDeviceHandlers(c.Devices, c.DeviceProfiles, c.DeviceAttest, guard, systemTenantID); err != nil {
 			return err
 		}
 	}

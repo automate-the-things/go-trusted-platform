@@ -74,7 +74,7 @@ func newDeviceSDKServer(t *testing.T) *deviceSDKServer {
 	v1 := root.PathPrefix("/api/v1").Subrouter()
 	deviceRouter, err := NewDeviceRouter(&MockMTLSMiddleware{}, nil,
 		wsdevice.NewCRUDHandler(logger, writer, devices, profiles),
-		wsdevice.NewTemplateHandler(logger, writer, templates, profiles, nil), nil, nil)
+		wsdevice.NewTemplateHandler(logger, writer, systemTenantTemplates(templates), profiles, nil), nil, nil)
 	require.NoError(t, err)
 	deviceRouter.RegisterRoutes(v1)
 	restdevice.NewDeviceRouter(logger, writer, templates, profiles).RegisterRoutes(v1)
@@ -254,6 +254,34 @@ func TestDeviceSDKREST_CreateProfileFromTemplateKeepsOverrides(t *testing.T) {
 
 // TestDeviceSDKREST_CreateProfileFromUnknownTemplate verifies a missing
 // template is an error, not an empty reply.
+// TestDeviceSDKREST_CreateProfileFromTemplateAnswersTheCallersTenant: the SDK
+// reports the tenant the profile is stored in, which is the caller's also when
+// the overrides name another one.
+func TestDeviceSDKREST_CreateProfileFromTemplateAnswersTheCallersTenant(t *testing.T) {
+	srv := newDeviceSDKServer(t)
+	ctx := context.Background()
+	require.NoError(t, srv.templates.Save(ctx, &entities.DeviceTemplate{
+		ID: 42, Name: "edge-template", Role: entities.DeviceRoleEdge,
+	}))
+
+	for _, requested := range []string{"", "other"} {
+		resp, err := srv.client.CreateProfileFromTemplate(ctx, &platformv1.CreateProfileFromTemplateRequest{
+			TemplateId: 42,
+			Overrides:  &platformv1.DeviceProfile{Name: "node-" + requested, TenantId: requested},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "system", resp.GetProfile().GetTenantId(), "requested tenant %q", requested)
+
+		stored, err := srv.profiles.Get(ctx, resp.GetProfile().GetId())
+		require.NoError(t, err)
+		assert.Equal(t, "system", stored.TenantID, "requested tenant %q", requested)
+
+		got, err := srv.client.GetProfile(ctx, &platformv1.GetProfileRequest{Id: resp.GetProfile().GetId()})
+		require.NoError(t, err)
+		assert.Equal(t, "system", got.GetProfile().GetTenantId())
+	}
+}
+
 func TestDeviceSDKREST_CreateProfileFromUnknownTemplate(t *testing.T) {
 	srv := newDeviceSDKServer(t)
 

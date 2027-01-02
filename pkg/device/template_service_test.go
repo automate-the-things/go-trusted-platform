@@ -1072,6 +1072,19 @@ func TestTemplateService_ToProfileWithConfigOverrides_NilOverrides(t *testing.T)
 	assert.Equal(t, "srv-01", configMap["hostname"])
 }
 
+// TestProfileFromTemplate_LeavesTheTemplate verifies the builder refuses a
+// missing template and keeps the overrides out of the one it is given.
+func TestProfileFromTemplate_LeavesTheTemplate(t *testing.T) {
+	_, err := ProfileFromTemplate(nil, nil, nil)
+	require.ErrorAs(t, err, &ErrNilTemplate{})
+
+	template := &entities.DeviceTemplate{ID: 7, Config: []byte("domain: example.com")}
+	profile, err := ProfileFromTemplate(template, nil, map[string]interface{}{"domain": "other.example"})
+	require.NoError(t, err)
+	require.Equal(t, map[string]interface{}{"domain": "other.example"}, profile.Config)
+	require.Equal(t, &entities.DeviceTemplate{ID: 7, Config: []byte("domain: example.com")}, template)
+}
+
 func TestTemplateService_ToProfileWithConfigOverrides_InvalidID(t *testing.T) {
 	ds := testTemplateServiceDatastore(t)
 	ctx := context.Background()

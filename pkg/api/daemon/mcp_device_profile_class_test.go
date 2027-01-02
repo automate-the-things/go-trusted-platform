@@ -14,7 +14,6 @@
 package daemon
 
 import (
-	"context"
 	"strconv"
 	"testing"
 
@@ -32,12 +31,12 @@ import (
 // profile write tool, as it is on gRPC, not a server fault.
 func TestMCPDeviceProfile_RefusedInput_IsInvalidArgument(t *testing.T) {
 	registry, svcs := newMCPDeviceTemplateRegistry(t)
-	ctx := context.Background()
+	ctx := tokenCallerContext(testTemplateTenant)
 	require.NoError(t, svcs.profiles.Save(ctx, &entities.DeviceProfile{
 		ID: 2414, Name: "edge", Role: entities.DeviceRoleWorker,
 	}))
 	template := &entities.DeviceTemplate{
-		ID: 7414, Name: "edge-template", Role: entities.DeviceRoleWorker,
+		ID: 7414, TenantID: testTemplateTenant, Name: "edge-template", Role: entities.DeviceRoleWorker,
 		Config: []byte(testTemplateConfigYAML),
 	}
 	require.NoError(t, svcs.templates.Save(ctx, template))
@@ -81,7 +80,7 @@ func TestMCPDeviceProfile_RefusedInput_IsInvalidArgument(t *testing.T) {
 // profile or template with NotFound, and a device without an EK certificate
 // with FailedPrecondition, the classes gRPC answers.
 func TestMCPDeviceProfile_AssignErrors_CarryTheirClass(t *testing.T) {
-	ctx := context.Background()
+	ctx := tokenCallerContext(testTemplateTenant)
 	svcs := newRealTemplateServices(t)
 	devices := newRealDeviceService(t)
 	require.NoError(t, svcs.profiles.Save(ctx, &entities.DeviceProfile{

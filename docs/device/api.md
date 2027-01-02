@@ -107,9 +107,10 @@ Field mapping on profiles, both directions:
 - a zero `assigned_at` in a reply (`0001-01-01T00:00:00Z`) is dropped rather
   than decoded as a timestamp.
 
-REST does not carry `tenant_id` or `bmc` on a profile: a REST reply leaves them
-out, and a REST write ignores them, so the stored values stay as they are
-(§3.6). gRPC, Unix, QUIC and embedded carry both. No transport accepts
+A REST reply carries the profile's `tenant_id` (absent when the profile was
+stored without one) and leaves `bmc` out. A REST write ignores both, so a body
+cannot choose a tenant and the stored values stay as they are (§3.6). gRPC,
+Unix, QUIC and embedded carry both. No transport accepts
 `pcr_baseline` on a write (§3.6).
 
 ## 2. Devices
@@ -343,7 +344,8 @@ is keyed by method and path, so a CRUD alias on one of those paths is still
 caught. The seeder's third route, `GET /platform/devices/config`, is served only by the
 provisioning listener (§5).
 
-The daemon's REST listener serves the same singular routes and, in addition,
+The daemon's REST listener serves the same singular routes, the seeder's two plural
+`POST` routes and, in addition,
 `POST`/`GET /api/v1/platform/devices/profiles` and `GET`/`PUT`/`DELETE
 /api/v1/platform/devices/profiles/{id}` (`pkg/api/rest`). Use the singular paths: they
 work on both listeners and they are the only ones with count, match, lookup,
@@ -681,6 +683,52 @@ template id on create is assigned by the server. Update replaces the stored
 template, so a field left unset is cleared. Finding a template by name is
 REST-only.
 
+**A template belongs to one tenant.** The template RPCs, sub-opcodes, tools and
+`/api/v1/device/templates` routes are held to the tenant of the caller:
+
+- Create records the caller's tenant on the template. A create or an update
+  whose `tenant_id` names another tenant is refused with `PermissionDenied`
+  (REST `403`); an empty `tenant_id` means the caller's own.
+- Get, update, delete, find by name and create-profile answer another tenant's
+  template as an unknown id: `NotFound`, with the same text.
+- List returns the caller's templates only, and its total counts only those. A
+  record of another tenant that does not decode does not fail it.
+- A template id is the tenant's own: two tenants can each have a template with
+  the same id, and each sees its own.
+- A store that does not answer is `Internal` (REST `500`), never an unknown id.
+- The administrator of the system tenant is a caller like any other: it has no
+  right in another tenant's templates.
+- The local operator (the Unix socket's caller, as root or as the daemon's own
+  user) acts in the system tenant. Where no system tenant is configured the
+  operator is refused with `PermissionDenied`.
+- A template stored without a tenant belongs to the system tenant. Where none
+  is configured it belongs to nobody and is answered as an unknown id.
+
+A profile built from a template is stored in the caller's tenant. An
+`overrides.id` that another tenant's profile has is refused with
+`AlreadyExists` (REST `409`, `ErrProfileIDTaken`) and that profile stays as it
+is; the id of one of the caller's own profiles replaces that profile.
+`tenantTemplateService` (`pkg/webservice/v1/device/template_handlers.go`) holds
+this rule for all of them, and for the seeder's two plural routes (§4.1).
+
+**The singular profile routes are held to the same tenant.** On
+`/api/v1/device/profiles` of the webservice and of the daemon's REST listener,
+get, update, delete, assign and unassign answer another tenant's profile as an
+unknown id (`404`). List, count and the find and match routes read the caller's
+profiles only.
+
+**A template reply holds no BMC password.** gRPC, Unix, QUIC and MCP leave
+`password` out of the template's `bmc`, and a REST reply has no `bmc` at all. An
+update with a `bmc` that names the stored `address` and `username` and no
+password keeps the stored password; with another address or username the
+template has the password the update gives, or none. A REST `PUT` and
+`device_template_update` have no `bmc` field, and because an update replaces the
+template they clear its stored BMC settings.
+
+`TestDeviceTemplates_EveryVerbIsHeldToTheTenant`
+(`pkg/api/daemon/device_template_tenant_test.go`) drives each verb on gRPC,
+Unix, QUIC, MCP and REST.
+
 The Go SDK methods are `device.Client.CreateTemplate`, `GetTemplate`,
 `ListTemplates`, `UpdateTemplate`, `DeleteTemplate` and
 `CreateProfileFromTemplate`. The messages carry the `DeviceTemplate…` prefix
@@ -760,6 +808,15 @@ only (§3.1). One handler per route — a request is never
 interpreted by guessing its shape; `pkg/webservice/v1/router/device_templates_test.go`
 pins which handler answers the plural `POST`.
 
+**An administrator calls it.** The webservice serves the seeder's two plural
+`POST` routes behind the same administrator gate as the singular ones: without a
+credential the answer is `401`, without the administrator role `403`. The
+daemon's REST listener serves the same two routes and asks for scope
+`device:write`, as it does on the singular ones. On both listeners they act in
+the caller's tenant only (§4): an upload stores or replaces the caller's own
+template of that role, and create-profile answers another tenant's template with
+`404` and a hostname whose profile id another tenant's profile has with `409`.
+
 The seeder's other two routes do not collide either. `GET /api/v1/platform/devices/config`
 is unique to it and is not on this router at all: only the provisioning
 listener mounts it (§5). Its
@@ -794,9 +851,10 @@ exactly these ten REST strings, with no index signature.
 is deep-merged onto the template config; `config`, when present, is the
 caller's fully merged configuration and is stored on the profile verbatim,
 winning over the template-derived config (a non-object, including `null`, is
-a `400`); `ek_cert` is **refused** with `400` because this route is
-unauthenticated — EK binding belongs to the authenticated
-`POST /api/v1/device/profiles/{id}/assign`. It answers `201` with the
+a `400`); `ek_cert` is **refused** with `400`, because a repeated seeding
+writes the profile again and would replace the EK an administrator assigned: EK
+binding belongs to `POST /api/v1/device/profiles/{id}/assign`. The route takes
+an administrator and stays in the caller's tenant (§4.1). It answers `201` with the
 created profile in the standard `{code, success, payload}` envelope. The
 payload is the subset of the `GET /api/v1/device/profiles` item shape the
 seeder consumes — `id` (**JSON string**, deterministic from the hostname),
@@ -1528,11 +1586,11 @@ codes, QUIC translates them, and MCP translates them to the JSON-RPC codes of
 |---|---|---|---|
 | `InvalidArgument` | `0x09` `StatusInvalidArgument` | 400 | An invalid device, profile or template id; `ErrDeviceIdentityRequired`; `ErrTemplateNameRequired`; `ErrNilTemplate`; `ErrProfileVLANsNotDistinct`; `ErrRetiredNetworkKey` (§3.5); `ErrTLSServerNameClearConflict`; `ErrInvalidAttestationEvidence`; an attest request without `challenge_id` (§4.4); `entities.ErrInvalidDICEDeviceID`, `ErrInvalidGoldenFWHash`, `ErrInvalidDeviceClass`; a create without a serial; `ErrNetworkPortNotAssignable` (a create that names a network port, an update that names one other than the stored, or a create or an update that names another identity for a device with a recorded network port, §2); an EK certificate that does not parse on assign |
 | `NotFound` | `0x02` `StatusNotFound` | 404 | Unknown device, profile or template; `ErrNoMatchingConfig` |
-| `AlreadyExists` | `0x06` `StatusAlreadyExists` | 409 | `ErrDeviceSerialExists` — creating or renaming a device to a serial another device carries (§2) |
+| `AlreadyExists` | `0x06` `StatusAlreadyExists` | 409 | `ErrDeviceSerialExists` — creating or renaming a device to a serial another device carries (§2); `ErrProfileIDTaken` — building a profile from a template under an id another tenant's profile has (§4); `ErrTemplateIDTaken` — no free storage key was found for a new template |
 | `Aborted` | `0x06` `StatusAlreadyExists` | 409 | The record changed while a certificate was being cleared (§4.5) |
 | `FailedPrecondition` | `0x01` `StatusInvalidRequest` | 409 | A refused Disable or Enable (§4.7); no certificate candidate passed (§4.5); a refused attestation challenge (§4.4); no channel to bind a boot proof to (§4.6); `ActivateDevice` for a `revoked` or `suspended` device; assigning a profile to a device whose stored EK certificate gives no binding |
 | `Unauthenticated` | `0x03` `StatusUnauthorized` | 401 | Token missing or invalid; missing or unverified mTLS client certificate |
-| `PermissionDenied` | `0x07` `StatusPermissionDenied` | 403 | Missing `device:*` scope; a challenge issued to another tenant; a refused boot proof |
+| `PermissionDenied` | `0x07` `StatusPermissionDenied` | 403 | Missing `device:*` scope; a challenge issued to another tenant; a refused boot proof; `ErrTemplateTenantForbidden`, `ErrTemplateCallerRefused` — a template request that names another tenant, or whose caller acts in no tenant (§4) |
 | `Unavailable` | `0x0A` `StatusUnavailable` | 503 | A service the operation needs is not wired into the daemon; `ErrTemplateProfileDependency` |
 | `Internal` | `0x04` `StatusInternalError` | 500 | Storage failure and anything unclassified |
 
@@ -1547,7 +1605,7 @@ unassigned opcode in the device range. An operation with no scope entry is
 | Handler set | Function | Differences from the table |
 |---|---|---|
 | Webservice device and profile routes (`pkg/webservice/v1/device/rest_handlers.go`) | `handleServiceError` | the device classification below; a nil service is `500`, not `503` |
-| Webservice template, find-config, assign and unassign routes (`pkg/webservice/v1/device/helpers.go`) | `handleServiceErr` | `ErrTemplateNameRequired`, `ErrProfileVLANsNotDistinct` and the three `entities` errors → 400, `ErrNoMatchingConfig` → 404; the rest by message text: an invalid device, profile or template id → 400, `not found` or `failed to get` → 404, anything else → 500 (`ErrRetiredNetworkKey` included) |
+| Webservice template, find-config, assign and unassign routes (`pkg/webservice/v1/device/helpers.go`) | `handleServiceErr` | `ErrTemplateNameRequired`, `ErrProfileVLANsNotDistinct` and the three `entities` errors → 400, `ErrNoMatchingConfig` → 404; on the template routes `ErrTemplateTenantForbidden` and `ErrTemplateCallerRefused` → 403, `ErrTemplateIDTaken` and `ErrProfileIDTaken` → 409, `ErrTenantRecordRead` → 500; the rest by message text: an invalid device, profile or template id → 400, `not found` or `failed to get` → 404, anything else → 500 (`ErrRetiredNetworkKey` included) |
 | Webservice attest, challenge, attest-cert, disable and enable routes (`pkg/webservice/v1/device/attestcert_handler.go`) | `writeGRPCStatusError` | the gRPC code of the operation decides, as in the table, but `Unavailable` is `500`, not `503` |
 | Daemon-only device routes (`pkg/api/rest/device_handlers.go`) | `writeDeviceError` | the device classification below; a missing service is `503` |
 | Daemon-only profile routes (`pkg/api/rest/device_handlers.go`) | `writeProfileError` | the device classification below; a missing service is `503` |

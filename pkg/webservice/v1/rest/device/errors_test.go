@@ -42,7 +42,7 @@ func TestErrorMessages(t *testing.T) {
 		{ErrProfileServiceNil{}, "device: profile service not initialized"},
 		{ErrMissingHostname{}, "device: hostname is required"},
 		{ErrInvalidProfileConfig{Cause: ErrProfileConfigNull{}}, "device: profile config must be a JSON object: config is null"},
-		{ErrEKCertNotAccepted{}, "device: ek_cert is not accepted on the unauthenticated create-profile route; bind the EK via POST /api/v1/device/profiles/{id}/assign"},
+		{ErrEKCertNotAccepted{}, "device: ek_cert is not accepted on the seeder's create-profile route; bind the EK via POST /api/v1/device/profiles/{id}/assign"},
 		{ErrMissingDeviceIdentifier{}, "device: at least one of mac or serial query parameter is required"},
 		{ErrProfileNotFound{MAC: "aa:bb:cc:dd:ee:ff", Serial: "SN123"}, "device: no matching profile found for mac=aa:bb:cc:dd:ee:ff serial=SN123"},
 		{ErrProfileConfigEmpty{ProfileID: 42}, "device: profile has no config"},

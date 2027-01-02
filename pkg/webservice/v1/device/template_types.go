@@ -86,7 +86,9 @@ type FindConfigForDeviceRequest struct {
 // source-agnostic (swtpm-backed vTPM or physical hardware TPM). An empty
 // EKCert leaves any previously prestaged certificate untouched.
 type AssignProfileToDeviceRequest struct {
-	ProfileID  uint64 `json:"profile_id"`
+	// ProfileID may repeat the profile's ID. The request path names the
+	// profile, so the value is not read.
+	ProfileID  ID     `json:"profile_id,omitempty"`
 	EKSerial   string `json:"ek_serial,omitempty"`
 	MACAddress string `json:"mac_address,omitempty"`
 	EKCert     string `json:"ek_cert,omitempty"`

@@ -459,13 +459,18 @@ func (f *Factory) WebAuthnDAO() (datastore.WebAuthnDAO, error) {
 // rawDeviceStorage is the storage of the raw-key device, device profile and
 // device template DAOs: the factory's storage at the configured consistency
 // level (quicbaas.consistency-level). The other raw-key DAOs stay
-// linearizable, whatever the configuration says. f.mu is held.
+// linearizable, whatever the configuration says. With an embedded server the
+// storage also has its conditional writes. f.mu is held.
 func (f *Factory) rawDeviceStorage() Storage {
 	sdk, ok := f.storage.(*SDKStorage)
 	if !ok {
 		return f.storage
 	}
-	return consistentStorage{SDKStorage: sdk, level: f.client.toSDKConsistency(f.config.ConsistencyLevel)}
+	storage := consistentStorage{SDKStorage: sdk, level: f.client.toSDKConsistency(f.config.ConsistencyLevel)}
+	if f.embeddedServer == nil {
+		return storage
+	}
+	return embeddedStorage{consistentStorage: storage, claims: NewEntityClaims(f.embeddedServer)}
 }
 
 // DeviceDAO returns the device DAO, creating it lazily if needed.

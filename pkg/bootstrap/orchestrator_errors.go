@@ -434,6 +434,21 @@ func (e ErrCABundleVerifyFailed) Unwrap() error {
 	return e.Cause
 }
 
+// ErrAdminBundleUnreadable is returned when the system administrator's client
+// certificate or key under admin_bundle_dir cannot be used. Path names the file.
+type ErrAdminBundleUnreadable struct {
+	Path  string
+	Cause error
+}
+
+func (e ErrAdminBundleUnreadable) Error() string {
+	return fmt.Sprintf("bootstrap: admin bundle %s (admin_bundle_dir): %v", e.Path, e.Cause)
+}
+
+func (e ErrAdminBundleUnreadable) Unwrap() error {
+	return e.Cause
+}
+
 // ErrCABundleRequired is returned when an operation requires the
 // control-plane CA pool captured by fetchControlPlaneCABundle but the
 // bundle has not been (successfully) fetched. Operations that establish

@@ -37,6 +37,7 @@ type DeviceRouter struct {
 	lifecycleHandler      device.LifecycleHandler
 	bootHandler           device.BootHandler
 	scopeAuthorizer       middleware.ScopeAuthorizer
+	createProfileGroup    *mux.Router
 	WebServiceRouter
 }
 
@@ -71,6 +72,14 @@ const (
 // case under the legacy JWT handler: its sessions carry roles, not scopes.
 func (r *DeviceRouter) SetScopeAuthorizer(authorizer middleware.ScopeAuthorizer) {
 	r.scopeAuthorizer = authorizer
+}
+
+// SetCreateProfileGroup supplies the group RegisterRoutes mounts
+// POST /device/templates/{id}/create-profile on, the one template route the
+// bootstrap seeder shares with operators. Nil mounts it beside the others. The
+// caller must have gated the group.
+func (r *DeviceRouter) SetCreateProfileGroup(group *mux.Router) {
+	r.createProfileGroup = group
 }
 
 // requireScope wraps handler in the scope check when one is configured.
@@ -387,7 +396,11 @@ func (r *DeviceRouter) registerTemplateCRUD(router *mux.Router) {
 		r.requireScope(deviceDeleteScope, r.templateHandler.DeleteTemplate)).Methods("DELETE")
 
 	// POST /api/v1/device/templates/{id}/create-profile - Create profile from template
-	router.Handle("/device/templates/{id:[0-9]+}/create-profile",
+	createProfile := router
+	if r.createProfileGroup != nil {
+		createProfile = r.createProfileGroup
+	}
+	createProfile.Handle("/device/templates/{id:[0-9]+}/create-profile",
 		r.requireScope(deviceWriteScope, r.templateHandler.CreateProfileFromTemplate)).Methods("POST")
 }
 

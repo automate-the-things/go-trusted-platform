@@ -30,11 +30,11 @@ import (
 // from a saved template with the request's overrides applied. gRPC, Unix and
 // the embedded transport all reach this method.
 func TestDeviceGRPCService_CreateProfileFromTemplate(t *testing.T) {
-	ctx := context.Background()
+	ctx := tokenCallerContext(testTemplateTenant)
 	svcs := newRealTemplateServices(t)
 	templates, profiles := svcs.templates, svcs.profiles
 	require.NoError(t, templates.Save(ctx, &entities.DeviceTemplate{
-		ID: 2501, Name: "edge", Role: entities.DeviceRoleWorker,
+		ID: 2501, TenantID: testTemplateTenant, Name: "edge", Role: entities.DeviceRoleWorker,
 		MatchRules: &entities.ProfileMatchRules{MACPrefix: "52:54:00"},
 	}))
 	svc := NewDeviceGRPCService(newMockDeviceService(), profiles, nil, WithDeviceTemplateService(templates))
@@ -58,7 +58,7 @@ func TestDeviceGRPCService_CreateProfileFromTemplate(t *testing.T) {
 // TestDeviceGRPCService_CreateProfileFromTemplate_Errors maps each failure to
 // a distinct status and stores nothing.
 func TestDeviceGRPCService_CreateProfileFromTemplate_Errors(t *testing.T) {
-	ctx := context.Background()
+	ctx := tokenCallerContext(testTemplateTenant)
 	svcs := newRealTemplateServices(t)
 	templates, profiles := svcs.templates, svcs.profiles
 	svc := NewDeviceGRPCService(newMockDeviceService(), profiles, nil, WithDeviceTemplateService(templates))

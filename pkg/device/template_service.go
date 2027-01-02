@@ -207,6 +207,20 @@ func (s *TemplateService) ToProfileWithConfigOverrides(
 	if err != nil {
 		return nil, &WrappedError{Msg: "failed to get template for profile conversion", Err: err}
 	}
+	return ProfileFromTemplate(template, overrides, configOverrides)
+}
+
+// ProfileFromTemplate is ToProfileWithConfigOverrides on a template the caller
+// has read: it reads nothing from the store, so the profile holds what that
+// record holds. The template is left as it is.
+func ProfileFromTemplate(
+	template *entities.DeviceTemplate,
+	overrides *entities.DeviceProfile,
+	configOverrides map[string]interface{},
+) (*entities.DeviceProfile, error) {
+	if template == nil {
+		return nil, ErrNilTemplate{}
+	}
 
 	profile := &entities.DeviceProfile{
 		TenantID: template.TenantID,
@@ -345,7 +359,7 @@ func (s *TemplateService) ToProfileWithConfigOverrides(
 // CreateProfileFromTemplate builds a profile from a template and stores it.
 // It is the create-from-template path every transport uses: ToProfile copies
 // the template and applies the overrides, an ID is minted unless the
-// overrides name one, and the profile service saves the result.
+// overrides name one, and SaveProfileFromTemplate stores the result.
 func CreateProfileFromTemplate(
 	ctx context.Context,
 	templates DeviceTemplateService,
@@ -372,7 +386,7 @@ func CreateProfileFromTemplate(
 	if profile.ID == 0 {
 		profile.ID = NewID()
 	}
-	if err := profiles.Save(ctx, profile); err != nil {
+	if err := SaveProfileFromTemplate(ctx, templates, profiles, profile); err != nil {
 		return nil, err
 	}
 	return profile, nil

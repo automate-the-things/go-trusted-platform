@@ -113,7 +113,9 @@ func (h *QUICServiceHandler) encodeDeviceQUICResponse(v interface{}) *quicwire.R
 // rebuildDeviceGRPC (re)constructs the shared DeviceGRPCService the QUIC
 // device handlers delegate to. It is invoked from the device service
 // setters so the delegate always reflects the currently configured
-// services; construction happens during single-threaded daemon setup.
+// services; construction happens during single-threaded daemon setup. The
+// template sub-opcodes are held to the tenant of the QUIC caller by the
+// template service the delegate is given.
 func (h *QUICServiceHandler) rebuildDeviceGRPC() {
 	h.deviceGRPC = NewDeviceGRPCService(
 		h.deviceService,

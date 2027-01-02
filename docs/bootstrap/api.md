@@ -262,7 +262,7 @@ this route takes no `ek_first_use`. Either route answers `201` with the created 
 
 ```json
 {"code": 201, "success": true, "payload": {
-  "id": "7416956686233238300", "name": "cp-02", "role": "control-plane",
+  "id": "7416956686233238300", "tenant_id": "system", "name": "cp-02", "role": "control-plane",
   "match_rules": {"mac_prefix": "00:25:90:00:02:aa"}, "assigned": false}}
 ```
 
@@ -283,8 +283,17 @@ shape's `400` on `ek_cert`.
 | Route | Served on | Caller |
 |---|---|---|
 | `POST /api/v1/device/templates/{id}/create-profile` | The full listener | An admin client certificate with scope `device:write`. The seeder presents the firstboot admin bundle (`SeederParams.ClientCertificate`) |
-| `POST /api/v1/platform/devices/templates` | The full listener | The seeder |
+| `POST /api/v1/platform/devices/templates` | The full listener and the daemon's REST listener | On the full listener the system administrator's client certificate, or an administrator's token: `401` without a credential, `403` without the administrator role or, for a token that carries scopes, without `device:write`. A token sent beside the certificate is judged as a token. On the daemon's REST listener a credential with scope `device:write`. The seeder's call |
+| `POST /api/v1/platform/devices/templates/{id}/create-profile` | The full listener and the daemon's REST listener | As above. The seeder does not call it |
 | `GET /api/v1/platform/devices/config` | A `surface: provisioning` listener only | A machine still booting, which holds no credential |
+
+**Seeding stays in the caller's tenant.** The three `POST` routes store what they
+write in the tenant of the administrator who calls, and read that tenant's
+templates only. Another tenant's template is an unknown id (`404`). A role
+template another tenant holds does not stand in the way of an upload, and is not
+changed by it. A hostname whose profile id another tenant's profile already has
+is refused with `409`, and that profile stays as it is
+(`TestSeederContract_LeavesAnotherTenantsRecords`).
 
 **The config fetch is served only on the isolated provisioning VLAN.** Only a
 webservice with `surface: provisioning` mounts it, and that listener mounts

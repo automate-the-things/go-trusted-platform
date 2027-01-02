@@ -86,6 +86,15 @@ describe('DeviceProfile.tls_server_name', () => {
   });
 });
 
+describe('DeviceProfile.tenant_id', () => {
+  it('is read under its wire name and is absent, not empty, when the profile has no tenant', () => {
+    const owned = JSON.parse('{"id": "7", "tenant_id": "acme", "name": "compute", "role": "worker", "assigned": false, "created_at": "", "updated_at": ""}') as DeviceProfile;
+    expect(owned.tenant_id).toBe('acme');
+    const unowned = JSON.parse(WIRE_PROFILE) as DeviceProfile;
+    expect(unowned.tenant_id).toBeUndefined();
+  });
+});
+
 describe('DeviceAttestResponse', () => {
   it('carries the certificate check and the baseline provenance beside the verdict', () => {
     const wire = `{

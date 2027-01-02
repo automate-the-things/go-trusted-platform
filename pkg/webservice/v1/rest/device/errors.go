@@ -58,6 +58,8 @@ func (e ErrTemplateSaveFailed) Error() string {
 	return "device: failed to save template"
 }
 
+func (e ErrTemplateSaveFailed) Unwrap() error { return e.Cause }
+
 // ErrProfileCreateFailed indicates the profile could not be created from the template.
 type ErrProfileCreateFailed struct {
 	Cause error
@@ -70,6 +72,8 @@ func (e ErrProfileCreateFailed) Error() string {
 	return "device: failed to create profile"
 }
 
+func (e ErrProfileCreateFailed) Unwrap() error { return e.Cause }
+
 // ErrProfileSaveFailed indicates the profile could not be saved.
 type ErrProfileSaveFailed struct {
 	Cause error
@@ -81,6 +85,8 @@ func (e ErrProfileSaveFailed) Error() string {
 	}
 	return "device: failed to save profile"
 }
+
+func (e ErrProfileSaveFailed) Unwrap() error { return e.Cause }
 
 // ErrTemplateServiceNil indicates the template service is not initialized.
 type ErrTemplateServiceNil struct{}
@@ -126,12 +132,12 @@ func (e ErrProfileConfigNull) Error() string {
 }
 
 // ErrEKCertNotAccepted indicates the create-profile request carried an
-// ek_cert. The seeder route is unauthenticated, so it refuses to prestage
-// hardware identity; EK binding belongs to the authenticated assign route.
+// ek_cert. The seeder route does not prestage hardware identity; EK binding
+// belongs to the assign route.
 type ErrEKCertNotAccepted struct{}
 
 func (e ErrEKCertNotAccepted) Error() string {
-	return "device: ek_cert is not accepted on the unauthenticated create-profile route; bind the EK via POST /api/v1/device/profiles/{id}/assign"
+	return "device: ek_cert is not accepted on the seeder's create-profile route; bind the EK via POST /api/v1/device/profiles/{id}/assign"
 }
 
 // ErrMissingDeviceIdentifier indicates that at least one of mac or serial query

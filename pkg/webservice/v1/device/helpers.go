@@ -24,6 +24,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/restwire"
 )
 
 // decodeJSONBody decodes the JSON request body into the provided value.
@@ -62,8 +63,34 @@ func parsePaginationQuery(r *http.Request) datastore.PageQuery {
 	return query
 }
 
+// answerTenantErr answers an error TenantErrorStatus knows and reports whether
+// it did.
+func answerTenantErr(responseWriter response.HttpWriter, w http.ResponseWriter, r *http.Request, err error) bool {
+	status, ok := TenantErrorStatus(err)
+	if !ok {
+		return false
+	}
+	switch status {
+	case http.StatusForbidden:
+		responseWriter.Error403(w, r, err, nil)
+	case http.StatusConflict:
+		responseWriter.Write(w, r, http.StatusConflict, restwire.WebServiceResponse{
+			Code:    http.StatusConflict,
+			Error:   err.Error(),
+			Success: false,
+		})
+	default:
+		responseWriter.Error500(w, r, err)
+	}
+	return true
+}
+
 // handleServiceErr maps service-level errors to HTTP status codes.
 func handleServiceErr(responseWriter response.HttpWriter, w http.ResponseWriter, r *http.Request, err error) {
+	if answerTenantErr(responseWriter, w, r, err) {
+		return
+	}
+
 	// Typed validation failures from the service layer are client errors.
 	var vlans device.ErrProfileVLANsNotDistinct
 	var templateName device.ErrTemplateNameRequired

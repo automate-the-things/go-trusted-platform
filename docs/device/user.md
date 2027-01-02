@@ -226,6 +226,21 @@ Template create, get, list, update and delete reach every transport: the
 QUIC `DeviceService` RPCs, the `device_template_*` MCP tools and the REST routes
 below ([api.md](api.md) §4). Only the lookup by name is REST-only.
 
+A template belongs to the tenant of the caller that creates it. You see, change,
+delete and use your own tenant's templates only; the ID of another tenant's
+template is answered as not found, and a request that names another tenant is
+refused. A profile built from a template belongs to your tenant too, and an ID
+that another tenant's profile already has is refused as a conflict. The profile
+pages and routes of the web service show your own tenant's profiles only. The administrator of the system tenant has no access to another
+tenant's templates either. On the control plane itself, `platformctl` over the
+Unix socket acts in the system tenant. A template stored without a tenant
+belongs to the system tenant.
+
+A template's BMC password can be written but not read back: no reply holds it. An
+update that names the same BMC address and username without a password keeps the
+stored one. An update over REST or MCP carries no BMC settings and clears the
+stored ones, so update such a template over gRPC, the Unix socket or QUIC.
+
 ```bash
 # Store a template
 platformctl device template create --name gateway-default --role gateway \

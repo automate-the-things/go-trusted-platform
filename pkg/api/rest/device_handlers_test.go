@@ -38,6 +38,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
+	wsdevice "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/device"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -2401,6 +2402,8 @@ func TestDeviceErrorStatus(t *testing.T) {
 		{"store conflict", sdkerrors.NewAlreadyExists("kv.Put", "duplicate key"), http.StatusConflict},
 		{"device ID", device.ErrInvalidDeviceID, http.StatusBadRequest},
 		{"profile ID", device.ErrInvalidProfileID{}, http.StatusBadRequest},
+		{"caller of no tenant", wsdevice.ErrProfileCallerRefused{}, http.StatusForbidden},
+		{"failed read", wsdevice.ErrTenantRecordRead{EntityType: "device profile", Cause: datastore.ErrRecordNotFound}, http.StatusInternalServerError},
 		{"other error", errors.New("database error"), http.StatusInternalServerError},
 	}
 	for _, tc := range cases {

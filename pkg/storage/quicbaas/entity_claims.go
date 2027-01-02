@@ -42,16 +42,17 @@ func NewEntityClaims(server *EmbeddedServer) *EntityClaims {
 }
 
 // conditionalWriter is the part of the embedded node's KV service that
-// EntityClaims writes through.
+// EntityClaims writes through. A swap does not create an absent key.
 type conditionalWriter interface {
 	PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error)
+	CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error)
 	CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error)
 }
 
 // Create stores data as entity id of entityType only when there is no such
 // entity, and reports whether it did.
 func (c *EntityClaims) Create(ctx context.Context, entityType string, id uint64, data []byte) (bool, error) {
-	kv, key, err := c.target(ctx, entityType, id)
+	kv, key, err := c.target(systemContext(ctx), entityType, id)
 	if err != nil {
 		return false, err
 	}
@@ -65,7 +66,7 @@ func (c *EntityClaims) Create(ctx context.Context, entityType string, id uint64,
 // CompareAndDelete removes entity id of entityType only while its value is
 // expected, and reports whether it did.
 func (c *EntityClaims) CompareAndDelete(ctx context.Context, entityType string, id uint64, expected []byte) (bool, error) {
-	kv, key, err := c.target(ctx, entityType, id)
+	kv, key, err := c.target(systemContext(ctx), entityType, id)
 	if err != nil {
 		return false, err
 	}
@@ -76,8 +77,17 @@ func (c *EntityClaims) CompareAndDelete(ctx context.Context, entityType string, 
 	return deleted, nil
 }
 
-// target returns the running node's KV service and the key of the entity. The
-// service is resolved at each call: it exists only while the server runs.
+// swapKey stores next under key while the store holds expected there, or, for
+// a nil expected, while it holds nothing.
+func swapKey(ctx context.Context, kv conditionalWriter, key string, expected, next []byte) (bool, error) {
+	if expected == nil {
+		return kv.PutIfAbsent(ctx, key, next)
+	}
+	return kv.CompareAndSwap(ctx, key, expected, next)
+}
+
+// target returns the running node's KV service and the key the entity has
+// in the tenant of ctx. The service is resolved at each call: it exists only while the server runs.
 func (c *EntityClaims) target(ctx context.Context, entityType string, id uint64) (conditionalWriter, string, error) {
 	server := c.server.Server()
 	if server == nil {
@@ -87,7 +97,7 @@ func (c *EntityClaims) target(ctx context.Context, entityType string, id uint64)
 	if kv == nil {
 		return nil, "", &EmbeddedQRDBWiringError{Stage: "qrdb node services"}
 	}
-	key, err := c.keys.BuildKey(systemContext(ctx), entityType, id)
+	key, err := c.keys.BuildKey(ctx, entityType, id)
 	if err != nil {
 		return nil, "", fmt.Errorf("key of entity %s/%d: %w", entityType, id, err)
 	}

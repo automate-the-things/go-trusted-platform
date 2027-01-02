@@ -1069,14 +1069,19 @@ func (o *Orchestrator) seedTemplatesWithSeeder(ctx context.Context) (*Seeder, er
 	o.logger.Info("bootstrap: seeding templates to control plane",
 		slog.String("address", controlAddr))
 
+	certificate, err := o.adminCertificate(ctx)
+	if err != nil {
+		return nil, err
+	}
 	seeder := NewSeeder(SeederParams{
-		ControlPlaneAddr: controlAddr,
-		Config:           o.config,
-		Discovered:       o.discovered,
-		Logger:           o.logger,
-		CPCAPool:         pool,
-		ServerName:       tlsName,
-		ConfigDir:        o.configDir,
+		ControlPlaneAddr:  controlAddr,
+		Config:            o.config,
+		Discovered:        o.discovered,
+		Logger:            o.logger,
+		CPCAPool:          pool,
+		ServerName:        tlsName,
+		ConfigDir:         o.configDir,
+		ClientCertificate: certificate,
 	})
 	if err := seeder.Seed(ctx); err != nil {
 		return nil, err
