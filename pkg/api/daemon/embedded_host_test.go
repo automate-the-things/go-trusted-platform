@@ -26,6 +26,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/embedded"
@@ -34,6 +35,39 @@ import (
 // The host serves the daemon's services to the embedded transport with every
 // network listener off, and every call carries this process's credentials:
 // the identity a Unix socket peer has (#691).
+// The host has no gate that asks the operator. A built-in node that needs the
+// operator's secret is refused before it is built, and the error says why.
+func TestStartEmbeddedHost_PassphraseNodeRefusedByName(t *testing.T) {
+	dir := t.TempDir()
+	dataDir := filepath.Join(dir, "quicbaas")
+	configFile := filepath.Join(dir, "config.yaml")
+	content := "platform-dir: " + dir + "\n" +
+		"config-dir: " + dir + "\n" +
+		"log-dir: " + filepath.Join(dir, "log") + "\n" +
+		"ca-dir: " + filepath.Join(dir, "ca") + "\n" +
+		"domain: example.internal\n" +
+		"barrier:\n  seal_strategy: passphrase\n" +
+		"quicbaas:\n  node-id: 1\n  spiffe-trust-domain: example.internal\n  data-dir: " + dataDir + "\n"
+	if err := os.WriteFile(configFile, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+
+	_, err := StartEmbeddedHost(t.Context(), EmbeddedHostOptions{ConfigFile: configFile})
+	var failed ErrEmbeddedHostFailed
+	if !errors.As(err, &failed) || failed.Op != "init" {
+		t.Fatalf("StartEmbeddedHost = %v, want ErrEmbeddedHostFailed of init", err)
+	}
+	var noSecret *quicbaas.ErrSealSecretRequired
+	if !errors.As(err, &noSecret) {
+		t.Fatalf("StartEmbeddedHost = %v, want ErrSealSecretRequired", err)
+	}
+	if entries, err := os.ReadDir(dataDir); err == nil && len(entries) != 0 {
+		t.Fatalf("the refused start left %d entries in the node's data directory", len(entries))
+	}
+}
+
 func TestNewEmbeddedHost_ServesTheDaemonInProcessOnly(t *testing.T) {
 	config := testConfig(filepath.Join(t.TempDir(), "platformd.sock"))
 	config.EnableGRPCTCP = true

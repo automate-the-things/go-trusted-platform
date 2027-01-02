@@ -52,6 +52,10 @@ type EmbeddedHost struct {
 
 // StartEmbeddedHost initializes the platform from its configuration and
 // hosts the daemon's services in this process.
+//
+// No command of platformd calls it, and it has no gate that could ask the
+// operator for a secret: a built-in node sealed with a passphrase is refused
+// with quicbaas.ErrSealSecretRequired before it is built.
 func StartEmbeddedHost(ctx context.Context, opts EmbeddedHostOptions) (*EmbeddedHost, error) {
 	// platformd's --config does the same before the App reads its
 	// configuration (pkg/daemon/commands/root.go).
