@@ -287,7 +287,8 @@ func ExtractWithProgress(ctx context.Context, config *ISOConfig, progress func(s
 }
 
 // CopyISO creates a copy of the ISO file. A cancelled or failed copy leaves an
-// earlier file at dst as it was.
+// earlier file at dst as it was. A link at dst stays, and the file it names is
+// replaced.
 func CopyISO(ctx context.Context, src, dst string) error {
 	logger := slog.Default()
 
@@ -306,10 +307,15 @@ func CopyISO(ctx context.Context, src, dst string) error {
 		return &WrappedError{Msg: "failed to stat source ISO", Err: err}
 	}
 
-	// The copy replaces dst only when it is complete and has the source's
-	// permissions.
+	target, err := followLink(dst)
+	if err != nil {
+		return &WrappedError{Msg: "failed to resolve destination ISO", Err: err}
+	}
+
+	// The copy replaces the earlier file only when it is complete and has the
+	// source's permissions.
 	var written int64
-	if err := writeWholeFile(dst, srcInfo.Mode(), func(dstFile *os.File) (err error) {
+	if err := writeWholeFile(target, srcInfo.Mode(), func(dstFile *os.File) (err error) {
 		written, err = copyWithContext(ctx, dstFile, srcFile)
 		if err != nil {
 			return err

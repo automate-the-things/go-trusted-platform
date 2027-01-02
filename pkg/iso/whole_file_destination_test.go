@@ -1,0 +1,111 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package iso
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+)
+
+// A link in a reused staging tree gives way to the new file; the file it names,
+// which may stand outside the tree, keeps its content.
+func TestStagedFiles_ReplaceALinkAndNotTheFileItNames(t *testing.T) {
+	const minirootfs = "alpine-minirootfs-3.22.2-x86_64.tar.gz"
+	writers := map[string]struct {
+		file  string
+		write func(t *testing.T, dir string) error
+	}{
+		"platform package": {"p.apk", func(t *testing.T, dir string) error {
+			src := filepath.Join(t.TempDir(), "new.apk")
+			require.NoError(t, os.WriteFile(src, []byte("new"), 0o600))
+			return copyLocalPackage(src, filepath.Join(dir, "p.apk"))
+		}},
+		"minirootfs": {minirootfs, func(t *testing.T, dir string) error {
+			return NewPreFetchBuilder(&PreFetchConfig{Mirror: cuttingMirror(t, 0, "new").URL, Version: "3.22", FullVersion: "3.22.2",
+				Architecture: "x86_64", WorkDir: t.TempDir(), ISODir: dir}, logging.DefaultLogger()).fetchMinirootfs(context.Background())
+		}},
+		"initramfs": {"initramfs-lts", func(t *testing.T, dir string) error {
+			fakeArchiveTools(t, "echo new")
+			return repackInitramfs(t.TempDir(), filepath.Join(dir, "initramfs-lts"))
+		}},
+	}
+	for name, w := range writers {
+		for _, dangling := range []bool{false, true} {
+			t.Run(name+map[bool]string{false: " over a link to a file", true: " over a dangling link"}[dangling], func(t *testing.T) {
+				dir, outside := t.TempDir(), t.TempDir()
+				target := filepath.Join(outside, "target")
+				if !dangling {
+					require.NoError(t, os.WriteFile(target, []byte("not the build's"), 0o600))
+				}
+				path := filepath.Join(dir, w.file)
+				require.NoError(t, os.Symlink(target, path))
+
+				require.NoError(t, w.write(t, dir))
+
+				info, err := os.Lstat(path)
+				require.NoError(t, err)
+				assert.True(t, info.Mode().IsRegular(), "the link gives way to the file")
+				got, err := os.ReadFile(path)
+				require.NoError(t, err)
+				assert.Contains(t, string(got), "new")
+				assert.Equal(t, []string{w.file}, dirEntries(t, dir))
+				if dangling {
+					assert.Empty(t, dirEntries(t, outside))
+					return
+				}
+				requireFile(t, target, "not the build's")
+				requireMode(t, target, 0o600)
+			})
+		}
+	}
+}
+
+// fakeArchiveTools puts a find that runs findScript, and a cpio and a zstd that
+// pass on what they read, in the place of the host's.
+func fakeArchiveTools(t *testing.T, findScript string) {
+	t.Helper()
+	tools := t.TempDir()
+	const pass = "while read -r line; do echo \"$line\"; done"
+	for name, script := range map[string]string{"find": findScript, "cpio": pass, "zstd": pass} {
+		require.NoError(t, os.WriteFile(filepath.Join(tools, name), []byte("#!/bin/sh\n"+script+"\n"), 0o755))
+	}
+	t.Setenv("PATH", tools)
+}
+
+// An ISO copy is the operator's own path: a link there keeps pointing at the
+// file it names, which gets the copy. One that names no file is refused.
+func TestCopyISO_ThroughALink(t *testing.T) {
+	dir, elsewhere := t.TempDir(), t.TempDir()
+	src, link, target := filepath.Join(dir, "src.iso"), filepath.Join(dir, "link.iso"), filepath.Join(elsewhere, "real.iso")
+	require.NoError(t, os.WriteFile(src, []byte("iso"), 0o640))
+	require.NoError(t, os.Symlink(target, link))
+
+	require.Error(t, CopyISO(context.Background(), src, link), "a dangling link")
+	assert.Empty(t, dirEntries(t, elsewhere))
+
+	require.NoError(t, os.WriteFile(target, []byte("earlier iso"), 0o600))
+	require.NoError(t, CopyISO(context.Background(), src, link))
+	requireFile(t, target, "iso")
+	assert.Equal(t, []string{"real.iso"}, dirEntries(t, elsewhere))
+	got, err := os.Readlink(link)
+	require.NoError(t, err)
+	assert.Equal(t, target, got)
+}

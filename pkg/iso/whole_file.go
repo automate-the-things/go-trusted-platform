@@ -26,21 +26,20 @@ import (
 // earlier file at path as it was and no temporary file, and two writers of one
 // path do not touch each other's data.
 //
+// A link at path is replaced by the file, and what it names stays as it is:
+// most files go into a staging tree that a build may use again, and a link
+// there must not lead a write out of it.
+//
 // A killed build can leave its temporary file behind. Its name starts with a
 // dot and ends in a number, so no pattern for a finished file (*.apk,
 // APKINDEX*) matches it.
 func writeWholeFile(path string, mode fs.FileMode, write func(*os.File) error) (err error) {
-	// A link at path keeps pointing at the file it names.
-	target := path
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		target = resolved
-	}
 	// A rename would put a regular file in the place of a device or a pipe.
-	if info, err := os.Lstat(target); err == nil && !info.Mode().IsRegular() {
+	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() && info.Mode().Type() != fs.ModeSymlink {
 		return &MessageError{Msg: path + " exists and is not a regular file"}
 	}
 
-	out, err := os.CreateTemp(filepath.Dir(target), "."+filepath.Base(target)+".tmp-*")
+	out, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return err
 	}
@@ -65,5 +64,21 @@ func writeWholeFile(path string, mode fs.FileMode, write func(*os.File) error) (
 	if err := closeOutput(out); err != nil {
 		return err
 	}
-	return os.Rename(out.Name(), target)
+	return os.Rename(out.Name(), path)
+}
+
+// followLink returns the path of the file a link at path names, and path
+// itself when it is no link. A link that names no file is an error.
+func followLink(path string) (string, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return path, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if info.Mode().Type() != fs.ModeSymlink {
+		return path, nil
+	}
+	return filepath.EvalSymlinks(path)
 }
