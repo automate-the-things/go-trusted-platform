@@ -1,7 +1,7 @@
 # What a command of platformctl has and the lower command of its name lacks.
 # Written by TestLowerCompare_ReportsWhatACopyHasAndTheLowerHasNot with -update-lower; review the diff.
 # Not compared: the flags of the program itself, tables and other text, the text of errors, and what a line says.
-# build tags: codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
+# build tags: codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore pkcs8 qrdb_ts quic raft rest timeseries
 # quicbaas: github.com/jeremyhahn/go-quicbaas v0.16.182-alpha
 # xkmsctl: github.com/jeremyhahn/go-xkms v0.70.194-alpha
 # qrdb: github.com/jeremyhahn/go-qrdb v0.59.164-alpha

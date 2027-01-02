@@ -47,7 +47,7 @@ func (e *ErrModuleNotFound) Error() string {
 }
 
 // ErrPolicyEngineUnavailable reports that Set could not compile the module:
-// the binary is built without the opa tag, or the engine failed to start.
+// the engine failed to start.
 // Nothing is saved, so no module is held that was never compiled.
 type ErrPolicyEngineUnavailable struct {
 	Cause error

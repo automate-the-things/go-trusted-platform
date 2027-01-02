@@ -51,7 +51,7 @@ func NewOPAPortDecider(engine opa.PolicyEngine) (*OPAPortDecider, error) {
 
 // NewEmbeddedPortDecider returns a decider on an engine of its own holding
 // the embedded policy set only: the decider of a process with no datastore
-// in reach. A build without the opa tag gets the engine's ErrOPANotBuilt.
+// in reach.
 func NewEmbeddedPortDecider(ctx context.Context) (*OPAPortDecider, error) {
 	return NewPortDecider(ctx, nil)
 }

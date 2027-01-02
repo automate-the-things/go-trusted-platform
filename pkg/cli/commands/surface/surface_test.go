@@ -40,8 +40,8 @@ package surface
 //	  ./pkg/cli/commands/surface -args -update
 //
 // The command tree depends on the build tags, so each golden records the tag
-// set it was written under. A test binary built with another set (the FIPS,
-// no-OPA or no-kubernetes legs) skips the comparison; the Makefile's default
+// set it was written under. A test binary built with another set (the FIPS
+// or no-kubernetes legs) skips the comparison; the Makefile's default
 // set (make print-build-tags) must equal the recorded one, so a change of
 // the tag set without a rewrite fails.
 

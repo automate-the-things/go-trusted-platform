@@ -1,7 +1,7 @@
 # Public surface guard cli-json-golden (docs/public-surface/surfaces.yaml).
 # The field names and types of each result platformctl prints with --output json and --output yaml from package pkg/cli/commands.
 # Written by the tests of pkg/cli/commands/surface with -update; review the diff.
-# build tags: codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
+# build tags: codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore pkcs8 qrdb_ts quic raft rest timeseries
 
 print []*sdk/go/services/daemon.ConfigSection
 print []*sdk/go/services/daemon.ServiceInfo

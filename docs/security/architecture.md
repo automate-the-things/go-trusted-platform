@@ -106,8 +106,7 @@ The SDN port decision is asked of `pkg/sdn/policy.PortDecider`, whose
 and the flows it installs stay in Go. `platformd` builds the decider with the
 policy store on its platform store as the source (`initSDNPolicy`), so a
 stored `sdn_port` module is the decision; with no platform store it holds the
-embedded set. A build without the `opa` tag has no engine: no port decider is
-built, the SDN flow policy is not initialised, and no port is admitted.
+embedded set. The engine is in every build: no build tag leaves it out.
 
 **OPA answers evidence questions; it never answers access questions.** "May
 this principal perform this action on this resource" is the IAM decision, made

@@ -11,8 +11,6 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-//go:build opa
-
 package compute
 
 import (
@@ -25,8 +23,7 @@ import (
 )
 
 // embeddedPortDecider is the port decider of the tests that build a
-// policy.Engine: the embedded sdn_port policy (#2612). It builds with the
-// opa tag; without it, port_decider_noopa_test.go fails the caller.
+// policy.Engine: the embedded sdn_port policy (#2612).
 func embeddedPortDecider(t *testing.T) policy.PortDecider {
 	t.Helper()
 	d, err := policy.NewEmbeddedPortDecider(context.Background())

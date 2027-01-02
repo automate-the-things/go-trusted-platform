@@ -104,8 +104,8 @@ func goTestLines(t *testing.T, target string) []string {
 	return cmds
 }
 
-// TestMakeTestTargetsPassTheBuildTags: without the opa tag the port-policy
-// tests of pkg/compute fail.
+// TestMakeTestTargetsPassTheBuildTags: the package test targets build what
+// `make test` builds.
 func TestMakeTestTargetsPassTheBuildTags(t *testing.T) {
 	t.Parallel()
 	tags := `-tags "` + makeExpand(t, "BUILD_TAGS") + `"`

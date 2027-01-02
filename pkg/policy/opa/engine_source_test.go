@@ -11,8 +11,6 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-//go:build opa
-
 package opa
 
 import (
@@ -65,11 +63,12 @@ func newSourcedEngine(t *testing.T, src ModuleSource, policyDir string) (*OPAEng
 	t.Helper()
 	engine := NewOPAEngine()
 	require.NoError(t, engine.SetModuleSource(src))
-	return engine, engine.Initialize(context.Background(), &config.PolicyConfig{
+	err := engine.Initialize(context.Background(), &config.PolicyConfig{
 		Engine:        config.PolicyEngineOPA,
 		PolicyDir:     policyDir,
 		DefaultAction: config.DefaultActionDeny,
 	})
+	return engine, err
 }
 
 func evaluateAllowed(t *testing.T, engine *OPAEngine, name string) bool {

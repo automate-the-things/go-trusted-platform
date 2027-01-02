@@ -11,10 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// A delivered tenant posture policy compiles in a real OPA engine; the !opa
-// build's behaviour is vpn_service_noopa_test.go (#1691).
-
-//go:build opa
+// A delivered tenant posture policy compiles in a real OPA engine (#1691).
 
 package gateway
 

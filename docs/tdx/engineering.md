@@ -23,9 +23,7 @@ class is confidential.
 
 ## Tests
 
-`make test-pkg PKG=./pkg/policy/opa/` runs them; they need the `opa` build tag,
-which the Makefile sets. In a build without the tag every engine operation
-returns `ErrOPANotBuilt`; `make test-noopa` covers that build.
+`make test-pkg PKG=./pkg/policy/opa/` runs them. The engine is in every build.
 
 | Test | Covers |
 |---|---|

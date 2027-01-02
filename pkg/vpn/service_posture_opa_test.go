@@ -11,10 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-//go:build opa
-
-// Posture-policy tests that need the OPA engine to compile a policy. The
-// !opa build refuses every policy (service_posture_noopa_test.go).
+// Posture-policy tests that need the OPA engine to compile a policy.
 
 package vpn
 

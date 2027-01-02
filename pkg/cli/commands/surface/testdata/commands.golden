@@ -1,7 +1,7 @@
 # Public surface guard cli-command-golden (docs/public-surface/surfaces.yaml).
 # Every platformctl command, its aliases, and its own flags with their types and defaults.
 # Written by the tests of pkg/cli/commands/surface with -update; review the diff.
-# build tags: codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
+# build tags: codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore pkcs8 qrdb_ts quic raft rest timeseries
 
 command platformctl
   flag --config -c string default="" persistent

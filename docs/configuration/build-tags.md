@@ -19,7 +19,7 @@ command line, and print the resulting list with `make -s print-build-tags`.
 The default list is:
 
 ```
-iam rest quic mcp gms_pure_go opa nbd raft timeseries qrdb_ts kubernetes pkcs8 frost local objstore codec_json codec_msgpack codec_cbor
+iam rest quic mcp gms_pure_go nbd raft timeseries qrdb_ts kubernetes pkcs8 frost local objstore codec_json codec_msgpack codec_cbor
 ```
 
 ### `GO_BUILD_TAGS`
@@ -44,14 +44,14 @@ not reach a command.
 
 ## Always-On Tags
 
-`iam rest quic mcp gms_pure_go opa nbd` are in `BUILD_TAGS`
-unconditionally; no `WITH_*` variable removes them.
+`iam rest quic mcp gms_pure_go nbd` are in `BUILD_TAGS`
+unconditionally; no `WITH_*` variable removes them. The OPA policy engine (`pkg/policy/opa`)
+has no tag: it is in every build.
 
 | Tag | Without it |
 |---|---|
 | `iam` | The IAM service is a stub and startup fails with "IAM service not enabled" |
 | `gms_pure_go` | A `CGO_ENABLED=0` build of go-mysql-server does not compile; the tag selects its pure-Go regex package |
-| `opa` | The OPA policy engines (`pkg/policy/opa`, `pkg/compute/container`) are stubs that return `ErrOPANotBuilt` |
 | `nbd` | The binary holds no NBD code, and a `diskless-nbd` node is refused with `disklessroot.ErrNBDNotBuilt` |
 
 `WITH_REST`, `WITH_QUIC`, `WITH_MCP` and `WITH_IAM` are still declared (default
@@ -199,17 +199,18 @@ Platform-specific build tags used by the Makefile.
 
 Some files are selected by the **absence** of a tag (`!iam`,
 `!fips`, `!awscompute`, `!azurecompute`, `!gcpcompute`, `!key_safety`,
-`!webui`, `!desktop`, `!kubernetes`, `!opa`, `!nbd`, `!vector`,
+`!webui`, `!desktop`, `!kubernetes`, `!nbd`, `!vector`,
 `!tpm_simulator`, `!e2e_seed`). A build with the tag never sees them;
 `make build-check` compiles every package with the tag set and again with no
 tags, so they are still compiled.
 
-Three targets run the unit tests of a build without one default tag.
+Two targets run the unit tests of a build without one default tag, and one runs
+those of the policy engine with no tag at all.
 `make test` runs each of them once:
 
 | Target | Tag dropped | Tests |
 |---|---|---|
-| `make test-noopa` | `opa` | The OPA engine packages and their consumers |
+| `make test-noopa` | every tag | The policy engine and the packages that ask it, which judge as in the default build |
 | `make test-nokubernetes` | `kubernetes` | The `platformctl kube` stub |
 | `make test-nonbd` | `nbd` | The packages that split on the tag; it also compiles `platformctl`, `pxeboot`, `platformd` and `deploy-agent` without it |
 
