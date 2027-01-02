@@ -113,6 +113,12 @@ func (h *handler) FetchConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Only a chain the TLS layer verified names the caller; PeerCertificates
+	// alone is what the client sent.
+	if r.TLS != nil && len(r.TLS.VerifiedChains) > 0 && len(r.TLS.VerifiedChains[0]) > 0 {
+		req.PeerLeaf = r.TLS.VerifiedChains[0][0]
+	}
+
 	configResp, pendingResp, err := h.service.ResolveConfig(r.Context(), &req)
 	if err != nil {
 		h.writeFetchConfigError(w, r, err)
@@ -267,6 +273,13 @@ func (h *handler) writeFetchConfigError(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
+	// A diskless configuration asked for without the node's recorded IDevID.
+	var idevidRequired ErrRecordedIDevIDRequired
+	if errors.As(err, &idevidRequired) {
+		h.responseWriter.Error403(w, r, err, nil)
+		return
+	}
+
 	h.logger.Errorf("configdelivery: fetch config error: %v", err)
 	h.responseWriter.Error500(w, r, err)
 }
@@ -332,6 +345,12 @@ func (h *handler) writeSessionError(w http.ResponseWriter, r *http.Request, err 
 	var profileIDRequired ErrProfileIDRequired
 	if errors.As(err, &expired) || errors.As(err, &fulfilled) || errors.As(err, &profileIDRequired) {
 		h.responseWriter.Error400(w, r, err)
+		return
+	}
+
+	var idevidRequired ErrRecordedIDevIDRequired
+	if errors.As(err, &idevidRequired) {
+		h.responseWriter.Error403(w, r, err, nil)
 		return
 	}
 

@@ -34,7 +34,7 @@ plus a handful of files at the root.
 | `pkg/sdn/gateway` | **Not this feature** — see [`docs/gateway/`](../gateway/) |
 | root: `config.go`, `errors.go`, `identity.go`, `networks.go` | Configuration (builds the plan), typed errors, port identity, per-zone flow summaries |
 
-`pkg/switch/` is separate and small: physical switch management — `ssh.go`,
+`pkg/switch/` is separate and small: physical switch management — `transport/ssh.go`,
 `ssh_manager.go`, `cisco_nexus.go`, `factory.go`, `manager_factory.go`,
 `noop.go`, `noop_manager.go`, `memory_manager.go`, `port_name.go`,
 `service.go`, `types.go`, `errors.go`.
@@ -238,7 +238,9 @@ for that address: `arp.DuplicateAddressDetector.Check` sends three
 RFC 5227 ARP probes on the zone port — sender protocol address
 `0.0.0.0`, so no receiver caches the probe itself — and listens one second
 after each. A reply, or another host's request, carrying that address from a
-MAC that is not ours is a defence, and the address is refused.
+MAC that is not ours is a defence, and the address is refused. Another host's
+probe for the address is refused the same way, so two hosts that probe at once
+do not both take it.
 
 The refusal is narrow by design, and the boundaries matter:
 
@@ -305,6 +307,14 @@ resolved zones feed the `X509PolicyExtractor` and the quarantine-zone
 resolution — and `TestSDNEnrollmentHookWiring_ZoneMismatchQuarantines`
 proves through that exact config that a mismatched certificate zone
 quarantines instead of being silently accepted.
+
+**Set port state with rates.** `SDNService.SetPortState` changes the switch in
+two steps, because the admin state is an OpenFlow port change and the rates are
+an OVSDB transaction. A port coming up gets its rates before its state; a port
+going down gets its state before its rates. `ovs.Client.SetPortRates` writes
+both rates in one transaction that starts with an OVSDB `wait` for each row it
+updates, so a port or interface that is gone leaves neither rate written. The
+error of a failed step says which step was applied.
 
 ## 6. Physical switches
 
@@ -636,6 +646,8 @@ required options:
 - **vsock:** `VSOCKETS`, `VIRTIO_VSOCKETS`, `VHOST_VSOCK`
 - **hardening:** `MODULE_SIG_FORCE`, `SECURITY_LOCKDOWN_LSM`, `IMA_APPRAISE`,
   `SCHED_CORE`, `CRYPTO_FIPS` and the DRBGs
+- **shared files:** `FUSE_FS`, because a share is mounted through `/dev/fuse`
+  on a node and inside a guest
 
 It also lists the dependencies those options need to survive `olddefconfig`.
 

@@ -65,7 +65,7 @@ caller's nonce bind it to the HTTPS connection and are refused over stdio
 | Device reports (fleet) | `GET /api/v1/attestation/reports` | `ListDeviceReports` | `MISSING — docs/13 G7` | `attestation_device_reports` | yes |
 | Refresh a device report (enqueue) | `POST /api/v1/attestation/reports/{device_id}/refresh` | `RefreshDeviceReport` | `MISSING — docs/13 G7` | `attestation_device_refresh` | yes |
 | Device verdict feed (`attestation:read`, tenant-filtered — §5.5, [engineering §9](engineering.md#device-verdict-events)) | `GET /api/v1/attestation/verdicts?cursor=&wait_ms=` (long-poll) | `StreamDeviceVerdicts` (server stream), `PollDeviceVerdicts` | `OpAttestPollVerdicts` (`0x75`, long-poll) | `attestation_device_verdicts_poll` (long-poll) | yes (long-poll) |
-| Challenge / response | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` (`0x74` has no handler) | `MISSING — docs/13 G7` | — |
+| Issue a device challenge ([`docs/device/api.md`](../device/api.md)) | `POST /api/v1/platform/devices/{id}/attest/challenge` | `DeviceService.IssueAttestationChallenge` | `MISSING — docs/13 G7` (`0x74` has no handler) | `device_attest_challenge` | yes |
 | Get AK | `MISSING` — served by the TPM surface, [`docs/tpm/`](../tpm/) | — | `MISSING` (`0x73` has no handler) | — | — |
 
 **Reading the gaps.** Manifests, quotes and the verdict feed are on every
@@ -160,7 +160,7 @@ Attestation gates workload admission and the OCI registry
 `attestation:delete` — building and deleting manifests — are the grants to
 guard.
 
-On MCP (`pkg/api/mcp/authz.go`), each classified tool asks the scope of its
+On MCP (`pkg/api/mcp/tool_permissions.go`), each tool asks the scope of its
 gRPC twin:
 
 | Permission | MCP tools |
@@ -320,6 +320,9 @@ place itself in time?
 }
 ```
 
+`leap_status` is omitted when it is empty. `anomaly_reason` is present when
+there is one.
+
 It is a read-only projection of the node's time-synchronization status
 ([`docs/ntp/`](../ntp/)). The privileged clock verbs — `GET /api/v1/ntp/status`,
 `/sources`, and above all `POST /api/v1/ntp/step`, which moves the system
@@ -439,7 +442,8 @@ others carry no server stream, so they long-poll one RPC,
 
 An empty cursor answers at once with the current position and no verdicts —
 that is how a follow starts "from now on". Each later poll passes the cursor the
-previous reply returned and waits up to `wait_ms` (clamped to 20 s) for a
+previous reply returned and waits up to `wait_ms` (a whole number, clamped to
+20 s) for a
 verdict it may see before answering an empty page. Always pass the returned
 cursor on: it moves past verdicts of tenants the caller may not see, even on
 an empty page. The reply is the
@@ -476,7 +480,7 @@ that class.
 | Cause | gRPC | REST |
 |---|---|---|
 | Manifest not in the store, `ErrAKNotFound`, `ErrHostNotAttested` | `NotFound` | 404 |
-| `ErrInvalidManifest`, `ErrEmptyManifest`, `ErrInvalidConfig`, `ErrInvalidHashAlgorithm`, `ErrNonceMismatch`, `ErrSignatureInvalid`, `ErrMerkleRootMismatch`, `ErrManifestVerifyFailed` | `InvalidArgument` | 400 |
+| `ErrInvalidManifest`, `ErrEmptyManifest`, `ErrUnsupportedManifestVersion`, `ErrInvalidConfig`, `ErrInvalidHashAlgorithm`, `ErrNonceMismatch`, `ErrSignatureInvalid`, `ErrMerkleRootMismatch`, `ErrManifestVerifyFailed` | `InvalidArgument` | 400 |
 | `ErrBuilderNotInitialized`, `ErrSignerNotInitialized`, `ErrVerifierNotInitialized`, `ErrTPMNotAvailable`, `ErrManifestExpired`, `ErrAttestationManifestSignatureUnchecked`, `ErrChannelBindingRequired`, no attestation service on the node | `FailedPrecondition` | 409 |
 | `ErrTPMSessionNotConfigured`, `ErrAttestationFailed`, `ErrManifestBuildFailed`, `ErrManifestSignFailed` | `Internal` | 500 |
 

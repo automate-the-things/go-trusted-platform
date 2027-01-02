@@ -23,6 +23,9 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+	daemonsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/daemon"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestNewServiceCommand(t *testing.T) {
@@ -451,4 +454,15 @@ func TestServiceCommandRunsTheNearestAncestorHookOnce(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestServiceStatus_RejectsAnUnknownServiceType(t *testing.T) {
+	d := &recordingDaemon{}
+	getFlags, _ := embeddedDaemonFlags(d, cli.OutputFormatTable)
+
+	_, err := runCommand(t, NewServiceCommand(getFlags), "status", "no-such-service")
+
+	var unknown *daemonsvc.ErrUnknownServiceType
+	require.ErrorAs(t, err, &unknown)
+	assert.Nil(t, d.serviceStatus, "nothing is sent for an unknown service type")
 }

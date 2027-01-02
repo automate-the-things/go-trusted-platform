@@ -12,8 +12,9 @@
 // over that socket with SO_PEERCRED as the only authentication: the child
 // admits the supervisor (uid 0) on ProcessControlService and DatapathService,
 // the supervisor plus the parser uid on VPNPlaneService (the `wireguard`
-// process only), and the supervisor plus the platform uids on
-// GatewayServicesService.
+// process only), the supervisor plus the platform uids on
+// GatewayServicesService, and on RouteService (the `rib` process only) the
+// route producers, with the supervisor for ListRoutes alone.
 //
 // Structured gateway documents ride as JSON: gwstate.Snapshot and
 // gwstate.DesiredConfig (pkg/sdn/gateway/state) are the one schema the
@@ -218,6 +219,18 @@ const (
 	ServiceRefusalClass_SERVICE_REFUSAL_CLASS_PERF_NO_BRIDGE_AVAILABLE ServiceRefusalClass = 18
 	// perf.ErrAppCtlUnavailable.
 	ServiceRefusalClass_SERVICE_REFUSAL_CLASS_PERF_APPCTL_UNAVAILABLE ServiceRefusalClass = 19
+	// gateway.ErrBGPNotConfigured.
+	ServiceRefusalClass_SERVICE_REFUSAL_CLASS_BGP_NOT_CONFIGURED ServiceRefusalClass = 20
+	// gateway.ErrBGPSpeakerStopped.
+	ServiceRefusalClass_SERVICE_REFUSAL_CLASS_BGP_SPEAKER_STOPPED ServiceRefusalClass = 21
+	// bgp.ErrInvalidPrefix.
+	ServiceRefusalClass_SERVICE_REFUSAL_CLASS_BGP_INVALID_PREFIX ServiceRefusalClass = 22
+	// gateway.ErrBGPPrefixReserved: prefix and anycast_prefix.
+	ServiceRefusalClass_SERVICE_REFUSAL_CLASS_BGP_PREFIX_RESERVED ServiceRefusalClass = 23
+	// loadbalancer.ErrBackendFamily.
+	ServiceRefusalClass_SERVICE_REFUSAL_CLASS_LB_BACKEND_FAMILY ServiceRefusalClass = 24
+	// loadbalancer.ErrBackendInUse.
+	ServiceRefusalClass_SERVICE_REFUSAL_CLASS_LB_BACKEND_IN_USE ServiceRefusalClass = 25
 )
 
 // Enum value maps for ServiceRefusalClass.
@@ -243,6 +256,12 @@ var (
 		17: "SERVICE_REFUSAL_CLASS_PERF_BRIDGE_UNAVAILABLE",
 		18: "SERVICE_REFUSAL_CLASS_PERF_NO_BRIDGE_AVAILABLE",
 		19: "SERVICE_REFUSAL_CLASS_PERF_APPCTL_UNAVAILABLE",
+		20: "SERVICE_REFUSAL_CLASS_BGP_NOT_CONFIGURED",
+		21: "SERVICE_REFUSAL_CLASS_BGP_SPEAKER_STOPPED",
+		22: "SERVICE_REFUSAL_CLASS_BGP_INVALID_PREFIX",
+		23: "SERVICE_REFUSAL_CLASS_BGP_PREFIX_RESERVED",
+		24: "SERVICE_REFUSAL_CLASS_LB_BACKEND_FAMILY",
+		25: "SERVICE_REFUSAL_CLASS_LB_BACKEND_IN_USE",
 	}
 	ServiceRefusalClass_value = map[string]int32{
 		"SERVICE_REFUSAL_CLASS_UNSPECIFIED":              0,
@@ -265,6 +284,12 @@ var (
 		"SERVICE_REFUSAL_CLASS_PERF_BRIDGE_UNAVAILABLE":  17,
 		"SERVICE_REFUSAL_CLASS_PERF_NO_BRIDGE_AVAILABLE": 18,
 		"SERVICE_REFUSAL_CLASS_PERF_APPCTL_UNAVAILABLE":  19,
+		"SERVICE_REFUSAL_CLASS_BGP_NOT_CONFIGURED":       20,
+		"SERVICE_REFUSAL_CLASS_BGP_SPEAKER_STOPPED":      21,
+		"SERVICE_REFUSAL_CLASS_BGP_INVALID_PREFIX":       22,
+		"SERVICE_REFUSAL_CLASS_BGP_PREFIX_RESERVED":      23,
+		"SERVICE_REFUSAL_CLASS_LB_BACKEND_FAMILY":        24,
+		"SERVICE_REFUSAL_CLASS_LB_BACKEND_IN_USE":        25,
 	}
 )
 
@@ -295,6 +320,515 @@ func (ServiceRefusalClass) EnumDescriptor() ([]byte, []int) {
 	return file_ipc_proto_rawDescGZIP(), []int{2}
 }
 
+type AddressFamily int32
+
+const (
+	AddressFamily_ADDRESS_FAMILY_UNSPECIFIED AddressFamily = 0
+	AddressFamily_ADDRESS_FAMILY_IPV4        AddressFamily = 1
+	AddressFamily_ADDRESS_FAMILY_IPV6        AddressFamily = 2
+)
+
+// Enum value maps for AddressFamily.
+var (
+	AddressFamily_name = map[int32]string{
+		0: "ADDRESS_FAMILY_UNSPECIFIED",
+		1: "ADDRESS_FAMILY_IPV4",
+		2: "ADDRESS_FAMILY_IPV6",
+	}
+	AddressFamily_value = map[string]int32{
+		"ADDRESS_FAMILY_UNSPECIFIED": 0,
+		"ADDRESS_FAMILY_IPV4":        1,
+		"ADDRESS_FAMILY_IPV6":        2,
+	}
+)
+
+func (x AddressFamily) Enum() *AddressFamily {
+	p := new(AddressFamily)
+	*p = x
+	return p
+}
+
+func (x AddressFamily) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (AddressFamily) Descriptor() protoreflect.EnumDescriptor {
+	return file_ipc_proto_enumTypes[3].Descriptor()
+}
+
+func (AddressFamily) Type() protoreflect.EnumType {
+	return &file_ipc_proto_enumTypes[3]
+}
+
+func (x AddressFamily) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use AddressFamily.Descriptor instead.
+func (AddressFamily) EnumDescriptor() ([]byte, []int) {
+	return file_ipc_proto_rawDescGZIP(), []int{3}
+}
+
+type BGPStatusRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BGPStatusRequest) Reset() {
+	*x = BGPStatusRequest{}
+	mi := &file_ipc_proto_msgTypes[0]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BGPStatusRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BGPStatusRequest) ProtoMessage() {}
+
+func (x *BGPStatusRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_ipc_proto_msgTypes[0]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BGPStatusRequest.ProtoReflect.Descriptor instead.
+func (*BGPStatusRequest) Descriptor() ([]byte, []int) {
+	return file_ipc_proto_rawDescGZIP(), []int{0}
+}
+
+type BGPStatusResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// status_json is a bgp.SpeakerStatus.
+	StatusJson    []byte          `protobuf:"bytes,1,opt,name=status_json,json=statusJson,proto3" json:"status_json,omitempty"`
+	Refusal       *ServiceRefusal `protobuf:"bytes,2,opt,name=refusal,proto3" json:"refusal,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BGPStatusResponse) Reset() {
+	*x = BGPStatusResponse{}
+	mi := &file_ipc_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BGPStatusResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BGPStatusResponse) ProtoMessage() {}
+
+func (x *BGPStatusResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_ipc_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BGPStatusResponse.ProtoReflect.Descriptor instead.
+func (*BGPStatusResponse) Descriptor() ([]byte, []int) {
+	return file_ipc_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *BGPStatusResponse) GetStatusJson() []byte {
+	if x != nil {
+		return x.StatusJson
+	}
+	return nil
+}
+
+func (x *BGPStatusResponse) GetRefusal() *ServiceRefusal {
+	if x != nil {
+		return x.Refusal
+	}
+	return nil
+}
+
+type BGPPeersRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BGPPeersRequest) Reset() {
+	*x = BGPPeersRequest{}
+	mi := &file_ipc_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BGPPeersRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BGPPeersRequest) ProtoMessage() {}
+
+func (x *BGPPeersRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_ipc_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BGPPeersRequest.ProtoReflect.Descriptor instead.
+func (*BGPPeersRequest) Descriptor() ([]byte, []int) {
+	return file_ipc_proto_rawDescGZIP(), []int{2}
+}
+
+type BGPPeersResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// peers_json is the next part of the JSON list of bgp.PeerInfo; the parts
+	// of the stream joined in order are the document. A refusal is the
+	// stream's only message.
+	PeersJson     []byte          `protobuf:"bytes,1,opt,name=peers_json,json=peersJson,proto3" json:"peers_json,omitempty"`
+	Refusal       *ServiceRefusal `protobuf:"bytes,2,opt,name=refusal,proto3" json:"refusal,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BGPPeersResponse) Reset() {
+	*x = BGPPeersResponse{}
+	mi := &file_ipc_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BGPPeersResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BGPPeersResponse) ProtoMessage() {}
+
+func (x *BGPPeersResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_ipc_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BGPPeersResponse.ProtoReflect.Descriptor instead.
+func (*BGPPeersResponse) Descriptor() ([]byte, []int) {
+	return file_ipc_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *BGPPeersResponse) GetPeersJson() []byte {
+	if x != nil {
+		return x.PeersJson
+	}
+	return nil
+}
+
+func (x *BGPPeersResponse) GetRefusal() *ServiceRefusal {
+	if x != nil {
+		return x.Refusal
+	}
+	return nil
+}
+
+type BGPPrefixesRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BGPPrefixesRequest) Reset() {
+	*x = BGPPrefixesRequest{}
+	mi := &file_ipc_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BGPPrefixesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BGPPrefixesRequest) ProtoMessage() {}
+
+func (x *BGPPrefixesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_ipc_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BGPPrefixesRequest.ProtoReflect.Descriptor instead.
+func (*BGPPrefixesRequest) Descriptor() ([]byte, []int) {
+	return file_ipc_proto_rawDescGZIP(), []int{4}
+}
+
+type BGPPrefixesResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// paths_json is the next part of the JSON list of bgp.Path; the parts of
+	// the stream joined in order are the document. A refusal is the stream's
+	// only message.
+	PathsJson     []byte          `protobuf:"bytes,1,opt,name=paths_json,json=pathsJson,proto3" json:"paths_json,omitempty"`
+	Refusal       *ServiceRefusal `protobuf:"bytes,2,opt,name=refusal,proto3" json:"refusal,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BGPPrefixesResponse) Reset() {
+	*x = BGPPrefixesResponse{}
+	mi := &file_ipc_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BGPPrefixesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BGPPrefixesResponse) ProtoMessage() {}
+
+func (x *BGPPrefixesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_ipc_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BGPPrefixesResponse.ProtoReflect.Descriptor instead.
+func (*BGPPrefixesResponse) Descriptor() ([]byte, []int) {
+	return file_ipc_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *BGPPrefixesResponse) GetPathsJson() []byte {
+	if x != nil {
+		return x.PathsJson
+	}
+	return nil
+}
+
+func (x *BGPPrefixesResponse) GetRefusal() *ServiceRefusal {
+	if x != nil {
+		return x.Refusal
+	}
+	return nil
+}
+
+// BGPAnnounceRequest names the prefix to originate. An empty next_hop leaves
+// the speaker to announce its own.
+type BGPAnnounceRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Prefix        string                 `protobuf:"bytes,1,opt,name=prefix,proto3" json:"prefix,omitempty"`
+	NextHop       string                 `protobuf:"bytes,2,opt,name=next_hop,json=nextHop,proto3" json:"next_hop,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BGPAnnounceRequest) Reset() {
+	*x = BGPAnnounceRequest{}
+	mi := &file_ipc_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BGPAnnounceRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BGPAnnounceRequest) ProtoMessage() {}
+
+func (x *BGPAnnounceRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_ipc_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BGPAnnounceRequest.ProtoReflect.Descriptor instead.
+func (*BGPAnnounceRequest) Descriptor() ([]byte, []int) {
+	return file_ipc_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *BGPAnnounceRequest) GetPrefix() string {
+	if x != nil {
+		return x.Prefix
+	}
+	return ""
+}
+
+func (x *BGPAnnounceRequest) GetNextHop() string {
+	if x != nil {
+		return x.NextHop
+	}
+	return ""
+}
+
+type BGPAnnounceResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// refusal is absent when the prefix was announced.
+	Refusal       *ServiceRefusal `protobuf:"bytes,1,opt,name=refusal,proto3" json:"refusal,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BGPAnnounceResponse) Reset() {
+	*x = BGPAnnounceResponse{}
+	mi := &file_ipc_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BGPAnnounceResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BGPAnnounceResponse) ProtoMessage() {}
+
+func (x *BGPAnnounceResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_ipc_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BGPAnnounceResponse.ProtoReflect.Descriptor instead.
+func (*BGPAnnounceResponse) Descriptor() ([]byte, []int) {
+	return file_ipc_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *BGPAnnounceResponse) GetRefusal() *ServiceRefusal {
+	if x != nil {
+		return x.Refusal
+	}
+	return nil
+}
+
+type BGPWithdrawRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// prefix is in CIDR notation.
+	Prefix        string `protobuf:"bytes,1,opt,name=prefix,proto3" json:"prefix,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BGPWithdrawRequest) Reset() {
+	*x = BGPWithdrawRequest{}
+	mi := &file_ipc_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BGPWithdrawRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BGPWithdrawRequest) ProtoMessage() {}
+
+func (x *BGPWithdrawRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_ipc_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BGPWithdrawRequest.ProtoReflect.Descriptor instead.
+func (*BGPWithdrawRequest) Descriptor() ([]byte, []int) {
+	return file_ipc_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *BGPWithdrawRequest) GetPrefix() string {
+	if x != nil {
+		return x.Prefix
+	}
+	return ""
+}
+
+type BGPWithdrawResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// refusal is absent when the prefix was withdrawn.
+	Refusal       *ServiceRefusal `protobuf:"bytes,1,opt,name=refusal,proto3" json:"refusal,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BGPWithdrawResponse) Reset() {
+	*x = BGPWithdrawResponse{}
+	mi := &file_ipc_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BGPWithdrawResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BGPWithdrawResponse) ProtoMessage() {}
+
+func (x *BGPWithdrawResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_ipc_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BGPWithdrawResponse.ProtoReflect.Descriptor instead.
+func (*BGPWithdrawResponse) Descriptor() ([]byte, []int) {
+	return file_ipc_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *BGPWithdrawResponse) GetRefusal() *ServiceRefusal {
+	if x != nil {
+		return x.Refusal
+	}
+	return nil
+}
+
 type StatusRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -303,7 +837,7 @@ type StatusRequest struct {
 
 func (x *StatusRequest) Reset() {
 	*x = StatusRequest{}
-	mi := &file_ipc_proto_msgTypes[0]
+	mi := &file_ipc_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -315,7 +849,7 @@ func (x *StatusRequest) String() string {
 func (*StatusRequest) ProtoMessage() {}
 
 func (x *StatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[0]
+	mi := &file_ipc_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -328,7 +862,7 @@ func (x *StatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StatusRequest.ProtoReflect.Descriptor instead.
 func (*StatusRequest) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{0}
+	return file_ipc_proto_rawDescGZIP(), []int{10}
 }
 
 type ServiceStatus struct {
@@ -345,7 +879,7 @@ type ServiceStatus struct {
 
 func (x *ServiceStatus) Reset() {
 	*x = ServiceStatus{}
-	mi := &file_ipc_proto_msgTypes[1]
+	mi := &file_ipc_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -357,7 +891,7 @@ func (x *ServiceStatus) String() string {
 func (*ServiceStatus) ProtoMessage() {}
 
 func (x *ServiceStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[1]
+	mi := &file_ipc_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -370,7 +904,7 @@ func (x *ServiceStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ServiceStatus.ProtoReflect.Descriptor instead.
 func (*ServiceStatus) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{1}
+	return file_ipc_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *ServiceStatus) GetName() string {
@@ -413,7 +947,7 @@ type StatusResponse struct {
 
 func (x *StatusResponse) Reset() {
 	*x = StatusResponse{}
-	mi := &file_ipc_proto_msgTypes[2]
+	mi := &file_ipc_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -425,7 +959,7 @@ func (x *StatusResponse) String() string {
 func (*StatusResponse) ProtoMessage() {}
 
 func (x *StatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[2]
+	mi := &file_ipc_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -438,7 +972,7 @@ func (x *StatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StatusResponse.ProtoReflect.Descriptor instead.
 func (*StatusResponse) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{2}
+	return file_ipc_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *StatusResponse) GetState() ProcessState {
@@ -470,7 +1004,7 @@ type SnapshotRequest struct {
 
 func (x *SnapshotRequest) Reset() {
 	*x = SnapshotRequest{}
-	mi := &file_ipc_proto_msgTypes[3]
+	mi := &file_ipc_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -482,7 +1016,7 @@ func (x *SnapshotRequest) String() string {
 func (*SnapshotRequest) ProtoMessage() {}
 
 func (x *SnapshotRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[3]
+	mi := &file_ipc_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -495,7 +1029,7 @@ func (x *SnapshotRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SnapshotRequest.ProtoReflect.Descriptor instead.
 func (*SnapshotRequest) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{3}
+	return file_ipc_proto_rawDescGZIP(), []int{13}
 }
 
 type SnapshotResponse struct {
@@ -508,7 +1042,7 @@ type SnapshotResponse struct {
 
 func (x *SnapshotResponse) Reset() {
 	*x = SnapshotResponse{}
-	mi := &file_ipc_proto_msgTypes[4]
+	mi := &file_ipc_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -520,7 +1054,7 @@ func (x *SnapshotResponse) String() string {
 func (*SnapshotResponse) ProtoMessage() {}
 
 func (x *SnapshotResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[4]
+	mi := &file_ipc_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -533,7 +1067,7 @@ func (x *SnapshotResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SnapshotResponse.ProtoReflect.Descriptor instead.
 func (*SnapshotResponse) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{4}
+	return file_ipc_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *SnapshotResponse) GetSnapshotJson() []byte {
@@ -558,7 +1092,7 @@ type Peer struct {
 
 func (x *Peer) Reset() {
 	*x = Peer{}
-	mi := &file_ipc_proto_msgTypes[5]
+	mi := &file_ipc_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -570,7 +1104,7 @@ func (x *Peer) String() string {
 func (*Peer) ProtoMessage() {}
 
 func (x *Peer) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[5]
+	mi := &file_ipc_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -583,7 +1117,7 @@ func (x *Peer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Peer.ProtoReflect.Descriptor instead.
 func (*Peer) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{5}
+	return file_ipc_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *Peer) GetName() string {
@@ -618,7 +1152,7 @@ type SetPeersRequest struct {
 
 func (x *SetPeersRequest) Reset() {
 	*x = SetPeersRequest{}
-	mi := &file_ipc_proto_msgTypes[6]
+	mi := &file_ipc_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -630,7 +1164,7 @@ func (x *SetPeersRequest) String() string {
 func (*SetPeersRequest) ProtoMessage() {}
 
 func (x *SetPeersRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[6]
+	mi := &file_ipc_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -643,7 +1177,7 @@ func (x *SetPeersRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetPeersRequest.ProtoReflect.Descriptor instead.
 func (*SetPeersRequest) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{6}
+	return file_ipc_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *SetPeersRequest) GetPeers() []*Peer {
@@ -661,7 +1195,7 @@ type SetPeersResponse struct {
 
 func (x *SetPeersResponse) Reset() {
 	*x = SetPeersResponse{}
-	mi := &file_ipc_proto_msgTypes[7]
+	mi := &file_ipc_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -673,7 +1207,7 @@ func (x *SetPeersResponse) String() string {
 func (*SetPeersResponse) ProtoMessage() {}
 
 func (x *SetPeersResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[7]
+	mi := &file_ipc_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -686,7 +1220,7 @@ func (x *SetPeersResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetPeersResponse.ProtoReflect.Descriptor instead.
 func (*SetPeersResponse) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{7}
+	return file_ipc_proto_rawDescGZIP(), []int{17}
 }
 
 type ApplyDesiredRequest struct {
@@ -699,7 +1233,7 @@ type ApplyDesiredRequest struct {
 
 func (x *ApplyDesiredRequest) Reset() {
 	*x = ApplyDesiredRequest{}
-	mi := &file_ipc_proto_msgTypes[8]
+	mi := &file_ipc_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -711,7 +1245,7 @@ func (x *ApplyDesiredRequest) String() string {
 func (*ApplyDesiredRequest) ProtoMessage() {}
 
 func (x *ApplyDesiredRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[8]
+	mi := &file_ipc_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -724,7 +1258,7 @@ func (x *ApplyDesiredRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApplyDesiredRequest.ProtoReflect.Descriptor instead.
 func (*ApplyDesiredRequest) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{8}
+	return file_ipc_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *ApplyDesiredRequest) GetDesiredJson() []byte {
@@ -747,7 +1281,7 @@ type ApplyDesiredResponse struct {
 
 func (x *ApplyDesiredResponse) Reset() {
 	*x = ApplyDesiredResponse{}
-	mi := &file_ipc_proto_msgTypes[9]
+	mi := &file_ipc_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -759,7 +1293,7 @@ func (x *ApplyDesiredResponse) String() string {
 func (*ApplyDesiredResponse) ProtoMessage() {}
 
 func (x *ApplyDesiredResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[9]
+	mi := &file_ipc_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -772,7 +1306,7 @@ func (x *ApplyDesiredResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApplyDesiredResponse.ProtoReflect.Descriptor instead.
 func (*ApplyDesiredResponse) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{9}
+	return file_ipc_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *ApplyDesiredResponse) GetStateJson() []byte {
@@ -813,7 +1347,7 @@ type VPNPeer struct {
 
 func (x *VPNPeer) Reset() {
 	*x = VPNPeer{}
-	mi := &file_ipc_proto_msgTypes[10]
+	mi := &file_ipc_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -825,7 +1359,7 @@ func (x *VPNPeer) String() string {
 func (*VPNPeer) ProtoMessage() {}
 
 func (x *VPNPeer) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[10]
+	mi := &file_ipc_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -838,7 +1372,7 @@ func (x *VPNPeer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VPNPeer.ProtoReflect.Descriptor instead.
 func (*VPNPeer) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{10}
+	return file_ipc_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *VPNPeer) GetLeaseId() string {
@@ -899,7 +1433,7 @@ type InstallVPNPeerRequest struct {
 
 func (x *InstallVPNPeerRequest) Reset() {
 	*x = InstallVPNPeerRequest{}
-	mi := &file_ipc_proto_msgTypes[11]
+	mi := &file_ipc_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -911,7 +1445,7 @@ func (x *InstallVPNPeerRequest) String() string {
 func (*InstallVPNPeerRequest) ProtoMessage() {}
 
 func (x *InstallVPNPeerRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[11]
+	mi := &file_ipc_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -924,7 +1458,7 @@ func (x *InstallVPNPeerRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InstallVPNPeerRequest.ProtoReflect.Descriptor instead.
 func (*InstallVPNPeerRequest) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{11}
+	return file_ipc_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *InstallVPNPeerRequest) GetPeer() *VPNPeer {
@@ -944,7 +1478,7 @@ type InstallVPNPeerResponse struct {
 
 func (x *InstallVPNPeerResponse) Reset() {
 	*x = InstallVPNPeerResponse{}
-	mi := &file_ipc_proto_msgTypes[12]
+	mi := &file_ipc_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -956,7 +1490,7 @@ func (x *InstallVPNPeerResponse) String() string {
 func (*InstallVPNPeerResponse) ProtoMessage() {}
 
 func (x *InstallVPNPeerResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[12]
+	mi := &file_ipc_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -969,7 +1503,7 @@ func (x *InstallVPNPeerResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InstallVPNPeerResponse.ProtoReflect.Descriptor instead.
 func (*InstallVPNPeerResponse) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{12}
+	return file_ipc_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *InstallVPNPeerResponse) GetRefusal() *VPNPeerRefusal {
@@ -989,7 +1523,7 @@ type RemoveVPNPeerRequest struct {
 
 func (x *RemoveVPNPeerRequest) Reset() {
 	*x = RemoveVPNPeerRequest{}
-	mi := &file_ipc_proto_msgTypes[13]
+	mi := &file_ipc_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1001,7 +1535,7 @@ func (x *RemoveVPNPeerRequest) String() string {
 func (*RemoveVPNPeerRequest) ProtoMessage() {}
 
 func (x *RemoveVPNPeerRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[13]
+	mi := &file_ipc_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1014,7 +1548,7 @@ func (x *RemoveVPNPeerRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveVPNPeerRequest.ProtoReflect.Descriptor instead.
 func (*RemoveVPNPeerRequest) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{13}
+	return file_ipc_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *RemoveVPNPeerRequest) GetDataPlane() string {
@@ -1041,7 +1575,7 @@ type RemoveVPNPeerResponse struct {
 
 func (x *RemoveVPNPeerResponse) Reset() {
 	*x = RemoveVPNPeerResponse{}
-	mi := &file_ipc_proto_msgTypes[14]
+	mi := &file_ipc_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1053,7 +1587,7 @@ func (x *RemoveVPNPeerResponse) String() string {
 func (*RemoveVPNPeerResponse) ProtoMessage() {}
 
 func (x *RemoveVPNPeerResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[14]
+	mi := &file_ipc_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1066,7 +1600,7 @@ func (x *RemoveVPNPeerResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveVPNPeerResponse.ProtoReflect.Descriptor instead.
 func (*RemoveVPNPeerResponse) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{14}
+	return file_ipc_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *RemoveVPNPeerResponse) GetRefusal() *VPNPeerRefusal {
@@ -1087,7 +1621,7 @@ type ReconcileVPNPeersRequest struct {
 
 func (x *ReconcileVPNPeersRequest) Reset() {
 	*x = ReconcileVPNPeersRequest{}
-	mi := &file_ipc_proto_msgTypes[15]
+	mi := &file_ipc_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1099,7 +1633,7 @@ func (x *ReconcileVPNPeersRequest) String() string {
 func (*ReconcileVPNPeersRequest) ProtoMessage() {}
 
 func (x *ReconcileVPNPeersRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[15]
+	mi := &file_ipc_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1112,7 +1646,7 @@ func (x *ReconcileVPNPeersRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReconcileVPNPeersRequest.ProtoReflect.Descriptor instead.
 func (*ReconcileVPNPeersRequest) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{15}
+	return file_ipc_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *ReconcileVPNPeersRequest) GetDataPlane() string {
@@ -1139,7 +1673,7 @@ type ReconcileVPNPeersResponse struct {
 
 func (x *ReconcileVPNPeersResponse) Reset() {
 	*x = ReconcileVPNPeersResponse{}
-	mi := &file_ipc_proto_msgTypes[16]
+	mi := &file_ipc_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1151,7 +1685,7 @@ func (x *ReconcileVPNPeersResponse) String() string {
 func (*ReconcileVPNPeersResponse) ProtoMessage() {}
 
 func (x *ReconcileVPNPeersResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[16]
+	mi := &file_ipc_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1164,7 +1698,7 @@ func (x *ReconcileVPNPeersResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReconcileVPNPeersResponse.ProtoReflect.Descriptor instead.
 func (*ReconcileVPNPeersResponse) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{16}
+	return file_ipc_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *ReconcileVPNPeersResponse) GetRefusal() *VPNPeerRefusal {
@@ -1190,7 +1724,7 @@ type RenewVPNPeerRequest struct {
 
 func (x *RenewVPNPeerRequest) Reset() {
 	*x = RenewVPNPeerRequest{}
-	mi := &file_ipc_proto_msgTypes[17]
+	mi := &file_ipc_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1202,7 +1736,7 @@ func (x *RenewVPNPeerRequest) String() string {
 func (*RenewVPNPeerRequest) ProtoMessage() {}
 
 func (x *RenewVPNPeerRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[17]
+	mi := &file_ipc_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1215,7 +1749,7 @@ func (x *RenewVPNPeerRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RenewVPNPeerRequest.ProtoReflect.Descriptor instead.
 func (*RenewVPNPeerRequest) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{17}
+	return file_ipc_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *RenewVPNPeerRequest) GetPublicKey() []byte {
@@ -1256,7 +1790,7 @@ type RenewVPNPeerResponse struct {
 
 func (x *RenewVPNPeerResponse) Reset() {
 	*x = RenewVPNPeerResponse{}
-	mi := &file_ipc_proto_msgTypes[18]
+	mi := &file_ipc_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1268,7 +1802,7 @@ func (x *RenewVPNPeerResponse) String() string {
 func (*RenewVPNPeerResponse) ProtoMessage() {}
 
 func (x *RenewVPNPeerResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[18]
+	mi := &file_ipc_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1281,7 +1815,7 @@ func (x *RenewVPNPeerResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RenewVPNPeerResponse.ProtoReflect.Descriptor instead.
 func (*RenewVPNPeerResponse) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{18}
+	return file_ipc_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *RenewVPNPeerResponse) GetRefusal() *VPNPeerRefusal {
@@ -1303,7 +1837,7 @@ type VPNPeerRefusal struct {
 
 func (x *VPNPeerRefusal) Reset() {
 	*x = VPNPeerRefusal{}
-	mi := &file_ipc_proto_msgTypes[19]
+	mi := &file_ipc_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1315,7 +1849,7 @@ func (x *VPNPeerRefusal) String() string {
 func (*VPNPeerRefusal) ProtoMessage() {}
 
 func (x *VPNPeerRefusal) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[19]
+	mi := &file_ipc_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1328,7 +1862,7 @@ func (x *VPNPeerRefusal) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VPNPeerRefusal.ProtoReflect.Descriptor instead.
 func (*VPNPeerRefusal) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{19}
+	return file_ipc_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *VPNPeerRefusal) GetClass() VPNPeerRefusalClass {
@@ -1370,7 +1904,7 @@ type VIPKey struct {
 
 func (x *VIPKey) Reset() {
 	*x = VIPKey{}
-	mi := &file_ipc_proto_msgTypes[20]
+	mi := &file_ipc_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1382,7 +1916,7 @@ func (x *VIPKey) String() string {
 func (*VIPKey) ProtoMessage() {}
 
 func (x *VIPKey) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[20]
+	mi := &file_ipc_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1395,7 +1929,7 @@ func (x *VIPKey) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VIPKey.ProtoReflect.Descriptor instead.
 func (*VIPKey) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{20}
+	return file_ipc_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *VIPKey) GetProtocol() string {
@@ -1420,7 +1954,7 @@ type LBStatusRequest struct {
 
 func (x *LBStatusRequest) Reset() {
 	*x = LBStatusRequest{}
-	mi := &file_ipc_proto_msgTypes[21]
+	mi := &file_ipc_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1432,7 +1966,7 @@ func (x *LBStatusRequest) String() string {
 func (*LBStatusRequest) ProtoMessage() {}
 
 func (x *LBStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[21]
+	mi := &file_ipc_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1445,7 +1979,7 @@ func (x *LBStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LBStatusRequest.ProtoReflect.Descriptor instead.
 func (*LBStatusRequest) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{21}
+	return file_ipc_proto_rawDescGZIP(), []int{31}
 }
 
 type LBStatusResponse struct {
@@ -1459,7 +1993,7 @@ type LBStatusResponse struct {
 
 func (x *LBStatusResponse) Reset() {
 	*x = LBStatusResponse{}
-	mi := &file_ipc_proto_msgTypes[22]
+	mi := &file_ipc_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1471,7 +2005,7 @@ func (x *LBStatusResponse) String() string {
 func (*LBStatusResponse) ProtoMessage() {}
 
 func (x *LBStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[22]
+	mi := &file_ipc_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1484,7 +2018,7 @@ func (x *LBStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LBStatusResponse.ProtoReflect.Descriptor instead.
 func (*LBStatusResponse) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{22}
+	return file_ipc_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *LBStatusResponse) GetHealthJson() []byte {
@@ -1509,7 +2043,7 @@ type ListVIPsRequest struct {
 
 func (x *ListVIPsRequest) Reset() {
 	*x = ListVIPsRequest{}
-	mi := &file_ipc_proto_msgTypes[23]
+	mi := &file_ipc_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1521,7 +2055,7 @@ func (x *ListVIPsRequest) String() string {
 func (*ListVIPsRequest) ProtoMessage() {}
 
 func (x *ListVIPsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[23]
+	mi := &file_ipc_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1534,7 +2068,7 @@ func (x *ListVIPsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListVIPsRequest.ProtoReflect.Descriptor instead.
 func (*ListVIPsRequest) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{23}
+	return file_ipc_proto_rawDescGZIP(), []int{33}
 }
 
 type ListVIPsResponse struct {
@@ -1548,7 +2082,7 @@ type ListVIPsResponse struct {
 
 func (x *ListVIPsResponse) Reset() {
 	*x = ListVIPsResponse{}
-	mi := &file_ipc_proto_msgTypes[24]
+	mi := &file_ipc_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1560,7 +2094,7 @@ func (x *ListVIPsResponse) String() string {
 func (*ListVIPsResponse) ProtoMessage() {}
 
 func (x *ListVIPsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[24]
+	mi := &file_ipc_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1573,7 +2107,7 @@ func (x *ListVIPsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListVIPsResponse.ProtoReflect.Descriptor instead.
 func (*ListVIPsResponse) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{24}
+	return file_ipc_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *ListVIPsResponse) GetVipsJson() []byte {
@@ -1599,7 +2133,7 @@ type GetVIPRequest struct {
 
 func (x *GetVIPRequest) Reset() {
 	*x = GetVIPRequest{}
-	mi := &file_ipc_proto_msgTypes[25]
+	mi := &file_ipc_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1611,7 +2145,7 @@ func (x *GetVIPRequest) String() string {
 func (*GetVIPRequest) ProtoMessage() {}
 
 func (x *GetVIPRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[25]
+	mi := &file_ipc_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1624,7 +2158,7 @@ func (x *GetVIPRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetVIPRequest.ProtoReflect.Descriptor instead.
 func (*GetVIPRequest) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{25}
+	return file_ipc_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *GetVIPRequest) GetVip() *VIPKey {
@@ -1645,7 +2179,7 @@ type GetVIPResponse struct {
 
 func (x *GetVIPResponse) Reset() {
 	*x = GetVIPResponse{}
-	mi := &file_ipc_proto_msgTypes[26]
+	mi := &file_ipc_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1657,7 +2191,7 @@ func (x *GetVIPResponse) String() string {
 func (*GetVIPResponse) ProtoMessage() {}
 
 func (x *GetVIPResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[26]
+	mi := &file_ipc_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1670,7 +2204,7 @@ func (x *GetVIPResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetVIPResponse.ProtoReflect.Descriptor instead.
 func (*GetVIPResponse) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{26}
+	return file_ipc_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *GetVIPResponse) GetVipJson() []byte {
@@ -1697,7 +2231,7 @@ type AddVIPRequest struct {
 
 func (x *AddVIPRequest) Reset() {
 	*x = AddVIPRequest{}
-	mi := &file_ipc_proto_msgTypes[27]
+	mi := &file_ipc_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1709,7 +2243,7 @@ func (x *AddVIPRequest) String() string {
 func (*AddVIPRequest) ProtoMessage() {}
 
 func (x *AddVIPRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[27]
+	mi := &file_ipc_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1722,7 +2256,7 @@ func (x *AddVIPRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AddVIPRequest.ProtoReflect.Descriptor instead.
 func (*AddVIPRequest) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{27}
+	return file_ipc_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *AddVIPRequest) GetVipJson() []byte {
@@ -1742,7 +2276,7 @@ type AddVIPResponse struct {
 
 func (x *AddVIPResponse) Reset() {
 	*x = AddVIPResponse{}
-	mi := &file_ipc_proto_msgTypes[28]
+	mi := &file_ipc_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1754,7 +2288,7 @@ func (x *AddVIPResponse) String() string {
 func (*AddVIPResponse) ProtoMessage() {}
 
 func (x *AddVIPResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[28]
+	mi := &file_ipc_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1767,7 +2301,7 @@ func (x *AddVIPResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AddVIPResponse.ProtoReflect.Descriptor instead.
 func (*AddVIPResponse) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{28}
+	return file_ipc_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *AddVIPResponse) GetRefusal() *ServiceRefusal {
@@ -1786,7 +2320,7 @@ type RemoveVIPRequest struct {
 
 func (x *RemoveVIPRequest) Reset() {
 	*x = RemoveVIPRequest{}
-	mi := &file_ipc_proto_msgTypes[29]
+	mi := &file_ipc_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1798,7 +2332,7 @@ func (x *RemoveVIPRequest) String() string {
 func (*RemoveVIPRequest) ProtoMessage() {}
 
 func (x *RemoveVIPRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[29]
+	mi := &file_ipc_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1811,7 +2345,7 @@ func (x *RemoveVIPRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveVIPRequest.ProtoReflect.Descriptor instead.
 func (*RemoveVIPRequest) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{29}
+	return file_ipc_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *RemoveVIPRequest) GetVip() *VIPKey {
@@ -1831,7 +2365,7 @@ type RemoveVIPResponse struct {
 
 func (x *RemoveVIPResponse) Reset() {
 	*x = RemoveVIPResponse{}
-	mi := &file_ipc_proto_msgTypes[30]
+	mi := &file_ipc_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1843,7 +2377,7 @@ func (x *RemoveVIPResponse) String() string {
 func (*RemoveVIPResponse) ProtoMessage() {}
 
 func (x *RemoveVIPResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[30]
+	mi := &file_ipc_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1856,7 +2390,7 @@ func (x *RemoveVIPResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveVIPResponse.ProtoReflect.Descriptor instead.
 func (*RemoveVIPResponse) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{30}
+	return file_ipc_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *RemoveVIPResponse) GetRefusal() *ServiceRefusal {
@@ -1877,7 +2411,7 @@ type SetVIPBackendsRequest struct {
 
 func (x *SetVIPBackendsRequest) Reset() {
 	*x = SetVIPBackendsRequest{}
-	mi := &file_ipc_proto_msgTypes[31]
+	mi := &file_ipc_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1889,7 +2423,7 @@ func (x *SetVIPBackendsRequest) String() string {
 func (*SetVIPBackendsRequest) ProtoMessage() {}
 
 func (x *SetVIPBackendsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[31]
+	mi := &file_ipc_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1902,7 +2436,7 @@ func (x *SetVIPBackendsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetVIPBackendsRequest.ProtoReflect.Descriptor instead.
 func (*SetVIPBackendsRequest) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{31}
+	return file_ipc_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *SetVIPBackendsRequest) GetVip() *VIPKey {
@@ -1929,7 +2463,7 @@ type SetVIPBackendsResponse struct {
 
 func (x *SetVIPBackendsResponse) Reset() {
 	*x = SetVIPBackendsResponse{}
-	mi := &file_ipc_proto_msgTypes[32]
+	mi := &file_ipc_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1941,7 +2475,7 @@ func (x *SetVIPBackendsResponse) String() string {
 func (*SetVIPBackendsResponse) ProtoMessage() {}
 
 func (x *SetVIPBackendsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[32]
+	mi := &file_ipc_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1954,7 +2488,7 @@ func (x *SetVIPBackendsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetVIPBackendsResponse.ProtoReflect.Descriptor instead.
 func (*SetVIPBackendsResponse) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{32}
+	return file_ipc_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *SetVIPBackendsResponse) GetRefusal() *ServiceRefusal {
@@ -1972,7 +2506,7 @@ type NAT64StatusRequest struct {
 
 func (x *NAT64StatusRequest) Reset() {
 	*x = NAT64StatusRequest{}
-	mi := &file_ipc_proto_msgTypes[33]
+	mi := &file_ipc_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1984,7 +2518,7 @@ func (x *NAT64StatusRequest) String() string {
 func (*NAT64StatusRequest) ProtoMessage() {}
 
 func (x *NAT64StatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[33]
+	mi := &file_ipc_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1997,7 +2531,7 @@ func (x *NAT64StatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NAT64StatusRequest.ProtoReflect.Descriptor instead.
 func (*NAT64StatusRequest) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{33}
+	return file_ipc_proto_rawDescGZIP(), []int{43}
 }
 
 type NAT64StatusResponse struct {
@@ -2011,7 +2545,7 @@ type NAT64StatusResponse struct {
 
 func (x *NAT64StatusResponse) Reset() {
 	*x = NAT64StatusResponse{}
-	mi := &file_ipc_proto_msgTypes[34]
+	mi := &file_ipc_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2023,7 +2557,7 @@ func (x *NAT64StatusResponse) String() string {
 func (*NAT64StatusResponse) ProtoMessage() {}
 
 func (x *NAT64StatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[34]
+	mi := &file_ipc_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2036,7 +2570,7 @@ func (x *NAT64StatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NAT64StatusResponse.ProtoReflect.Descriptor instead.
 func (*NAT64StatusResponse) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{34}
+	return file_ipc_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *NAT64StatusResponse) GetHealthJson() []byte {
@@ -2064,7 +2598,7 @@ type PerfFlowsRequest struct {
 
 func (x *PerfFlowsRequest) Reset() {
 	*x = PerfFlowsRequest{}
-	mi := &file_ipc_proto_msgTypes[35]
+	mi := &file_ipc_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2076,7 +2610,7 @@ func (x *PerfFlowsRequest) String() string {
 func (*PerfFlowsRequest) ProtoMessage() {}
 
 func (x *PerfFlowsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[35]
+	mi := &file_ipc_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2089,7 +2623,7 @@ func (x *PerfFlowsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PerfFlowsRequest.ProtoReflect.Descriptor instead.
 func (*PerfFlowsRequest) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{35}
+	return file_ipc_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *PerfFlowsRequest) GetBridge() string {
@@ -2124,7 +2658,7 @@ type PerfFlowsResponse struct {
 
 func (x *PerfFlowsResponse) Reset() {
 	*x = PerfFlowsResponse{}
-	mi := &file_ipc_proto_msgTypes[36]
+	mi := &file_ipc_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2136,7 +2670,7 @@ func (x *PerfFlowsResponse) String() string {
 func (*PerfFlowsResponse) ProtoMessage() {}
 
 func (x *PerfFlowsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[36]
+	mi := &file_ipc_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2149,7 +2683,7 @@ func (x *PerfFlowsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PerfFlowsResponse.ProtoReflect.Descriptor instead.
 func (*PerfFlowsResponse) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{36}
+	return file_ipc_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *PerfFlowsResponse) GetResultJson() []byte {
@@ -2175,7 +2709,7 @@ type PerfDatapathRequest struct {
 
 func (x *PerfDatapathRequest) Reset() {
 	*x = PerfDatapathRequest{}
-	mi := &file_ipc_proto_msgTypes[37]
+	mi := &file_ipc_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2187,7 +2721,7 @@ func (x *PerfDatapathRequest) String() string {
 func (*PerfDatapathRequest) ProtoMessage() {}
 
 func (x *PerfDatapathRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[37]
+	mi := &file_ipc_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2200,7 +2734,7 @@ func (x *PerfDatapathRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PerfDatapathRequest.ProtoReflect.Descriptor instead.
 func (*PerfDatapathRequest) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{37}
+	return file_ipc_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *PerfDatapathRequest) GetBridge() string {
@@ -2221,7 +2755,7 @@ type PerfDatapathResponse struct {
 
 func (x *PerfDatapathResponse) Reset() {
 	*x = PerfDatapathResponse{}
-	mi := &file_ipc_proto_msgTypes[38]
+	mi := &file_ipc_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2233,7 +2767,7 @@ func (x *PerfDatapathResponse) String() string {
 func (*PerfDatapathResponse) ProtoMessage() {}
 
 func (x *PerfDatapathResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[38]
+	mi := &file_ipc_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2246,7 +2780,7 @@ func (x *PerfDatapathResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PerfDatapathResponse.ProtoReflect.Descriptor instead.
 func (*PerfDatapathResponse) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{38}
+	return file_ipc_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *PerfDatapathResponse) GetResultJson() []byte {
@@ -2272,7 +2806,7 @@ type PerfConntrackRequest struct {
 
 func (x *PerfConntrackRequest) Reset() {
 	*x = PerfConntrackRequest{}
-	mi := &file_ipc_proto_msgTypes[39]
+	mi := &file_ipc_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2284,7 +2818,7 @@ func (x *PerfConntrackRequest) String() string {
 func (*PerfConntrackRequest) ProtoMessage() {}
 
 func (x *PerfConntrackRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[39]
+	mi := &file_ipc_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2297,7 +2831,7 @@ func (x *PerfConntrackRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PerfConntrackRequest.ProtoReflect.Descriptor instead.
 func (*PerfConntrackRequest) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{39}
+	return file_ipc_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *PerfConntrackRequest) GetZone() int32 {
@@ -2318,7 +2852,7 @@ type PerfConntrackResponse struct {
 
 func (x *PerfConntrackResponse) Reset() {
 	*x = PerfConntrackResponse{}
-	mi := &file_ipc_proto_msgTypes[40]
+	mi := &file_ipc_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2330,7 +2864,7 @@ func (x *PerfConntrackResponse) String() string {
 func (*PerfConntrackResponse) ProtoMessage() {}
 
 func (x *PerfConntrackResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[40]
+	mi := &file_ipc_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2343,7 +2877,7 @@ func (x *PerfConntrackResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PerfConntrackResponse.ProtoReflect.Descriptor instead.
 func (*PerfConntrackResponse) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{40}
+	return file_ipc_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *PerfConntrackResponse) GetResultJson() []byte {
@@ -2374,15 +2908,22 @@ type ServiceRefusal struct {
 	// cause is the wrapped error's text for the classes that carry one.
 	Cause string `protobuf:"bytes,6,opt,name=cause,proto3" json:"cause,omitempty"`
 	// count and max are PERF_INVALID_FLOW_COUNT's fields.
-	Count         int32 `protobuf:"varint,7,opt,name=count,proto3" json:"count,omitempty"`
-	Max           int32 `protobuf:"varint,8,opt,name=max,proto3" json:"max,omitempty"`
+	Count int32 `protobuf:"varint,7,opt,name=count,proto3" json:"count,omitempty"`
+	Max   int32 `protobuf:"varint,8,opt,name=max,proto3" json:"max,omitempty"`
+	// not_configured says, for SERVICE_NOT_ACTIVE, that the child does not
+	// have the service at all, as opposed to a service that is not running.
+	NotConfigured bool `protobuf:"varint,9,opt,name=not_configured,json=notConfigured,proto3" json:"not_configured,omitempty"`
+	// prefix is the refused prefix and anycast_prefix the gateway's anycast
+	// prefix it conflicts with, for BGP_PREFIX_RESERVED.
+	Prefix        string `protobuf:"bytes,10,opt,name=prefix,proto3" json:"prefix,omitempty"`
+	AnycastPrefix string `protobuf:"bytes,11,opt,name=anycast_prefix,json=anycastPrefix,proto3" json:"anycast_prefix,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ServiceRefusal) Reset() {
 	*x = ServiceRefusal{}
-	mi := &file_ipc_proto_msgTypes[41]
+	mi := &file_ipc_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2394,7 +2935,7 @@ func (x *ServiceRefusal) String() string {
 func (*ServiceRefusal) ProtoMessage() {}
 
 func (x *ServiceRefusal) ProtoReflect() protoreflect.Message {
-	mi := &file_ipc_proto_msgTypes[41]
+	mi := &file_ipc_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2407,7 +2948,7 @@ func (x *ServiceRefusal) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ServiceRefusal.ProtoReflect.Descriptor instead.
 func (*ServiceRefusal) Descriptor() ([]byte, []int) {
-	return file_ipc_proto_rawDescGZIP(), []int{41}
+	return file_ipc_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *ServiceRefusal) GetClass() ServiceRefusalClass {
@@ -2466,11 +3007,1288 @@ func (x *ServiceRefusal) GetMax() int32 {
 	return 0
 }
 
+func (x *ServiceRefusal) GetNotConfigured() bool {
+	if x != nil {
+		return x.NotConfigured
+	}
+	return false
+}
+
+func (x *ServiceRefusal) GetPrefix() string {
+	if x != nil {
+		return x.Prefix
+	}
+	return ""
+}
+
+func (x *ServiceRefusal) GetAnycastPrefix() string {
+	if x != nil {
+		return x.AnycastPrefix
+	}
+	return ""
+}
+
+type RoutingProcessRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RoutingProcessRequest) Reset() {
+	*x = RoutingProcessRequest{}
+	mi := &file_ipc_proto_msgTypes[52]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RoutingProcessRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RoutingProcessRequest) ProtoMessage() {}
+
+func (x *RoutingProcessRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_ipc_proto_msgTypes[52]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RoutingProcessRequest.ProtoReflect.Descriptor instead.
+func (*RoutingProcessRequest) Descriptor() ([]byte, []int) {
+	return file_ipc_proto_rawDescGZIP(), []int{52}
+}
+
+// RoutingProcessResponse is the pidfs inode of the routing child's pidfd,
+// which no other process has during the boot. Both fields are zero while no
+// routing child runs.
+type RoutingProcessResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Dev           uint64                 `protobuf:"varint,1,opt,name=dev,proto3" json:"dev,omitempty"`
+	Ino           uint64                 `protobuf:"varint,2,opt,name=ino,proto3" json:"ino,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RoutingProcessResponse) Reset() {
+	*x = RoutingProcessResponse{}
+	mi := &file_ipc_proto_msgTypes[53]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RoutingProcessResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RoutingProcessResponse) ProtoMessage() {}
+
+func (x *RoutingProcessResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_ipc_proto_msgTypes[53]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RoutingProcessResponse.ProtoReflect.Descriptor instead.
+func (*RoutingProcessResponse) Descriptor() ([]byte, []int) {
+	return file_ipc_proto_rawDescGZIP(), []int{53}
+}
+
+func (x *RoutingProcessResponse) GetDev() uint64 {
+	if x != nil {
+		return x.Dev
+	}
+	return 0
+}
+
+func (x *RoutingProcessResponse) GetIno() uint64 {
+	if x != nil {
+		return x.Ino
+	}
+	return 0
+}
+
+// NextHop is a gateway address, an interface, or both.
+type NextHop struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Gateway       string                 `protobuf:"bytes,1,opt,name=gateway,proto3" json:"gateway,omitempty"`
+	Interface     string                 `protobuf:"bytes,2,opt,name=interface,proto3" json:"interface,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *NextHop) Reset() {
+	*x = NextHop{}
+	mi := &file_ipc_proto_msgTypes[54]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *NextHop) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*NextHop) ProtoMessage() {}
+
+func (x *NextHop) ProtoReflect() protoreflect.Message {
+	mi := &file_ipc_proto_msgTypes[54]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use NextHop.ProtoReflect.Descriptor instead.
+func (*NextHop) Descriptor() ([]byte, []int) {
+	return file_ipc_proto_rawDescGZIP(), []int{54}
+}
+
+func (x *NextHop) GetGateway() string {
+	if x != nil {
+		return x.Gateway
+	}
+	return ""
+}
+
+func (x *NextHop) GetInterface() string {
+	if x != nil {
+		return x.Interface
+	}
+	return ""
+}
+
+type Route struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// family is the family of prefix; a request where they differ is refused.
+	Family   AddressFamily `protobuf:"varint,1,opt,name=family,proto3,enum=gatewayd.ipc.v1.AddressFamily" json:"family,omitempty"`
+	Table    uint32        `protobuf:"varint,2,opt,name=table,proto3" json:"table,omitempty"`
+	Prefix   string        `protobuf:"bytes,3,opt,name=prefix,proto3" json:"prefix,omitempty"`
+	NextHops []*NextHop    `protobuf:"bytes,4,rep,name=next_hops,json=nextHops,proto3" json:"next_hops,omitempty"`
+	// internal marks a BGP route of an internal peer.
+	Internal bool `protobuf:"varint,5,opt,name=internal,proto3" json:"internal,omitempty"`
+	// advertised says that the producer advertises prefix to a peer while the
+	// route is installed.
+	Advertised    bool `protobuf:"varint,6,opt,name=advertised,proto3" json:"advertised,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Route) Reset() {
+	*x = Route{}
+	mi := &file_ipc_proto_msgTypes[55]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Route) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Route) ProtoMessage() {}
+
+func (x *Route) ProtoReflect() protoreflect.Message {
+	mi := &file_ipc_proto_msgTypes[55]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Route.ProtoReflect.Descriptor instead.
+func (*Route) Descriptor() ([]byte, []int) {
+	return file_ipc_proto_rawDescGZIP(), []int{55}
+}
+
+func (x *Route) GetFamily() AddressFamily {
+	if x != nil {
+		return x.Family
+	}
+	return AddressFamily_ADDRESS_FAMILY_UNSPECIFIED
+}
+
+func (x *Route) GetTable() uint32 {
+	if x != nil {
+		return x.Table
+	}
+	return 0
+}
+
+func (x *Route) GetPrefix() string {
+	if x != nil {
+		return x.Prefix
+	}
+	return ""
+}
+
+func (x *Route) GetNextHops() []*NextHop {
+	if x != nil {
+		return x.NextHops
+	}
+	return nil
+}
+
+func (x *Route) GetInternal() bool {
+	if x != nil {
+		return x.Internal
+	}
+	return false
+}
+
+func (x *Route) GetAdvertised() bool {
+	if x != nil {
+		return x.Advertised
+	}
+	return false
+}
+
+type RouteKey struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Family        AddressFamily          `protobuf:"varint,1,opt,name=family,proto3,enum=gatewayd.ipc.v1.AddressFamily" json:"family,omitempty"`
+	Table         uint32                 `protobuf:"varint,2,opt,name=table,proto3" json:"table,omitempty"`
+	Prefix        string                 `protobuf:"bytes,3,opt,name=prefix,proto3" json:"prefix,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RouteKey) Reset() {
+	*x = RouteKey{}
+	mi := &file_ipc_proto_msgTypes[56]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RouteKey) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RouteKey) ProtoMessage() {}
+
+func (x *RouteKey) ProtoReflect() protoreflect.Message {
+	mi := &file_ipc_proto_msgTypes[56]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RouteKey.ProtoReflect.Descriptor instead.
+func (*RouteKey) Descriptor() ([]byte, []int) {
+	return file_ipc_proto_rawDescGZIP(), []int{56}
+}
+
+func (x *RouteKey) GetFamily() AddressFamily {
+	if x != nil {
+		return x.Family
+	}
+	return AddressFamily_ADDRESS_FAMILY_UNSPECIFIED
+}
+
+func (x *RouteKey) GetTable() uint32 {
+	if x != nil {
+		return x.Table
+	}
+	return 0
+}
+
+func (x *RouteKey) GetPrefix() string {
+	if x != nil {
+		return x.Prefix
+	}
+	return ""
+}
+
+// RouteRule sends traffic from source, and to destination when it is set,
+// to table.
+type RouteRule struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Priority      uint32                 `protobuf:"varint,1,opt,name=priority,proto3" json:"priority,omitempty"`
+	Table         uint32                 `protobuf:"varint,2,opt,name=table,proto3" json:"table,omitempty"`
+	Source        string                 `protobuf:"bytes,3,opt,name=source,proto3" json:"source,omitempty"`
+	Destination   string                 `protobuf:"bytes,4,opt,name=destination,proto3" json:"destination,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RouteRule) Reset() {
+	*x = RouteRule{}
+	mi := &file_ipc_proto_msgTypes[57]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RouteRule) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RouteRule) ProtoMessage() {}
+
+func (x *RouteRule) ProtoReflect() protoreflect.Message {
+	mi := &file_ipc_proto_msgTypes[57]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RouteRule.ProtoReflect.Descriptor instead.
+func (*RouteRule) Descriptor() ([]byte, []int) {
+	return file_ipc_proto_rawDescGZIP(), []int{57}
+}
+
+func (x *RouteRule) GetPriority() uint32 {
+	if x != nil {
+		return x.Priority
+	}
+	return 0
+}
+
+func (x *RouteRule) GetTable() uint32 {
+	if x != nil {
+		return x.Table
+	}
+	return 0
+}
+
+func (x *RouteRule) GetSource() string {
+	if x != nil {
+		return x.Source
+	}
+	return ""
+}
+
+func (x *RouteRule) GetDestination() string {
+	if x != nil {
+		return x.Destination
+	}
+	return ""
+}
+
+// RouteState is one route rib holds and whether the kernel has it.
+type RouteState struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Producer  string                 `protobuf:"bytes,1,opt,name=producer,proto3" json:"producer,omitempty"`
+	Route     *Route                 `protobuf:"bytes,2,opt,name=route,proto3" json:"route,omitempty"`
+	Installed bool                   `protobuf:"varint,3,opt,name=installed,proto3" json:"installed,omitempty"`
+	// stale marks a route its producer has not sent since it registered.
+	Stale bool `protobuf:"varint,4,opt,name=stale,proto3" json:"stale,omitempty"`
+	// reason says why the route is not installed.
+	Reason        string `protobuf:"bytes,5,opt,name=reason,proto3" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RouteState) Reset() {
+	*x = RouteState{}
+	mi := &file_ipc_proto_msgTypes[58]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RouteState) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RouteState) ProtoMessage() {}
+
+func (x *RouteState) ProtoReflect() protoreflect.Message {
+	mi := &file_ipc_proto_msgTypes[58]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RouteState.ProtoReflect.Descriptor instead.
+func (*RouteState) Descriptor() ([]byte, []int) {
+	return file_ipc_proto_rawDescGZIP(), []int{58}
+}
+
+func (x *RouteState) GetProducer() string {
+	if x != nil {
+		return x.Producer
+	}
+	return ""
+}
+
+func (x *RouteState) GetRoute() *Route {
+	if x != nil {
+		return x.Route
+	}
+	return nil
+}
+
+func (x *RouteState) GetInstalled() bool {
+	if x != nil {
+		return x.Installed
+	}
+	return false
+}
+
+func (x *RouteState) GetStale() bool {
+	if x != nil {
+		return x.Stale
+	}
+	return false
+}
+
+func (x *RouteState) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+type RegisterRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RegisterRequest) Reset() {
+	*x = RegisterRequest{}
+	mi := &file_ipc_proto_msgTypes[59]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RegisterRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RegisterRequest) ProtoMessage() {}
+
+func (x *RegisterRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_ipc_proto_msgTypes[59]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RegisterRequest.ProtoReflect.Descriptor instead.
+func (*RegisterRequest) Descriptor() ([]byte, []int) {
+	return file_ipc_proto_rawDescGZIP(), []int{59}
+}
+
+type RegisterResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// preserved are the families whose kernel routes behind the prefixes the
+	// producer had advertised stayed untouched since its loss. It is empty for
+	// a producer that did not send originated at its last EndOfSync.
+	Preserved []AddressFamily `protobuf:"varint,1,rep,packed,name=preserved,proto3,enum=gatewayd.ipc.v1.AddressFamily" json:"preserved,omitempty"`
+	// deadline_boottime_nano is the CLOCK_BOOTTIME instant in nanoseconds by
+	// which the producer has to send EndOfSync.
+	DeadlineBoottimeNano int64 `protobuf:"varint,2,opt,name=deadline_boottime_nano,json=deadlineBoottimeNano,proto3" json:"deadline_boottime_nano,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
+}
+
+func (x *RegisterResponse) Reset() {
+	*x = RegisterResponse{}
+	mi := &file_ipc_proto_msgTypes[60]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RegisterResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RegisterResponse) ProtoMessage() {}
+
+func (x *RegisterResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_ipc_proto_msgTypes[60]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RegisterResponse.ProtoReflect.Descriptor instead.
+func (*RegisterResponse) Descriptor() ([]byte, []int) {
+	return file_ipc_proto_rawDescGZIP(), []int{60}
+}
+
+func (x *RegisterResponse) GetPreserved() []AddressFamily {
+	if x != nil {
+		return x.Preserved
+	}
+	return nil
+}
+
+func (x *RegisterResponse) GetDeadlineBoottimeNano() int64 {
+	if x != nil {
+		return x.DeadlineBoottimeNano
+	}
+	return 0
+}
+
+type SyncRoutesRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Table         uint32                 `protobuf:"varint,1,opt,name=table,proto3" json:"table,omitempty"`
+	Routes        []*Route               `protobuf:"bytes,2,rep,name=routes,proto3" json:"routes,omitempty"`
+	Rules         []*RouteRule           `protobuf:"bytes,3,rep,name=rules,proto3" json:"rules,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SyncRoutesRequest) Reset() {
+	*x = SyncRoutesRequest{}
+	mi := &file_ipc_proto_msgTypes[61]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SyncRoutesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SyncRoutesRequest) ProtoMessage() {}
+
+func (x *SyncRoutesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_ipc_proto_msgTypes[61]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SyncRoutesRequest.ProtoReflect.Descriptor instead.
+func (*SyncRoutesRequest) Descriptor() ([]byte, []int) {
+	return file_ipc_proto_rawDescGZIP(), []int{61}
+}
+
+func (x *SyncRoutesRequest) GetTable() uint32 {
+	if x != nil {
+		return x.Table
+	}
+	return 0
+}
+
+func (x *SyncRoutesRequest) GetRoutes() []*Route {
+	if x != nil {
+		return x.Routes
+	}
+	return nil
+}
+
+func (x *SyncRoutesRequest) GetRules() []*RouteRule {
+	if x != nil {
+		return x.Rules
+	}
+	return nil
+}
+
+type SyncRoutesResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// not_installed are the routes of the request the kernel does not have.
+	NotInstalled  []*RouteState `protobuf:"bytes,1,rep,name=not_installed,json=notInstalled,proto3" json:"not_installed,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SyncRoutesResponse) Reset() {
+	*x = SyncRoutesResponse{}
+	mi := &file_ipc_proto_msgTypes[62]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SyncRoutesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SyncRoutesResponse) ProtoMessage() {}
+
+func (x *SyncRoutesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_ipc_proto_msgTypes[62]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SyncRoutesResponse.ProtoReflect.Descriptor instead.
+func (*SyncRoutesResponse) Descriptor() ([]byte, []int) {
+	return file_ipc_proto_rawDescGZIP(), []int{62}
+}
+
+func (x *SyncRoutesResponse) GetNotInstalled() []*RouteState {
+	if x != nil {
+		return x.NotInstalled
+	}
+	return nil
+}
+
+type AddRoutesRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Routes        []*Route               `protobuf:"bytes,1,rep,name=routes,proto3" json:"routes,omitempty"`
+	Rules         []*RouteRule           `protobuf:"bytes,2,rep,name=rules,proto3" json:"rules,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AddRoutesRequest) Reset() {
+	*x = AddRoutesRequest{}
+	mi := &file_ipc_proto_msgTypes[63]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AddRoutesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AddRoutesRequest) ProtoMessage() {}
+
+func (x *AddRoutesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_ipc_proto_msgTypes[63]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AddRoutesRequest.ProtoReflect.Descriptor instead.
+func (*AddRoutesRequest) Descriptor() ([]byte, []int) {
+	return file_ipc_proto_rawDescGZIP(), []int{63}
+}
+
+func (x *AddRoutesRequest) GetRoutes() []*Route {
+	if x != nil {
+		return x.Routes
+	}
+	return nil
+}
+
+func (x *AddRoutesRequest) GetRules() []*RouteRule {
+	if x != nil {
+		return x.Rules
+	}
+	return nil
+}
+
+type AddRoutesResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// not_installed are the routes of the request the kernel does not have.
+	NotInstalled  []*RouteState `protobuf:"bytes,1,rep,name=not_installed,json=notInstalled,proto3" json:"not_installed,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AddRoutesResponse) Reset() {
+	*x = AddRoutesResponse{}
+	mi := &file_ipc_proto_msgTypes[64]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AddRoutesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AddRoutesResponse) ProtoMessage() {}
+
+func (x *AddRoutesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_ipc_proto_msgTypes[64]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AddRoutesResponse.ProtoReflect.Descriptor instead.
+func (*AddRoutesResponse) Descriptor() ([]byte, []int) {
+	return file_ipc_proto_rawDescGZIP(), []int{64}
+}
+
+func (x *AddRoutesResponse) GetNotInstalled() []*RouteState {
+	if x != nil {
+		return x.NotInstalled
+	}
+	return nil
+}
+
+type WithdrawRoutesRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Routes        []*RouteKey            `protobuf:"bytes,1,rep,name=routes,proto3" json:"routes,omitempty"`
+	Rules         []*RouteRule           `protobuf:"bytes,2,rep,name=rules,proto3" json:"rules,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WithdrawRoutesRequest) Reset() {
+	*x = WithdrawRoutesRequest{}
+	mi := &file_ipc_proto_msgTypes[65]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WithdrawRoutesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WithdrawRoutesRequest) ProtoMessage() {}
+
+func (x *WithdrawRoutesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_ipc_proto_msgTypes[65]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WithdrawRoutesRequest.ProtoReflect.Descriptor instead.
+func (*WithdrawRoutesRequest) Descriptor() ([]byte, []int) {
+	return file_ipc_proto_rawDescGZIP(), []int{65}
+}
+
+func (x *WithdrawRoutesRequest) GetRoutes() []*RouteKey {
+	if x != nil {
+		return x.Routes
+	}
+	return nil
+}
+
+func (x *WithdrawRoutesRequest) GetRules() []*RouteRule {
+	if x != nil {
+		return x.Rules
+	}
+	return nil
+}
+
+type WithdrawRoutesResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WithdrawRoutesResponse) Reset() {
+	*x = WithdrawRoutesResponse{}
+	mi := &file_ipc_proto_msgTypes[66]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WithdrawRoutesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WithdrawRoutesResponse) ProtoMessage() {}
+
+func (x *WithdrawRoutesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_ipc_proto_msgTypes[66]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WithdrawRoutesResponse.ProtoReflect.Descriptor instead.
+func (*WithdrawRoutesResponse) Descriptor() ([]byte, []int) {
+	return file_ipc_proto_rawDescGZIP(), []int{66}
+}
+
+type EndOfSyncRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// originated are the prefixes the producer advertises without a route of
+	// its own. Absent, no family of the producer is preserved after its loss.
+	// The producer sends EndOfSync again when the set changes: before it
+	// advertises a new prefix, and after it has withdrawn an old one.
+	Originated    *OriginatedPrefixes `protobuf:"bytes,1,opt,name=originated,proto3" json:"originated,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EndOfSyncRequest) Reset() {
+	*x = EndOfSyncRequest{}
+	mi := &file_ipc_proto_msgTypes[67]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EndOfSyncRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EndOfSyncRequest) ProtoMessage() {}
+
+func (x *EndOfSyncRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_ipc_proto_msgTypes[67]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EndOfSyncRequest.ProtoReflect.Descriptor instead.
+func (*EndOfSyncRequest) Descriptor() ([]byte, []int) {
+	return file_ipc_proto_rawDescGZIP(), []int{67}
+}
+
+func (x *EndOfSyncRequest) GetOriginated() *OriginatedPrefixes {
+	if x != nil {
+		return x.Originated
+	}
+	return nil
+}
+
+type OriginatedPrefixes struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Prefixes      []string               `protobuf:"bytes,1,rep,name=prefixes,proto3" json:"prefixes,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *OriginatedPrefixes) Reset() {
+	*x = OriginatedPrefixes{}
+	mi := &file_ipc_proto_msgTypes[68]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OriginatedPrefixes) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OriginatedPrefixes) ProtoMessage() {}
+
+func (x *OriginatedPrefixes) ProtoReflect() protoreflect.Message {
+	mi := &file_ipc_proto_msgTypes[68]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use OriginatedPrefixes.ProtoReflect.Descriptor instead.
+func (*OriginatedPrefixes) Descriptor() ([]byte, []int) {
+	return file_ipc_proto_rawDescGZIP(), []int{68}
+}
+
+func (x *OriginatedPrefixes) GetPrefixes() []string {
+	if x != nil {
+		return x.Prefixes
+	}
+	return nil
+}
+
+type EndOfSyncResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EndOfSyncResponse) Reset() {
+	*x = EndOfSyncResponse{}
+	mi := &file_ipc_proto_msgTypes[69]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EndOfSyncResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EndOfSyncResponse) ProtoMessage() {}
+
+func (x *EndOfSyncResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_ipc_proto_msgTypes[69]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EndOfSyncResponse.ProtoReflect.Descriptor instead.
+func (*EndOfSyncResponse) Descriptor() ([]byte, []int) {
+	return file_ipc_proto_rawDescGZIP(), []int{69}
+}
+
+type WatchInstalledRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WatchInstalledRequest) Reset() {
+	*x = WatchInstalledRequest{}
+	mi := &file_ipc_proto_msgTypes[70]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WatchInstalledRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WatchInstalledRequest) ProtoMessage() {}
+
+func (x *WatchInstalledRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_ipc_proto_msgTypes[70]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WatchInstalledRequest.ProtoReflect.Descriptor instead.
+func (*WatchInstalledRequest) Descriptor() ([]byte, []int) {
+	return file_ipc_proto_rawDescGZIP(), []int{70}
+}
+
+type SnapshotEnd struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SnapshotEnd) Reset() {
+	*x = SnapshotEnd{}
+	mi := &file_ipc_proto_msgTypes[71]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SnapshotEnd) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SnapshotEnd) ProtoMessage() {}
+
+func (x *SnapshotEnd) ProtoReflect() protoreflect.Message {
+	mi := &file_ipc_proto_msgTypes[71]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SnapshotEnd.ProtoReflect.Descriptor instead.
+func (*SnapshotEnd) Descriptor() ([]byte, []int) {
+	return file_ipc_proto_rawDescGZIP(), []int{71}
+}
+
+type WatchInstalledResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// sequence numbers the messages of one stream without gaps.
+	Sequence uint64 `protobuf:"varint,1,opt,name=sequence,proto3" json:"sequence,omitempty"`
+	// Types that are valid to be assigned to Event:
+	//
+	//	*WatchInstalledResponse_Route
+	//	*WatchInstalledResponse_SnapshotEnd
+	//	*WatchInstalledResponse_Removed
+	//	*WatchInstalledResponse_PreservedLost
+	Event         isWatchInstalledResponse_Event `protobuf_oneof:"event"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WatchInstalledResponse) Reset() {
+	*x = WatchInstalledResponse{}
+	mi := &file_ipc_proto_msgTypes[72]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WatchInstalledResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WatchInstalledResponse) ProtoMessage() {}
+
+func (x *WatchInstalledResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_ipc_proto_msgTypes[72]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WatchInstalledResponse.ProtoReflect.Descriptor instead.
+func (*WatchInstalledResponse) Descriptor() ([]byte, []int) {
+	return file_ipc_proto_rawDescGZIP(), []int{72}
+}
+
+func (x *WatchInstalledResponse) GetSequence() uint64 {
+	if x != nil {
+		return x.Sequence
+	}
+	return 0
+}
+
+func (x *WatchInstalledResponse) GetEvent() isWatchInstalledResponse_Event {
+	if x != nil {
+		return x.Event
+	}
+	return nil
+}
+
+func (x *WatchInstalledResponse) GetRoute() *RouteState {
+	if x != nil {
+		if x, ok := x.Event.(*WatchInstalledResponse_Route); ok {
+			return x.Route
+		}
+	}
+	return nil
+}
+
+func (x *WatchInstalledResponse) GetSnapshotEnd() *SnapshotEnd {
+	if x != nil {
+		if x, ok := x.Event.(*WatchInstalledResponse_SnapshotEnd); ok {
+			return x.SnapshotEnd
+		}
+	}
+	return nil
+}
+
+func (x *WatchInstalledResponse) GetRemoved() *RouteKey {
+	if x != nil {
+		if x, ok := x.Event.(*WatchInstalledResponse_Removed); ok {
+			return x.Removed
+		}
+	}
+	return nil
+}
+
+func (x *WatchInstalledResponse) GetPreservedLost() AddressFamily {
+	if x != nil {
+		if x, ok := x.Event.(*WatchInstalledResponse_PreservedLost); ok {
+			return x.PreservedLost
+		}
+	}
+	return AddressFamily_ADDRESS_FAMILY_UNSPECIFIED
+}
+
+type isWatchInstalledResponse_Event interface {
+	isWatchInstalledResponse_Event()
+}
+
+type WatchInstalledResponse_Route struct {
+	// route is a route of the snapshot, or one whose state changed.
+	Route *RouteState `protobuf:"bytes,2,opt,name=route,proto3,oneof"`
+}
+
+type WatchInstalledResponse_SnapshotEnd struct {
+	// snapshot_end follows the last route of the snapshot.
+	SnapshotEnd *SnapshotEnd `protobuf:"bytes,3,opt,name=snapshot_end,json=snapshotEnd,proto3,oneof"`
+}
+
+type WatchInstalledResponse_Removed struct {
+	// removed is a route rib no longer holds.
+	Removed *RouteKey `protobuf:"bytes,4,opt,name=removed,proto3,oneof"`
+}
+
+type WatchInstalledResponse_PreservedLost struct {
+	// preserved_lost is a family of RegisterResponse.preserved whose kernel
+	// routes changed since. It is sent once and never taken back.
+	PreservedLost AddressFamily `protobuf:"varint,5,opt,name=preserved_lost,json=preservedLost,proto3,enum=gatewayd.ipc.v1.AddressFamily,oneof"`
+}
+
+func (*WatchInstalledResponse_Route) isWatchInstalledResponse_Event() {}
+
+func (*WatchInstalledResponse_SnapshotEnd) isWatchInstalledResponse_Event() {}
+
+func (*WatchInstalledResponse_Removed) isWatchInstalledResponse_Event() {}
+
+func (*WatchInstalledResponse_PreservedLost) isWatchInstalledResponse_Event() {}
+
+type ListRoutesRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListRoutesRequest) Reset() {
+	*x = ListRoutesRequest{}
+	mi := &file_ipc_proto_msgTypes[73]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListRoutesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListRoutesRequest) ProtoMessage() {}
+
+func (x *ListRoutesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_ipc_proto_msgTypes[73]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListRoutesRequest.ProtoReflect.Descriptor instead.
+func (*ListRoutesRequest) Descriptor() ([]byte, []int) {
+	return file_ipc_proto_rawDescGZIP(), []int{73}
+}
+
+type ListRoutesResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Routes        []*RouteState          `protobuf:"bytes,1,rep,name=routes,proto3" json:"routes,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListRoutesResponse) Reset() {
+	*x = ListRoutesResponse{}
+	mi := &file_ipc_proto_msgTypes[74]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListRoutesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListRoutesResponse) ProtoMessage() {}
+
+func (x *ListRoutesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_ipc_proto_msgTypes[74]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListRoutesResponse.ProtoReflect.Descriptor instead.
+func (*ListRoutesResponse) Descriptor() ([]byte, []int) {
+	return file_ipc_proto_rawDescGZIP(), []int{74}
+}
+
+func (x *ListRoutesResponse) GetRoutes() []*RouteState {
+	if x != nil {
+		return x.Routes
+	}
+	return nil
+}
+
 var File_ipc_proto protoreflect.FileDescriptor
 
 const file_ipc_proto_rawDesc = "" +
 	"\n" +
-	"\tipc.proto\x12\x0fgatewayd.ipc.v1\"\x0f\n" +
+	"\tipc.proto\x12\x0fgatewayd.ipc.v1\"\x12\n" +
+	"\x10BGPStatusRequest\"o\n" +
+	"\x11BGPStatusResponse\x12\x1f\n" +
+	"\vstatus_json\x18\x01 \x01(\fR\n" +
+	"statusJson\x129\n" +
+	"\arefusal\x18\x02 \x01(\v2\x1f.gatewayd.ipc.v1.ServiceRefusalR\arefusal\"\x11\n" +
+	"\x0fBGPPeersRequest\"l\n" +
+	"\x10BGPPeersResponse\x12\x1d\n" +
+	"\n" +
+	"peers_json\x18\x01 \x01(\fR\tpeersJson\x129\n" +
+	"\arefusal\x18\x02 \x01(\v2\x1f.gatewayd.ipc.v1.ServiceRefusalR\arefusal\"\x14\n" +
+	"\x12BGPPrefixesRequest\"o\n" +
+	"\x13BGPPrefixesResponse\x12\x1d\n" +
+	"\n" +
+	"paths_json\x18\x01 \x01(\fR\tpathsJson\x129\n" +
+	"\arefusal\x18\x02 \x01(\v2\x1f.gatewayd.ipc.v1.ServiceRefusalR\arefusal\"G\n" +
+	"\x12BGPAnnounceRequest\x12\x16\n" +
+	"\x06prefix\x18\x01 \x01(\tR\x06prefix\x12\x19\n" +
+	"\bnext_hop\x18\x02 \x01(\tR\anextHop\"P\n" +
+	"\x13BGPAnnounceResponse\x129\n" +
+	"\arefusal\x18\x01 \x01(\v2\x1f.gatewayd.ipc.v1.ServiceRefusalR\arefusal\",\n" +
+	"\x12BGPWithdrawRequest\x12\x16\n" +
+	"\x06prefix\x18\x01 \x01(\tR\x06prefix\"P\n" +
+	"\x13BGPWithdrawResponse\x129\n" +
+	"\arefusal\x18\x01 \x01(\v2\x1f.gatewayd.ipc.v1.ServiceRefusalR\arefusal\"\x0f\n" +
 	"\rStatusRequest\"x\n" +
 	"\rServiceStatus\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x16\n" +
@@ -2592,7 +4410,7 @@ const file_ipc_proto_rawDesc = "" +
 	"\x15PerfConntrackResponse\x12\x1f\n" +
 	"\vresult_json\x18\x01 \x01(\fR\n" +
 	"resultJson\x129\n" +
-	"\arefusal\x18\x02 \x01(\v2\x1f.gatewayd.ipc.v1.ServiceRefusalR\arefusal\"\xf2\x01\n" +
+	"\arefusal\x18\x02 \x01(\v2\x1f.gatewayd.ipc.v1.ServiceRefusalR\arefusal\"\xd8\x02\n" +
 	"\x0eServiceRefusal\x12:\n" +
 	"\x05class\x18\x01 \x01(\x0e2$.gatewayd.ipc.v1.ServiceRefusalClassR\x05class\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage\x12\x18\n" +
@@ -2601,7 +4419,81 @@ const file_ipc_proto_rawDesc = "" +
 	"\x06bridge\x18\x05 \x01(\tR\x06bridge\x12\x14\n" +
 	"\x05cause\x18\x06 \x01(\tR\x05cause\x12\x14\n" +
 	"\x05count\x18\a \x01(\x05R\x05count\x12\x10\n" +
-	"\x03max\x18\b \x01(\x05R\x03max*\xd4\x01\n" +
+	"\x03max\x18\b \x01(\x05R\x03max\x12%\n" +
+	"\x0enot_configured\x18\t \x01(\bR\rnotConfigured\x12\x16\n" +
+	"\x06prefix\x18\n" +
+	" \x01(\tR\x06prefix\x12%\n" +
+	"\x0eanycast_prefix\x18\v \x01(\tR\ranycastPrefix\"\x17\n" +
+	"\x15RoutingProcessRequest\"<\n" +
+	"\x16RoutingProcessResponse\x12\x10\n" +
+	"\x03dev\x18\x01 \x01(\x04R\x03dev\x12\x10\n" +
+	"\x03ino\x18\x02 \x01(\x04R\x03ino\"A\n" +
+	"\aNextHop\x12\x18\n" +
+	"\agateway\x18\x01 \x01(\tR\agateway\x12\x1c\n" +
+	"\tinterface\x18\x02 \x01(\tR\tinterface\"\xe0\x01\n" +
+	"\x05Route\x126\n" +
+	"\x06family\x18\x01 \x01(\x0e2\x1e.gatewayd.ipc.v1.AddressFamilyR\x06family\x12\x14\n" +
+	"\x05table\x18\x02 \x01(\rR\x05table\x12\x16\n" +
+	"\x06prefix\x18\x03 \x01(\tR\x06prefix\x125\n" +
+	"\tnext_hops\x18\x04 \x03(\v2\x18.gatewayd.ipc.v1.NextHopR\bnextHops\x12\x1a\n" +
+	"\binternal\x18\x05 \x01(\bR\binternal\x12\x1e\n" +
+	"\n" +
+	"advertised\x18\x06 \x01(\bR\n" +
+	"advertised\"p\n" +
+	"\bRouteKey\x126\n" +
+	"\x06family\x18\x01 \x01(\x0e2\x1e.gatewayd.ipc.v1.AddressFamilyR\x06family\x12\x14\n" +
+	"\x05table\x18\x02 \x01(\rR\x05table\x12\x16\n" +
+	"\x06prefix\x18\x03 \x01(\tR\x06prefix\"w\n" +
+	"\tRouteRule\x12\x1a\n" +
+	"\bpriority\x18\x01 \x01(\rR\bpriority\x12\x14\n" +
+	"\x05table\x18\x02 \x01(\rR\x05table\x12\x16\n" +
+	"\x06source\x18\x03 \x01(\tR\x06source\x12 \n" +
+	"\vdestination\x18\x04 \x01(\tR\vdestination\"\xa2\x01\n" +
+	"\n" +
+	"RouteState\x12\x1a\n" +
+	"\bproducer\x18\x01 \x01(\tR\bproducer\x12,\n" +
+	"\x05route\x18\x02 \x01(\v2\x16.gatewayd.ipc.v1.RouteR\x05route\x12\x1c\n" +
+	"\tinstalled\x18\x03 \x01(\bR\tinstalled\x12\x14\n" +
+	"\x05stale\x18\x04 \x01(\bR\x05stale\x12\x16\n" +
+	"\x06reason\x18\x05 \x01(\tR\x06reason\"\x11\n" +
+	"\x0fRegisterRequest\"\x86\x01\n" +
+	"\x10RegisterResponse\x12<\n" +
+	"\tpreserved\x18\x01 \x03(\x0e2\x1e.gatewayd.ipc.v1.AddressFamilyR\tpreserved\x124\n" +
+	"\x16deadline_boottime_nano\x18\x02 \x01(\x03R\x14deadlineBoottimeNano\"\x8b\x01\n" +
+	"\x11SyncRoutesRequest\x12\x14\n" +
+	"\x05table\x18\x01 \x01(\rR\x05table\x12.\n" +
+	"\x06routes\x18\x02 \x03(\v2\x16.gatewayd.ipc.v1.RouteR\x06routes\x120\n" +
+	"\x05rules\x18\x03 \x03(\v2\x1a.gatewayd.ipc.v1.RouteRuleR\x05rules\"V\n" +
+	"\x12SyncRoutesResponse\x12@\n" +
+	"\rnot_installed\x18\x01 \x03(\v2\x1b.gatewayd.ipc.v1.RouteStateR\fnotInstalled\"t\n" +
+	"\x10AddRoutesRequest\x12.\n" +
+	"\x06routes\x18\x01 \x03(\v2\x16.gatewayd.ipc.v1.RouteR\x06routes\x120\n" +
+	"\x05rules\x18\x02 \x03(\v2\x1a.gatewayd.ipc.v1.RouteRuleR\x05rules\"U\n" +
+	"\x11AddRoutesResponse\x12@\n" +
+	"\rnot_installed\x18\x01 \x03(\v2\x1b.gatewayd.ipc.v1.RouteStateR\fnotInstalled\"|\n" +
+	"\x15WithdrawRoutesRequest\x121\n" +
+	"\x06routes\x18\x01 \x03(\v2\x19.gatewayd.ipc.v1.RouteKeyR\x06routes\x120\n" +
+	"\x05rules\x18\x02 \x03(\v2\x1a.gatewayd.ipc.v1.RouteRuleR\x05rules\"\x18\n" +
+	"\x16WithdrawRoutesResponse\"W\n" +
+	"\x10EndOfSyncRequest\x12C\n" +
+	"\n" +
+	"originated\x18\x01 \x01(\v2#.gatewayd.ipc.v1.OriginatedPrefixesR\n" +
+	"originated\"0\n" +
+	"\x12OriginatedPrefixes\x12\x1a\n" +
+	"\bprefixes\x18\x01 \x03(\tR\bprefixes\"\x13\n" +
+	"\x11EndOfSyncResponse\"\x17\n" +
+	"\x15WatchInstalledRequest\"\r\n" +
+	"\vSnapshotEnd\"\xb5\x02\n" +
+	"\x16WatchInstalledResponse\x12\x1a\n" +
+	"\bsequence\x18\x01 \x01(\x04R\bsequence\x123\n" +
+	"\x05route\x18\x02 \x01(\v2\x1b.gatewayd.ipc.v1.RouteStateH\x00R\x05route\x12A\n" +
+	"\fsnapshot_end\x18\x03 \x01(\v2\x1c.gatewayd.ipc.v1.SnapshotEndH\x00R\vsnapshotEnd\x125\n" +
+	"\aremoved\x18\x04 \x01(\v2\x19.gatewayd.ipc.v1.RouteKeyH\x00R\aremoved\x12G\n" +
+	"\x0epreserved_lost\x18\x05 \x01(\x0e2\x1e.gatewayd.ipc.v1.AddressFamilyH\x00R\rpreservedLostB\a\n" +
+	"\x05event\"\x13\n" +
+	"\x11ListRoutesRequest\"I\n" +
+	"\x12ListRoutesResponse\x123\n" +
+	"\x06routes\x18\x01 \x03(\v2\x1b.gatewayd.ipc.v1.RouteStateR\x06routes*\xd4\x01\n" +
 	"\fProcessState\x12\x1d\n" +
 	"\x19PROCESS_STATE_UNSPECIFIED\x10\x00\x12\x1e\n" +
 	"\x1aPROCESS_STATE_INITIALIZING\x10\x01\x12\x19\n" +
@@ -2617,7 +4509,7 @@ const file_ipc_proto_rawDesc = "" +
 	"$VPN_PEER_REFUSAL_CLASS_PEER_CONFLICT\x10\x03\x12&\n" +
 	"\"VPN_PEER_REFUSAL_CLASS_NOT_STARTED\x10\x04\x12*\n" +
 	"&VPN_PEER_REFUSAL_CLASS_LEASE_NOT_FOUND\x10\x05\x12&\n" +
-	"\"VPN_PEER_REFUSAL_CLASS_UNAVAILABLE\x10\x06*\xc3\a\n" +
+	"\"VPN_PEER_REFUSAL_CLASS_UNAVAILABLE\x10\x06*\xd7\t\n" +
 	"\x13ServiceRefusalClass\x12%\n" +
 	"!SERVICE_REFUSAL_CLASS_UNSPECIFIED\x10\x00\x12,\n" +
 	"(SERVICE_REFUSAL_CLASS_SERVICE_NOT_ACTIVE\x10\x01\x12(\n" +
@@ -2639,7 +4531,17 @@ const file_ipc_proto_rawDesc = "" +
 	"-SERVICE_REFUSAL_CLASS_PERF_INVALID_FLOW_COUNT\x10\x10\x121\n" +
 	"-SERVICE_REFUSAL_CLASS_PERF_BRIDGE_UNAVAILABLE\x10\x11\x122\n" +
 	".SERVICE_REFUSAL_CLASS_PERF_NO_BRIDGE_AVAILABLE\x10\x12\x121\n" +
-	"-SERVICE_REFUSAL_CLASS_PERF_APPCTL_UNAVAILABLE\x10\x132\x84\x02\n" +
+	"-SERVICE_REFUSAL_CLASS_PERF_APPCTL_UNAVAILABLE\x10\x13\x12,\n" +
+	"(SERVICE_REFUSAL_CLASS_BGP_NOT_CONFIGURED\x10\x14\x12-\n" +
+	")SERVICE_REFUSAL_CLASS_BGP_SPEAKER_STOPPED\x10\x15\x12,\n" +
+	"(SERVICE_REFUSAL_CLASS_BGP_INVALID_PREFIX\x10\x16\x12-\n" +
+	")SERVICE_REFUSAL_CLASS_BGP_PREFIX_RESERVED\x10\x17\x12+\n" +
+	"'SERVICE_REFUSAL_CLASS_LB_BACKEND_FAMILY\x10\x18\x12+\n" +
+	"'SERVICE_REFUSAL_CLASS_LB_BACKEND_IN_USE\x10\x19*a\n" +
+	"\rAddressFamily\x12\x1e\n" +
+	"\x1aADDRESS_FAMILY_UNSPECIFIED\x10\x00\x12\x17\n" +
+	"\x13ADDRESS_FAMILY_IPV4\x10\x01\x12\x17\n" +
+	"\x13ADDRESS_FAMILY_IPV6\x10\x022\x84\x02\n" +
 	"\x15ProcessControlService\x12I\n" +
 	"\x06Status\x12\x1e.gatewayd.ipc.v1.StatusRequest\x1a\x1f.gatewayd.ipc.v1.StatusResponse\x12O\n" +
 	"\bSnapshot\x12 .gatewayd.ipc.v1.SnapshotRequest\x1a!.gatewayd.ipc.v1.SnapshotResponse\x12O\n" +
@@ -2650,7 +4552,7 @@ const file_ipc_proto_rawDesc = "" +
 	"\x0eInstallVPNPeer\x12&.gatewayd.ipc.v1.InstallVPNPeerRequest\x1a'.gatewayd.ipc.v1.InstallVPNPeerResponse\x12^\n" +
 	"\rRemoveVPNPeer\x12%.gatewayd.ipc.v1.RemoveVPNPeerRequest\x1a&.gatewayd.ipc.v1.RemoveVPNPeerResponse\x12j\n" +
 	"\x11ReconcileVPNPeers\x12).gatewayd.ipc.v1.ReconcileVPNPeersRequest\x1a*.gatewayd.ipc.v1.ReconcileVPNPeersResponse\x12[\n" +
-	"\fRenewVPNPeer\x12$.gatewayd.ipc.v1.RenewVPNPeerRequest\x1a%.gatewayd.ipc.v1.RenewVPNPeerResponse2\xf2\x06\n" +
+	"\fRenewVPNPeer\x12$.gatewayd.ipc.v1.RenewVPNPeerRequest\x1a%.gatewayd.ipc.v1.RenewVPNPeerResponse2\x8c\v\n" +
 	"\x16GatewayServicesService\x12O\n" +
 	"\bLBStatus\x12 .gatewayd.ipc.v1.LBStatusRequest\x1a!.gatewayd.ipc.v1.LBStatusResponse\x12O\n" +
 	"\bListVIPs\x12 .gatewayd.ipc.v1.ListVIPsRequest\x1a!.gatewayd.ipc.v1.ListVIPsResponse\x12I\n" +
@@ -2661,7 +4563,23 @@ const file_ipc_proto_rawDesc = "" +
 	"\vNAT64Status\x12#.gatewayd.ipc.v1.NAT64StatusRequest\x1a$.gatewayd.ipc.v1.NAT64StatusResponse\x12R\n" +
 	"\tPerfFlows\x12!.gatewayd.ipc.v1.PerfFlowsRequest\x1a\".gatewayd.ipc.v1.PerfFlowsResponse\x12[\n" +
 	"\fPerfDatapath\x12$.gatewayd.ipc.v1.PerfDatapathRequest\x1a%.gatewayd.ipc.v1.PerfDatapathResponse\x12^\n" +
-	"\rPerfConntrack\x12%.gatewayd.ipc.v1.PerfConntrackRequest\x1a&.gatewayd.ipc.v1.PerfConntrackResponseBIZGgithub.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc/gen;ipcv1b\x06proto3"
+	"\rPerfConntrack\x12%.gatewayd.ipc.v1.PerfConntrackRequest\x1a&.gatewayd.ipc.v1.PerfConntrackResponse\x12R\n" +
+	"\tBGPStatus\x12!.gatewayd.ipc.v1.BGPStatusRequest\x1a\".gatewayd.ipc.v1.BGPStatusResponse\x12Q\n" +
+	"\bBGPPeers\x12 .gatewayd.ipc.v1.BGPPeersRequest\x1a!.gatewayd.ipc.v1.BGPPeersResponse0\x01\x12Z\n" +
+	"\vBGPPrefixes\x12#.gatewayd.ipc.v1.BGPPrefixesRequest\x1a$.gatewayd.ipc.v1.BGPPrefixesResponse0\x01\x12X\n" +
+	"\vBGPAnnounce\x12#.gatewayd.ipc.v1.BGPAnnounceRequest\x1a$.gatewayd.ipc.v1.BGPAnnounceResponse\x12X\n" +
+	"\vBGPWithdraw\x12#.gatewayd.ipc.v1.BGPWithdrawRequest\x1a$.gatewayd.ipc.v1.BGPWithdrawResponse\x12a\n" +
+	"\x0eRoutingProcess\x12&.gatewayd.ipc.v1.RoutingProcessRequest\x1a'.gatewayd.ipc.v1.RoutingProcessResponse2\xfd\x04\n" +
+	"\fRouteService\x12O\n" +
+	"\bRegister\x12 .gatewayd.ipc.v1.RegisterRequest\x1a!.gatewayd.ipc.v1.RegisterResponse\x12U\n" +
+	"\n" +
+	"SyncRoutes\x12\".gatewayd.ipc.v1.SyncRoutesRequest\x1a#.gatewayd.ipc.v1.SyncRoutesResponse\x12R\n" +
+	"\tAddRoutes\x12!.gatewayd.ipc.v1.AddRoutesRequest\x1a\".gatewayd.ipc.v1.AddRoutesResponse\x12a\n" +
+	"\x0eWithdrawRoutes\x12&.gatewayd.ipc.v1.WithdrawRoutesRequest\x1a'.gatewayd.ipc.v1.WithdrawRoutesResponse\x12R\n" +
+	"\tEndOfSync\x12!.gatewayd.ipc.v1.EndOfSyncRequest\x1a\".gatewayd.ipc.v1.EndOfSyncResponse\x12c\n" +
+	"\x0eWatchInstalled\x12&.gatewayd.ipc.v1.WatchInstalledRequest\x1a'.gatewayd.ipc.v1.WatchInstalledResponse0\x01\x12U\n" +
+	"\n" +
+	"ListRoutes\x12\".gatewayd.ipc.v1.ListRoutesRequest\x1a#.gatewayd.ipc.v1.ListRoutesResponseBIZGgithub.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc/gen;ipcv1b\x06proto3"
 
 var (
 	file_ipc_proto_rawDescOnce sync.Once
@@ -2675,120 +4593,204 @@ func file_ipc_proto_rawDescGZIP() []byte {
 	return file_ipc_proto_rawDescData
 }
 
-var file_ipc_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_ipc_proto_msgTypes = make([]protoimpl.MessageInfo, 42)
+var file_ipc_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
+var file_ipc_proto_msgTypes = make([]protoimpl.MessageInfo, 75)
 var file_ipc_proto_goTypes = []any{
 	(ProcessState)(0),                 // 0: gatewayd.ipc.v1.ProcessState
 	(VPNPeerRefusalClass)(0),          // 1: gatewayd.ipc.v1.VPNPeerRefusalClass
 	(ServiceRefusalClass)(0),          // 2: gatewayd.ipc.v1.ServiceRefusalClass
-	(*StatusRequest)(nil),             // 3: gatewayd.ipc.v1.StatusRequest
-	(*ServiceStatus)(nil),             // 4: gatewayd.ipc.v1.ServiceStatus
-	(*StatusResponse)(nil),            // 5: gatewayd.ipc.v1.StatusResponse
-	(*SnapshotRequest)(nil),           // 6: gatewayd.ipc.v1.SnapshotRequest
-	(*SnapshotResponse)(nil),          // 7: gatewayd.ipc.v1.SnapshotResponse
-	(*Peer)(nil),                      // 8: gatewayd.ipc.v1.Peer
-	(*SetPeersRequest)(nil),           // 9: gatewayd.ipc.v1.SetPeersRequest
-	(*SetPeersResponse)(nil),          // 10: gatewayd.ipc.v1.SetPeersResponse
-	(*ApplyDesiredRequest)(nil),       // 11: gatewayd.ipc.v1.ApplyDesiredRequest
-	(*ApplyDesiredResponse)(nil),      // 12: gatewayd.ipc.v1.ApplyDesiredResponse
-	(*VPNPeer)(nil),                   // 13: gatewayd.ipc.v1.VPNPeer
-	(*InstallVPNPeerRequest)(nil),     // 14: gatewayd.ipc.v1.InstallVPNPeerRequest
-	(*InstallVPNPeerResponse)(nil),    // 15: gatewayd.ipc.v1.InstallVPNPeerResponse
-	(*RemoveVPNPeerRequest)(nil),      // 16: gatewayd.ipc.v1.RemoveVPNPeerRequest
-	(*RemoveVPNPeerResponse)(nil),     // 17: gatewayd.ipc.v1.RemoveVPNPeerResponse
-	(*ReconcileVPNPeersRequest)(nil),  // 18: gatewayd.ipc.v1.ReconcileVPNPeersRequest
-	(*ReconcileVPNPeersResponse)(nil), // 19: gatewayd.ipc.v1.ReconcileVPNPeersResponse
-	(*RenewVPNPeerRequest)(nil),       // 20: gatewayd.ipc.v1.RenewVPNPeerRequest
-	(*RenewVPNPeerResponse)(nil),      // 21: gatewayd.ipc.v1.RenewVPNPeerResponse
-	(*VPNPeerRefusal)(nil),            // 22: gatewayd.ipc.v1.VPNPeerRefusal
-	(*VIPKey)(nil),                    // 23: gatewayd.ipc.v1.VIPKey
-	(*LBStatusRequest)(nil),           // 24: gatewayd.ipc.v1.LBStatusRequest
-	(*LBStatusResponse)(nil),          // 25: gatewayd.ipc.v1.LBStatusResponse
-	(*ListVIPsRequest)(nil),           // 26: gatewayd.ipc.v1.ListVIPsRequest
-	(*ListVIPsResponse)(nil),          // 27: gatewayd.ipc.v1.ListVIPsResponse
-	(*GetVIPRequest)(nil),             // 28: gatewayd.ipc.v1.GetVIPRequest
-	(*GetVIPResponse)(nil),            // 29: gatewayd.ipc.v1.GetVIPResponse
-	(*AddVIPRequest)(nil),             // 30: gatewayd.ipc.v1.AddVIPRequest
-	(*AddVIPResponse)(nil),            // 31: gatewayd.ipc.v1.AddVIPResponse
-	(*RemoveVIPRequest)(nil),          // 32: gatewayd.ipc.v1.RemoveVIPRequest
-	(*RemoveVIPResponse)(nil),         // 33: gatewayd.ipc.v1.RemoveVIPResponse
-	(*SetVIPBackendsRequest)(nil),     // 34: gatewayd.ipc.v1.SetVIPBackendsRequest
-	(*SetVIPBackendsResponse)(nil),    // 35: gatewayd.ipc.v1.SetVIPBackendsResponse
-	(*NAT64StatusRequest)(nil),        // 36: gatewayd.ipc.v1.NAT64StatusRequest
-	(*NAT64StatusResponse)(nil),       // 37: gatewayd.ipc.v1.NAT64StatusResponse
-	(*PerfFlowsRequest)(nil),          // 38: gatewayd.ipc.v1.PerfFlowsRequest
-	(*PerfFlowsResponse)(nil),         // 39: gatewayd.ipc.v1.PerfFlowsResponse
-	(*PerfDatapathRequest)(nil),       // 40: gatewayd.ipc.v1.PerfDatapathRequest
-	(*PerfDatapathResponse)(nil),      // 41: gatewayd.ipc.v1.PerfDatapathResponse
-	(*PerfConntrackRequest)(nil),      // 42: gatewayd.ipc.v1.PerfConntrackRequest
-	(*PerfConntrackResponse)(nil),     // 43: gatewayd.ipc.v1.PerfConntrackResponse
-	(*ServiceRefusal)(nil),            // 44: gatewayd.ipc.v1.ServiceRefusal
+	(AddressFamily)(0),                // 3: gatewayd.ipc.v1.AddressFamily
+	(*BGPStatusRequest)(nil),          // 4: gatewayd.ipc.v1.BGPStatusRequest
+	(*BGPStatusResponse)(nil),         // 5: gatewayd.ipc.v1.BGPStatusResponse
+	(*BGPPeersRequest)(nil),           // 6: gatewayd.ipc.v1.BGPPeersRequest
+	(*BGPPeersResponse)(nil),          // 7: gatewayd.ipc.v1.BGPPeersResponse
+	(*BGPPrefixesRequest)(nil),        // 8: gatewayd.ipc.v1.BGPPrefixesRequest
+	(*BGPPrefixesResponse)(nil),       // 9: gatewayd.ipc.v1.BGPPrefixesResponse
+	(*BGPAnnounceRequest)(nil),        // 10: gatewayd.ipc.v1.BGPAnnounceRequest
+	(*BGPAnnounceResponse)(nil),       // 11: gatewayd.ipc.v1.BGPAnnounceResponse
+	(*BGPWithdrawRequest)(nil),        // 12: gatewayd.ipc.v1.BGPWithdrawRequest
+	(*BGPWithdrawResponse)(nil),       // 13: gatewayd.ipc.v1.BGPWithdrawResponse
+	(*StatusRequest)(nil),             // 14: gatewayd.ipc.v1.StatusRequest
+	(*ServiceStatus)(nil),             // 15: gatewayd.ipc.v1.ServiceStatus
+	(*StatusResponse)(nil),            // 16: gatewayd.ipc.v1.StatusResponse
+	(*SnapshotRequest)(nil),           // 17: gatewayd.ipc.v1.SnapshotRequest
+	(*SnapshotResponse)(nil),          // 18: gatewayd.ipc.v1.SnapshotResponse
+	(*Peer)(nil),                      // 19: gatewayd.ipc.v1.Peer
+	(*SetPeersRequest)(nil),           // 20: gatewayd.ipc.v1.SetPeersRequest
+	(*SetPeersResponse)(nil),          // 21: gatewayd.ipc.v1.SetPeersResponse
+	(*ApplyDesiredRequest)(nil),       // 22: gatewayd.ipc.v1.ApplyDesiredRequest
+	(*ApplyDesiredResponse)(nil),      // 23: gatewayd.ipc.v1.ApplyDesiredResponse
+	(*VPNPeer)(nil),                   // 24: gatewayd.ipc.v1.VPNPeer
+	(*InstallVPNPeerRequest)(nil),     // 25: gatewayd.ipc.v1.InstallVPNPeerRequest
+	(*InstallVPNPeerResponse)(nil),    // 26: gatewayd.ipc.v1.InstallVPNPeerResponse
+	(*RemoveVPNPeerRequest)(nil),      // 27: gatewayd.ipc.v1.RemoveVPNPeerRequest
+	(*RemoveVPNPeerResponse)(nil),     // 28: gatewayd.ipc.v1.RemoveVPNPeerResponse
+	(*ReconcileVPNPeersRequest)(nil),  // 29: gatewayd.ipc.v1.ReconcileVPNPeersRequest
+	(*ReconcileVPNPeersResponse)(nil), // 30: gatewayd.ipc.v1.ReconcileVPNPeersResponse
+	(*RenewVPNPeerRequest)(nil),       // 31: gatewayd.ipc.v1.RenewVPNPeerRequest
+	(*RenewVPNPeerResponse)(nil),      // 32: gatewayd.ipc.v1.RenewVPNPeerResponse
+	(*VPNPeerRefusal)(nil),            // 33: gatewayd.ipc.v1.VPNPeerRefusal
+	(*VIPKey)(nil),                    // 34: gatewayd.ipc.v1.VIPKey
+	(*LBStatusRequest)(nil),           // 35: gatewayd.ipc.v1.LBStatusRequest
+	(*LBStatusResponse)(nil),          // 36: gatewayd.ipc.v1.LBStatusResponse
+	(*ListVIPsRequest)(nil),           // 37: gatewayd.ipc.v1.ListVIPsRequest
+	(*ListVIPsResponse)(nil),          // 38: gatewayd.ipc.v1.ListVIPsResponse
+	(*GetVIPRequest)(nil),             // 39: gatewayd.ipc.v1.GetVIPRequest
+	(*GetVIPResponse)(nil),            // 40: gatewayd.ipc.v1.GetVIPResponse
+	(*AddVIPRequest)(nil),             // 41: gatewayd.ipc.v1.AddVIPRequest
+	(*AddVIPResponse)(nil),            // 42: gatewayd.ipc.v1.AddVIPResponse
+	(*RemoveVIPRequest)(nil),          // 43: gatewayd.ipc.v1.RemoveVIPRequest
+	(*RemoveVIPResponse)(nil),         // 44: gatewayd.ipc.v1.RemoveVIPResponse
+	(*SetVIPBackendsRequest)(nil),     // 45: gatewayd.ipc.v1.SetVIPBackendsRequest
+	(*SetVIPBackendsResponse)(nil),    // 46: gatewayd.ipc.v1.SetVIPBackendsResponse
+	(*NAT64StatusRequest)(nil),        // 47: gatewayd.ipc.v1.NAT64StatusRequest
+	(*NAT64StatusResponse)(nil),       // 48: gatewayd.ipc.v1.NAT64StatusResponse
+	(*PerfFlowsRequest)(nil),          // 49: gatewayd.ipc.v1.PerfFlowsRequest
+	(*PerfFlowsResponse)(nil),         // 50: gatewayd.ipc.v1.PerfFlowsResponse
+	(*PerfDatapathRequest)(nil),       // 51: gatewayd.ipc.v1.PerfDatapathRequest
+	(*PerfDatapathResponse)(nil),      // 52: gatewayd.ipc.v1.PerfDatapathResponse
+	(*PerfConntrackRequest)(nil),      // 53: gatewayd.ipc.v1.PerfConntrackRequest
+	(*PerfConntrackResponse)(nil),     // 54: gatewayd.ipc.v1.PerfConntrackResponse
+	(*ServiceRefusal)(nil),            // 55: gatewayd.ipc.v1.ServiceRefusal
+	(*RoutingProcessRequest)(nil),     // 56: gatewayd.ipc.v1.RoutingProcessRequest
+	(*RoutingProcessResponse)(nil),    // 57: gatewayd.ipc.v1.RoutingProcessResponse
+	(*NextHop)(nil),                   // 58: gatewayd.ipc.v1.NextHop
+	(*Route)(nil),                     // 59: gatewayd.ipc.v1.Route
+	(*RouteKey)(nil),                  // 60: gatewayd.ipc.v1.RouteKey
+	(*RouteRule)(nil),                 // 61: gatewayd.ipc.v1.RouteRule
+	(*RouteState)(nil),                // 62: gatewayd.ipc.v1.RouteState
+	(*RegisterRequest)(nil),           // 63: gatewayd.ipc.v1.RegisterRequest
+	(*RegisterResponse)(nil),          // 64: gatewayd.ipc.v1.RegisterResponse
+	(*SyncRoutesRequest)(nil),         // 65: gatewayd.ipc.v1.SyncRoutesRequest
+	(*SyncRoutesResponse)(nil),        // 66: gatewayd.ipc.v1.SyncRoutesResponse
+	(*AddRoutesRequest)(nil),          // 67: gatewayd.ipc.v1.AddRoutesRequest
+	(*AddRoutesResponse)(nil),         // 68: gatewayd.ipc.v1.AddRoutesResponse
+	(*WithdrawRoutesRequest)(nil),     // 69: gatewayd.ipc.v1.WithdrawRoutesRequest
+	(*WithdrawRoutesResponse)(nil),    // 70: gatewayd.ipc.v1.WithdrawRoutesResponse
+	(*EndOfSyncRequest)(nil),          // 71: gatewayd.ipc.v1.EndOfSyncRequest
+	(*OriginatedPrefixes)(nil),        // 72: gatewayd.ipc.v1.OriginatedPrefixes
+	(*EndOfSyncResponse)(nil),         // 73: gatewayd.ipc.v1.EndOfSyncResponse
+	(*WatchInstalledRequest)(nil),     // 74: gatewayd.ipc.v1.WatchInstalledRequest
+	(*SnapshotEnd)(nil),               // 75: gatewayd.ipc.v1.SnapshotEnd
+	(*WatchInstalledResponse)(nil),    // 76: gatewayd.ipc.v1.WatchInstalledResponse
+	(*ListRoutesRequest)(nil),         // 77: gatewayd.ipc.v1.ListRoutesRequest
+	(*ListRoutesResponse)(nil),        // 78: gatewayd.ipc.v1.ListRoutesResponse
 }
 var file_ipc_proto_depIdxs = []int32{
-	0,  // 0: gatewayd.ipc.v1.StatusResponse.state:type_name -> gatewayd.ipc.v1.ProcessState
-	4,  // 1: gatewayd.ipc.v1.StatusResponse.services:type_name -> gatewayd.ipc.v1.ServiceStatus
-	8,  // 2: gatewayd.ipc.v1.SetPeersRequest.peers:type_name -> gatewayd.ipc.v1.Peer
-	13, // 3: gatewayd.ipc.v1.InstallVPNPeerRequest.peer:type_name -> gatewayd.ipc.v1.VPNPeer
-	22, // 4: gatewayd.ipc.v1.InstallVPNPeerResponse.refusal:type_name -> gatewayd.ipc.v1.VPNPeerRefusal
-	22, // 5: gatewayd.ipc.v1.RemoveVPNPeerResponse.refusal:type_name -> gatewayd.ipc.v1.VPNPeerRefusal
-	22, // 6: gatewayd.ipc.v1.ReconcileVPNPeersResponse.refusal:type_name -> gatewayd.ipc.v1.VPNPeerRefusal
-	22, // 7: gatewayd.ipc.v1.RenewVPNPeerResponse.refusal:type_name -> gatewayd.ipc.v1.VPNPeerRefusal
-	1,  // 8: gatewayd.ipc.v1.VPNPeerRefusal.class:type_name -> gatewayd.ipc.v1.VPNPeerRefusalClass
-	44, // 9: gatewayd.ipc.v1.LBStatusResponse.refusal:type_name -> gatewayd.ipc.v1.ServiceRefusal
-	44, // 10: gatewayd.ipc.v1.ListVIPsResponse.refusal:type_name -> gatewayd.ipc.v1.ServiceRefusal
-	23, // 11: gatewayd.ipc.v1.GetVIPRequest.vip:type_name -> gatewayd.ipc.v1.VIPKey
-	44, // 12: gatewayd.ipc.v1.GetVIPResponse.refusal:type_name -> gatewayd.ipc.v1.ServiceRefusal
-	44, // 13: gatewayd.ipc.v1.AddVIPResponse.refusal:type_name -> gatewayd.ipc.v1.ServiceRefusal
-	23, // 14: gatewayd.ipc.v1.RemoveVIPRequest.vip:type_name -> gatewayd.ipc.v1.VIPKey
-	44, // 15: gatewayd.ipc.v1.RemoveVIPResponse.refusal:type_name -> gatewayd.ipc.v1.ServiceRefusal
-	23, // 16: gatewayd.ipc.v1.SetVIPBackendsRequest.vip:type_name -> gatewayd.ipc.v1.VIPKey
-	44, // 17: gatewayd.ipc.v1.SetVIPBackendsResponse.refusal:type_name -> gatewayd.ipc.v1.ServiceRefusal
-	44, // 18: gatewayd.ipc.v1.NAT64StatusResponse.refusal:type_name -> gatewayd.ipc.v1.ServiceRefusal
-	44, // 19: gatewayd.ipc.v1.PerfFlowsResponse.refusal:type_name -> gatewayd.ipc.v1.ServiceRefusal
-	44, // 20: gatewayd.ipc.v1.PerfDatapathResponse.refusal:type_name -> gatewayd.ipc.v1.ServiceRefusal
-	44, // 21: gatewayd.ipc.v1.PerfConntrackResponse.refusal:type_name -> gatewayd.ipc.v1.ServiceRefusal
-	2,  // 22: gatewayd.ipc.v1.ServiceRefusal.class:type_name -> gatewayd.ipc.v1.ServiceRefusalClass
-	3,  // 23: gatewayd.ipc.v1.ProcessControlService.Status:input_type -> gatewayd.ipc.v1.StatusRequest
-	6,  // 24: gatewayd.ipc.v1.ProcessControlService.Snapshot:input_type -> gatewayd.ipc.v1.SnapshotRequest
-	9,  // 25: gatewayd.ipc.v1.ProcessControlService.SetPeers:input_type -> gatewayd.ipc.v1.SetPeersRequest
-	11, // 26: gatewayd.ipc.v1.DatapathService.ApplyDesired:input_type -> gatewayd.ipc.v1.ApplyDesiredRequest
-	14, // 27: gatewayd.ipc.v1.VPNPlaneService.InstallVPNPeer:input_type -> gatewayd.ipc.v1.InstallVPNPeerRequest
-	16, // 28: gatewayd.ipc.v1.VPNPlaneService.RemoveVPNPeer:input_type -> gatewayd.ipc.v1.RemoveVPNPeerRequest
-	18, // 29: gatewayd.ipc.v1.VPNPlaneService.ReconcileVPNPeers:input_type -> gatewayd.ipc.v1.ReconcileVPNPeersRequest
-	20, // 30: gatewayd.ipc.v1.VPNPlaneService.RenewVPNPeer:input_type -> gatewayd.ipc.v1.RenewVPNPeerRequest
-	24, // 31: gatewayd.ipc.v1.GatewayServicesService.LBStatus:input_type -> gatewayd.ipc.v1.LBStatusRequest
-	26, // 32: gatewayd.ipc.v1.GatewayServicesService.ListVIPs:input_type -> gatewayd.ipc.v1.ListVIPsRequest
-	28, // 33: gatewayd.ipc.v1.GatewayServicesService.GetVIP:input_type -> gatewayd.ipc.v1.GetVIPRequest
-	30, // 34: gatewayd.ipc.v1.GatewayServicesService.AddVIP:input_type -> gatewayd.ipc.v1.AddVIPRequest
-	32, // 35: gatewayd.ipc.v1.GatewayServicesService.RemoveVIP:input_type -> gatewayd.ipc.v1.RemoveVIPRequest
-	34, // 36: gatewayd.ipc.v1.GatewayServicesService.SetVIPBackends:input_type -> gatewayd.ipc.v1.SetVIPBackendsRequest
-	36, // 37: gatewayd.ipc.v1.GatewayServicesService.NAT64Status:input_type -> gatewayd.ipc.v1.NAT64StatusRequest
-	38, // 38: gatewayd.ipc.v1.GatewayServicesService.PerfFlows:input_type -> gatewayd.ipc.v1.PerfFlowsRequest
-	40, // 39: gatewayd.ipc.v1.GatewayServicesService.PerfDatapath:input_type -> gatewayd.ipc.v1.PerfDatapathRequest
-	42, // 40: gatewayd.ipc.v1.GatewayServicesService.PerfConntrack:input_type -> gatewayd.ipc.v1.PerfConntrackRequest
-	5,  // 41: gatewayd.ipc.v1.ProcessControlService.Status:output_type -> gatewayd.ipc.v1.StatusResponse
-	7,  // 42: gatewayd.ipc.v1.ProcessControlService.Snapshot:output_type -> gatewayd.ipc.v1.SnapshotResponse
-	10, // 43: gatewayd.ipc.v1.ProcessControlService.SetPeers:output_type -> gatewayd.ipc.v1.SetPeersResponse
-	12, // 44: gatewayd.ipc.v1.DatapathService.ApplyDesired:output_type -> gatewayd.ipc.v1.ApplyDesiredResponse
-	15, // 45: gatewayd.ipc.v1.VPNPlaneService.InstallVPNPeer:output_type -> gatewayd.ipc.v1.InstallVPNPeerResponse
-	17, // 46: gatewayd.ipc.v1.VPNPlaneService.RemoveVPNPeer:output_type -> gatewayd.ipc.v1.RemoveVPNPeerResponse
-	19, // 47: gatewayd.ipc.v1.VPNPlaneService.ReconcileVPNPeers:output_type -> gatewayd.ipc.v1.ReconcileVPNPeersResponse
-	21, // 48: gatewayd.ipc.v1.VPNPlaneService.RenewVPNPeer:output_type -> gatewayd.ipc.v1.RenewVPNPeerResponse
-	25, // 49: gatewayd.ipc.v1.GatewayServicesService.LBStatus:output_type -> gatewayd.ipc.v1.LBStatusResponse
-	27, // 50: gatewayd.ipc.v1.GatewayServicesService.ListVIPs:output_type -> gatewayd.ipc.v1.ListVIPsResponse
-	29, // 51: gatewayd.ipc.v1.GatewayServicesService.GetVIP:output_type -> gatewayd.ipc.v1.GetVIPResponse
-	31, // 52: gatewayd.ipc.v1.GatewayServicesService.AddVIP:output_type -> gatewayd.ipc.v1.AddVIPResponse
-	33, // 53: gatewayd.ipc.v1.GatewayServicesService.RemoveVIP:output_type -> gatewayd.ipc.v1.RemoveVIPResponse
-	35, // 54: gatewayd.ipc.v1.GatewayServicesService.SetVIPBackends:output_type -> gatewayd.ipc.v1.SetVIPBackendsResponse
-	37, // 55: gatewayd.ipc.v1.GatewayServicesService.NAT64Status:output_type -> gatewayd.ipc.v1.NAT64StatusResponse
-	39, // 56: gatewayd.ipc.v1.GatewayServicesService.PerfFlows:output_type -> gatewayd.ipc.v1.PerfFlowsResponse
-	41, // 57: gatewayd.ipc.v1.GatewayServicesService.PerfDatapath:output_type -> gatewayd.ipc.v1.PerfDatapathResponse
-	43, // 58: gatewayd.ipc.v1.GatewayServicesService.PerfConntrack:output_type -> gatewayd.ipc.v1.PerfConntrackResponse
-	41, // [41:59] is the sub-list for method output_type
-	23, // [23:41] is the sub-list for method input_type
-	23, // [23:23] is the sub-list for extension type_name
-	23, // [23:23] is the sub-list for extension extendee
-	0,  // [0:23] is the sub-list for field type_name
+	55, // 0: gatewayd.ipc.v1.BGPStatusResponse.refusal:type_name -> gatewayd.ipc.v1.ServiceRefusal
+	55, // 1: gatewayd.ipc.v1.BGPPeersResponse.refusal:type_name -> gatewayd.ipc.v1.ServiceRefusal
+	55, // 2: gatewayd.ipc.v1.BGPPrefixesResponse.refusal:type_name -> gatewayd.ipc.v1.ServiceRefusal
+	55, // 3: gatewayd.ipc.v1.BGPAnnounceResponse.refusal:type_name -> gatewayd.ipc.v1.ServiceRefusal
+	55, // 4: gatewayd.ipc.v1.BGPWithdrawResponse.refusal:type_name -> gatewayd.ipc.v1.ServiceRefusal
+	0,  // 5: gatewayd.ipc.v1.StatusResponse.state:type_name -> gatewayd.ipc.v1.ProcessState
+	15, // 6: gatewayd.ipc.v1.StatusResponse.services:type_name -> gatewayd.ipc.v1.ServiceStatus
+	19, // 7: gatewayd.ipc.v1.SetPeersRequest.peers:type_name -> gatewayd.ipc.v1.Peer
+	24, // 8: gatewayd.ipc.v1.InstallVPNPeerRequest.peer:type_name -> gatewayd.ipc.v1.VPNPeer
+	33, // 9: gatewayd.ipc.v1.InstallVPNPeerResponse.refusal:type_name -> gatewayd.ipc.v1.VPNPeerRefusal
+	33, // 10: gatewayd.ipc.v1.RemoveVPNPeerResponse.refusal:type_name -> gatewayd.ipc.v1.VPNPeerRefusal
+	33, // 11: gatewayd.ipc.v1.ReconcileVPNPeersResponse.refusal:type_name -> gatewayd.ipc.v1.VPNPeerRefusal
+	33, // 12: gatewayd.ipc.v1.RenewVPNPeerResponse.refusal:type_name -> gatewayd.ipc.v1.VPNPeerRefusal
+	1,  // 13: gatewayd.ipc.v1.VPNPeerRefusal.class:type_name -> gatewayd.ipc.v1.VPNPeerRefusalClass
+	55, // 14: gatewayd.ipc.v1.LBStatusResponse.refusal:type_name -> gatewayd.ipc.v1.ServiceRefusal
+	55, // 15: gatewayd.ipc.v1.ListVIPsResponse.refusal:type_name -> gatewayd.ipc.v1.ServiceRefusal
+	34, // 16: gatewayd.ipc.v1.GetVIPRequest.vip:type_name -> gatewayd.ipc.v1.VIPKey
+	55, // 17: gatewayd.ipc.v1.GetVIPResponse.refusal:type_name -> gatewayd.ipc.v1.ServiceRefusal
+	55, // 18: gatewayd.ipc.v1.AddVIPResponse.refusal:type_name -> gatewayd.ipc.v1.ServiceRefusal
+	34, // 19: gatewayd.ipc.v1.RemoveVIPRequest.vip:type_name -> gatewayd.ipc.v1.VIPKey
+	55, // 20: gatewayd.ipc.v1.RemoveVIPResponse.refusal:type_name -> gatewayd.ipc.v1.ServiceRefusal
+	34, // 21: gatewayd.ipc.v1.SetVIPBackendsRequest.vip:type_name -> gatewayd.ipc.v1.VIPKey
+	55, // 22: gatewayd.ipc.v1.SetVIPBackendsResponse.refusal:type_name -> gatewayd.ipc.v1.ServiceRefusal
+	55, // 23: gatewayd.ipc.v1.NAT64StatusResponse.refusal:type_name -> gatewayd.ipc.v1.ServiceRefusal
+	55, // 24: gatewayd.ipc.v1.PerfFlowsResponse.refusal:type_name -> gatewayd.ipc.v1.ServiceRefusal
+	55, // 25: gatewayd.ipc.v1.PerfDatapathResponse.refusal:type_name -> gatewayd.ipc.v1.ServiceRefusal
+	55, // 26: gatewayd.ipc.v1.PerfConntrackResponse.refusal:type_name -> gatewayd.ipc.v1.ServiceRefusal
+	2,  // 27: gatewayd.ipc.v1.ServiceRefusal.class:type_name -> gatewayd.ipc.v1.ServiceRefusalClass
+	3,  // 28: gatewayd.ipc.v1.Route.family:type_name -> gatewayd.ipc.v1.AddressFamily
+	58, // 29: gatewayd.ipc.v1.Route.next_hops:type_name -> gatewayd.ipc.v1.NextHop
+	3,  // 30: gatewayd.ipc.v1.RouteKey.family:type_name -> gatewayd.ipc.v1.AddressFamily
+	59, // 31: gatewayd.ipc.v1.RouteState.route:type_name -> gatewayd.ipc.v1.Route
+	3,  // 32: gatewayd.ipc.v1.RegisterResponse.preserved:type_name -> gatewayd.ipc.v1.AddressFamily
+	59, // 33: gatewayd.ipc.v1.SyncRoutesRequest.routes:type_name -> gatewayd.ipc.v1.Route
+	61, // 34: gatewayd.ipc.v1.SyncRoutesRequest.rules:type_name -> gatewayd.ipc.v1.RouteRule
+	62, // 35: gatewayd.ipc.v1.SyncRoutesResponse.not_installed:type_name -> gatewayd.ipc.v1.RouteState
+	59, // 36: gatewayd.ipc.v1.AddRoutesRequest.routes:type_name -> gatewayd.ipc.v1.Route
+	61, // 37: gatewayd.ipc.v1.AddRoutesRequest.rules:type_name -> gatewayd.ipc.v1.RouteRule
+	62, // 38: gatewayd.ipc.v1.AddRoutesResponse.not_installed:type_name -> gatewayd.ipc.v1.RouteState
+	60, // 39: gatewayd.ipc.v1.WithdrawRoutesRequest.routes:type_name -> gatewayd.ipc.v1.RouteKey
+	61, // 40: gatewayd.ipc.v1.WithdrawRoutesRequest.rules:type_name -> gatewayd.ipc.v1.RouteRule
+	72, // 41: gatewayd.ipc.v1.EndOfSyncRequest.originated:type_name -> gatewayd.ipc.v1.OriginatedPrefixes
+	62, // 42: gatewayd.ipc.v1.WatchInstalledResponse.route:type_name -> gatewayd.ipc.v1.RouteState
+	75, // 43: gatewayd.ipc.v1.WatchInstalledResponse.snapshot_end:type_name -> gatewayd.ipc.v1.SnapshotEnd
+	60, // 44: gatewayd.ipc.v1.WatchInstalledResponse.removed:type_name -> gatewayd.ipc.v1.RouteKey
+	3,  // 45: gatewayd.ipc.v1.WatchInstalledResponse.preserved_lost:type_name -> gatewayd.ipc.v1.AddressFamily
+	62, // 46: gatewayd.ipc.v1.ListRoutesResponse.routes:type_name -> gatewayd.ipc.v1.RouteState
+	14, // 47: gatewayd.ipc.v1.ProcessControlService.Status:input_type -> gatewayd.ipc.v1.StatusRequest
+	17, // 48: gatewayd.ipc.v1.ProcessControlService.Snapshot:input_type -> gatewayd.ipc.v1.SnapshotRequest
+	20, // 49: gatewayd.ipc.v1.ProcessControlService.SetPeers:input_type -> gatewayd.ipc.v1.SetPeersRequest
+	22, // 50: gatewayd.ipc.v1.DatapathService.ApplyDesired:input_type -> gatewayd.ipc.v1.ApplyDesiredRequest
+	25, // 51: gatewayd.ipc.v1.VPNPlaneService.InstallVPNPeer:input_type -> gatewayd.ipc.v1.InstallVPNPeerRequest
+	27, // 52: gatewayd.ipc.v1.VPNPlaneService.RemoveVPNPeer:input_type -> gatewayd.ipc.v1.RemoveVPNPeerRequest
+	29, // 53: gatewayd.ipc.v1.VPNPlaneService.ReconcileVPNPeers:input_type -> gatewayd.ipc.v1.ReconcileVPNPeersRequest
+	31, // 54: gatewayd.ipc.v1.VPNPlaneService.RenewVPNPeer:input_type -> gatewayd.ipc.v1.RenewVPNPeerRequest
+	35, // 55: gatewayd.ipc.v1.GatewayServicesService.LBStatus:input_type -> gatewayd.ipc.v1.LBStatusRequest
+	37, // 56: gatewayd.ipc.v1.GatewayServicesService.ListVIPs:input_type -> gatewayd.ipc.v1.ListVIPsRequest
+	39, // 57: gatewayd.ipc.v1.GatewayServicesService.GetVIP:input_type -> gatewayd.ipc.v1.GetVIPRequest
+	41, // 58: gatewayd.ipc.v1.GatewayServicesService.AddVIP:input_type -> gatewayd.ipc.v1.AddVIPRequest
+	43, // 59: gatewayd.ipc.v1.GatewayServicesService.RemoveVIP:input_type -> gatewayd.ipc.v1.RemoveVIPRequest
+	45, // 60: gatewayd.ipc.v1.GatewayServicesService.SetVIPBackends:input_type -> gatewayd.ipc.v1.SetVIPBackendsRequest
+	47, // 61: gatewayd.ipc.v1.GatewayServicesService.NAT64Status:input_type -> gatewayd.ipc.v1.NAT64StatusRequest
+	49, // 62: gatewayd.ipc.v1.GatewayServicesService.PerfFlows:input_type -> gatewayd.ipc.v1.PerfFlowsRequest
+	51, // 63: gatewayd.ipc.v1.GatewayServicesService.PerfDatapath:input_type -> gatewayd.ipc.v1.PerfDatapathRequest
+	53, // 64: gatewayd.ipc.v1.GatewayServicesService.PerfConntrack:input_type -> gatewayd.ipc.v1.PerfConntrackRequest
+	4,  // 65: gatewayd.ipc.v1.GatewayServicesService.BGPStatus:input_type -> gatewayd.ipc.v1.BGPStatusRequest
+	6,  // 66: gatewayd.ipc.v1.GatewayServicesService.BGPPeers:input_type -> gatewayd.ipc.v1.BGPPeersRequest
+	8,  // 67: gatewayd.ipc.v1.GatewayServicesService.BGPPrefixes:input_type -> gatewayd.ipc.v1.BGPPrefixesRequest
+	10, // 68: gatewayd.ipc.v1.GatewayServicesService.BGPAnnounce:input_type -> gatewayd.ipc.v1.BGPAnnounceRequest
+	12, // 69: gatewayd.ipc.v1.GatewayServicesService.BGPWithdraw:input_type -> gatewayd.ipc.v1.BGPWithdrawRequest
+	56, // 70: gatewayd.ipc.v1.GatewayServicesService.RoutingProcess:input_type -> gatewayd.ipc.v1.RoutingProcessRequest
+	63, // 71: gatewayd.ipc.v1.RouteService.Register:input_type -> gatewayd.ipc.v1.RegisterRequest
+	65, // 72: gatewayd.ipc.v1.RouteService.SyncRoutes:input_type -> gatewayd.ipc.v1.SyncRoutesRequest
+	67, // 73: gatewayd.ipc.v1.RouteService.AddRoutes:input_type -> gatewayd.ipc.v1.AddRoutesRequest
+	69, // 74: gatewayd.ipc.v1.RouteService.WithdrawRoutes:input_type -> gatewayd.ipc.v1.WithdrawRoutesRequest
+	71, // 75: gatewayd.ipc.v1.RouteService.EndOfSync:input_type -> gatewayd.ipc.v1.EndOfSyncRequest
+	74, // 76: gatewayd.ipc.v1.RouteService.WatchInstalled:input_type -> gatewayd.ipc.v1.WatchInstalledRequest
+	77, // 77: gatewayd.ipc.v1.RouteService.ListRoutes:input_type -> gatewayd.ipc.v1.ListRoutesRequest
+	16, // 78: gatewayd.ipc.v1.ProcessControlService.Status:output_type -> gatewayd.ipc.v1.StatusResponse
+	18, // 79: gatewayd.ipc.v1.ProcessControlService.Snapshot:output_type -> gatewayd.ipc.v1.SnapshotResponse
+	21, // 80: gatewayd.ipc.v1.ProcessControlService.SetPeers:output_type -> gatewayd.ipc.v1.SetPeersResponse
+	23, // 81: gatewayd.ipc.v1.DatapathService.ApplyDesired:output_type -> gatewayd.ipc.v1.ApplyDesiredResponse
+	26, // 82: gatewayd.ipc.v1.VPNPlaneService.InstallVPNPeer:output_type -> gatewayd.ipc.v1.InstallVPNPeerResponse
+	28, // 83: gatewayd.ipc.v1.VPNPlaneService.RemoveVPNPeer:output_type -> gatewayd.ipc.v1.RemoveVPNPeerResponse
+	30, // 84: gatewayd.ipc.v1.VPNPlaneService.ReconcileVPNPeers:output_type -> gatewayd.ipc.v1.ReconcileVPNPeersResponse
+	32, // 85: gatewayd.ipc.v1.VPNPlaneService.RenewVPNPeer:output_type -> gatewayd.ipc.v1.RenewVPNPeerResponse
+	36, // 86: gatewayd.ipc.v1.GatewayServicesService.LBStatus:output_type -> gatewayd.ipc.v1.LBStatusResponse
+	38, // 87: gatewayd.ipc.v1.GatewayServicesService.ListVIPs:output_type -> gatewayd.ipc.v1.ListVIPsResponse
+	40, // 88: gatewayd.ipc.v1.GatewayServicesService.GetVIP:output_type -> gatewayd.ipc.v1.GetVIPResponse
+	42, // 89: gatewayd.ipc.v1.GatewayServicesService.AddVIP:output_type -> gatewayd.ipc.v1.AddVIPResponse
+	44, // 90: gatewayd.ipc.v1.GatewayServicesService.RemoveVIP:output_type -> gatewayd.ipc.v1.RemoveVIPResponse
+	46, // 91: gatewayd.ipc.v1.GatewayServicesService.SetVIPBackends:output_type -> gatewayd.ipc.v1.SetVIPBackendsResponse
+	48, // 92: gatewayd.ipc.v1.GatewayServicesService.NAT64Status:output_type -> gatewayd.ipc.v1.NAT64StatusResponse
+	50, // 93: gatewayd.ipc.v1.GatewayServicesService.PerfFlows:output_type -> gatewayd.ipc.v1.PerfFlowsResponse
+	52, // 94: gatewayd.ipc.v1.GatewayServicesService.PerfDatapath:output_type -> gatewayd.ipc.v1.PerfDatapathResponse
+	54, // 95: gatewayd.ipc.v1.GatewayServicesService.PerfConntrack:output_type -> gatewayd.ipc.v1.PerfConntrackResponse
+	5,  // 96: gatewayd.ipc.v1.GatewayServicesService.BGPStatus:output_type -> gatewayd.ipc.v1.BGPStatusResponse
+	7,  // 97: gatewayd.ipc.v1.GatewayServicesService.BGPPeers:output_type -> gatewayd.ipc.v1.BGPPeersResponse
+	9,  // 98: gatewayd.ipc.v1.GatewayServicesService.BGPPrefixes:output_type -> gatewayd.ipc.v1.BGPPrefixesResponse
+	11, // 99: gatewayd.ipc.v1.GatewayServicesService.BGPAnnounce:output_type -> gatewayd.ipc.v1.BGPAnnounceResponse
+	13, // 100: gatewayd.ipc.v1.GatewayServicesService.BGPWithdraw:output_type -> gatewayd.ipc.v1.BGPWithdrawResponse
+	57, // 101: gatewayd.ipc.v1.GatewayServicesService.RoutingProcess:output_type -> gatewayd.ipc.v1.RoutingProcessResponse
+	64, // 102: gatewayd.ipc.v1.RouteService.Register:output_type -> gatewayd.ipc.v1.RegisterResponse
+	66, // 103: gatewayd.ipc.v1.RouteService.SyncRoutes:output_type -> gatewayd.ipc.v1.SyncRoutesResponse
+	68, // 104: gatewayd.ipc.v1.RouteService.AddRoutes:output_type -> gatewayd.ipc.v1.AddRoutesResponse
+	70, // 105: gatewayd.ipc.v1.RouteService.WithdrawRoutes:output_type -> gatewayd.ipc.v1.WithdrawRoutesResponse
+	73, // 106: gatewayd.ipc.v1.RouteService.EndOfSync:output_type -> gatewayd.ipc.v1.EndOfSyncResponse
+	76, // 107: gatewayd.ipc.v1.RouteService.WatchInstalled:output_type -> gatewayd.ipc.v1.WatchInstalledResponse
+	78, // 108: gatewayd.ipc.v1.RouteService.ListRoutes:output_type -> gatewayd.ipc.v1.ListRoutesResponse
+	78, // [78:109] is the sub-list for method output_type
+	47, // [47:78] is the sub-list for method input_type
+	47, // [47:47] is the sub-list for extension type_name
+	47, // [47:47] is the sub-list for extension extendee
+	0,  // [0:47] is the sub-list for field type_name
 }
 
 func init() { file_ipc_proto_init() }
@@ -2796,15 +4798,21 @@ func file_ipc_proto_init() {
 	if File_ipc_proto != nil {
 		return
 	}
+	file_ipc_proto_msgTypes[72].OneofWrappers = []any{
+		(*WatchInstalledResponse_Route)(nil),
+		(*WatchInstalledResponse_SnapshotEnd)(nil),
+		(*WatchInstalledResponse_Removed)(nil),
+		(*WatchInstalledResponse_PreservedLost)(nil),
+	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_ipc_proto_rawDesc), len(file_ipc_proto_rawDesc)),
-			NumEnums:      3,
-			NumMessages:   42,
+			NumEnums:      4,
+			NumMessages:   75,
 			NumExtensions: 0,
-			NumServices:   4,
+			NumServices:   5,
 		},
 		GoTypes:           file_ipc_proto_goTypes,
 		DependencyIndexes: file_ipc_proto_depIdxs,

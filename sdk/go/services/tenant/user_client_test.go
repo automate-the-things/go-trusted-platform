@@ -103,6 +103,41 @@ func TestUserClient_SetAuthToken(t *testing.T) {
 	})
 }
 
+// TestUserClient_SetAuthTokenDuringCalls fails under the race detector when the
+// token is read or written without a lock.
+func TestUserClient_SetAuthTokenDuringCalls(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Header.Get("Authorization") {
+		case "Bearer first", "Bearer second":
+			_ = json.NewEncoder(w).Encode(map[string]bool{"is_owner": true})
+		default:
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	defer server.Close()
+
+	client, err := NewRESTUserClient(server.URL, "first")
+	if err != nil {
+		t.Fatalf("NewRESTUserClient() error = %v", err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 50 {
+			client.SetAuthToken("second")
+		}
+	}()
+	for range 50 {
+		if _, err := client.GetTenant(context.Background()); err != nil {
+			t.Errorf("GetTenant() error = %v", err)
+		}
+		if _, err := client.IsTenantOwner(context.Background()); err != nil {
+			t.Errorf("IsTenantOwner() error = %v", err)
+		}
+	}
+	<-done
+}
+
 func TestUserClient_GetTenant(t *testing.T) {
 	t.Run("retrieves current user tenant", func(t *testing.T) {
 		now := time.Now().UTC()

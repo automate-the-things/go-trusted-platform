@@ -13,18 +13,17 @@
 
 //go:build integration
 
-// Package acme provides multi-protocol integration tests for ACME certificate services.
-// These tests verify that ACME operations work consistently across all protocol adapters
-// (CLI, REST, gRPC, QUIC, MCP, Unix) using a unified ACMECommands interface.
+// Package acme provides integration tests for ACME certificate services.
+// These tests verify the ACME operations of platformctl through the CLI adapter of
+// the ACMECommands interface.
 //
 // Run tests via:
 //
 //	make integration-test-acme
 //
-// The multiprotocol pattern enables:
-//   - Testing all protocols against the same test scenarios
-//   - Ensuring API consistency across transport layers
-//   - Easy addition of new protocol adapters
+// The scenarios are written against the ACMECommands interface, so an adapter for
+// another protocol runs them unchanged. Only the CLI adapter exists: no adapter
+// for REST, gRPC, QUIC, MCP or Unix does, and no scenario here covers them.
 package acme
 
 import (
@@ -44,21 +43,15 @@ import (
 // Multi-Protocol Test Entry Point
 // =============================================================================
 
-// TestACMEMultiProtocol runs the complete ACME test suite against all protocol adapters.
-// Each adapter implements the ACMECommands interface, enabling unified testing across
-// CLI, REST, gRPC, QUIC, MCP, and Unix protocols.
+// TestACMEMultiProtocol runs the ACME test suite against each adapter of the
+// ACMECommands interface. The CLI adapter is the only one.
 func TestACMEMultiProtocol(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 
-	// Get all protocol adapters that implement ACMECommands
+	// The protocol adapters that implement ACMECommands
 	adapters := []ACMECommands{
 		NewCLIAdapter(),
-		// NewRESTAdapter(),  // TODO: Implement
-		// NewGRPCAdapter(),  // TODO: Implement
-		// NewQUICAdapter(),  // TODO: Implement
-		// NewMCPAdapter(),   // TODO: Implement
-		// NewUnixAdapter(),  // TODO: Implement
 	}
 
 	gate := helpers.NewAdapterGate(t, "acme", helpers.AdapterNames(adapters)...)

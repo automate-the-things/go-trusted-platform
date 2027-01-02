@@ -101,6 +101,7 @@ func (bmcRESTRecorder) VirtualMediaStatus(w http.ResponseWriter, r *http.Request
 }
 func (bmcRESTRecorder) GetSensors(w http.ResponseWriter, r *http.Request)      { bmcRESTReach(w, r) }
 func (bmcRESTRecorder) GetSystemInfo(w http.ResponseWriter, r *http.Request)   { bmcRESTReach(w, r) }
+func (bmcRESTRecorder) DiscoverMACs(w http.ResponseWriter, r *http.Request)    { bmcRESTReach(w, r) }
 func (bmcRESTRecorder) Provision(w http.ResponseWriter, r *http.Request)       { bmcRESTReach(w, r) }
 func (bmcRESTRecorder) ProvisionStatus(w http.ResponseWriter, r *http.Request) { bmcRESTReach(w, r) }
 func (bmcRESTRecorder) ProvisioningConfigured() bool                           { return true }
@@ -174,7 +175,7 @@ func withBMCBearer(req *http.Request) { req.Header.Set("Authorization", "Bearer 
 
 func TestDaemonBMCREST_GuardsEveryRoute(t *testing.T) {
 	_, routes := bmcRESTRouter(t, nil)
-	require.Len(t, routes, 22, "every BMC route must be in this table: %v", routes)
+	require.Len(t, routes, 23, "every BMC route must be in this table: %v", routes)
 	var admin []string
 	for _, route := range routes {
 		if route.admin() {

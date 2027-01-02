@@ -59,7 +59,7 @@ func TestNewCommand(t *testing.T) {
 
 	// Verify subcommands are registered
 	subcommands := cmd.Commands()
-	assert.Len(t, subcommands, 3) // system, uki, uki-rebuild
+	assert.Len(t, subcommands, 4) // system, configured-disk, uki, uki-rebuild
 
 	// Verify key subcommands exist
 	expectedCommands := map[string]bool{
@@ -1514,6 +1514,80 @@ func TestRunSystemInstall_ConfigValidationFailed(t *testing.T) {
 	require.Error(t, err)
 	var validationErr ErrConfigValidationFailed
 	require.ErrorAs(t, err, &validationErr)
+}
+
+// A value that is not one of a flag's choices is refused before the
+// configuration is read. No case names a disk, so a command that accepts the
+// value stops at the configuration validation instead.
+func TestRunSystemInstall_UnknownFlagChoiceRefused(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "absent.yaml")
+	tests := []struct {
+		flag    string
+		value   string
+		allowed string
+	}{
+		{"os", "debain", "alpine, debian, fedora, ubuntu"},
+		{"os", "", "alpine, debian, fedora, ubuntu"},
+		{"partition-table", "msdos", "gpt, mbr"},
+		{"filesystem", "btrfs", "lvm, ext4"},
+		{"lockdown-mode", "integrty", "integrity, confidentiality"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.flag+"="+tt.value, func(t *testing.T) {
+			cmd := newSystemCommand(getTestFlagsWithFormat(cli.OutputFormatJSON))
+			cmd.SetArgs([]string{"--config", cfgPath, "--" + tt.flag + "=" + tt.value})
+
+			err := cmd.Execute()
+
+			var choiceErr flagChoiceError
+			require.ErrorAs(t, err, &choiceErr)
+			assert.Equal(t, tt.flag, choiceErr.flag)
+			assert.Equal(t, tt.value, choiceErr.value)
+			assert.Contains(t, err.Error(), "--"+tt.flag)
+			assert.Contains(t, err.Error(), "must be one of "+tt.allowed)
+		})
+	}
+}
+
+// The refusal comes before the config file is read: with a file that does not
+// parse, the error is still the flag's.
+func TestRunSystemInstall_UnknownFlagChoiceRefusedBeforeConfigRead(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "broken.yaml")
+	require.NoError(t, os.WriteFile(cfgPath, []byte("os: ["), 0o600))
+	run := func(osName string) error {
+		cmd := newSystemCommand(getTestFlagsWithFormat(cli.OutputFormatJSON))
+		cmd.SetArgs([]string{"--config", cfgPath, "--os=" + osName})
+		return cmd.Execute()
+	}
+
+	var loadErr ErrConfigLoadFailed
+	require.ErrorAs(t, run("debian"), &loadErr, "the file does not load")
+	var choiceErr flagChoiceError
+	require.ErrorAs(t, run("debain"), &choiceErr)
+}
+
+// Every documented choice still passes the check and reaches the
+// configuration validation, which fails because no disk is named.
+func TestRunSystemInstall_DocumentedFlagChoicesAccepted(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "absent.yaml")
+	for flag, values := range map[string][]string{
+		"os":              {"alpine", "debian", "fedora", "ubuntu"},
+		"partition-table": {"gpt", "mbr"},
+		"filesystem":      {"lvm", "ext4"},
+		"lockdown-mode":   {"integrity", "confidentiality"},
+	} {
+		for _, value := range values {
+			t.Run(flag+"="+value, func(t *testing.T) {
+				cmd := newSystemCommand(getTestFlagsWithFormat(cli.OutputFormatJSON))
+				cmd.SetArgs([]string{"--config", cfgPath, "--" + flag + "=" + value})
+
+				err := cmd.Execute()
+
+				var validationErr ErrConfigValidationFailed
+				require.ErrorAs(t, err, &validationErr)
+			})
+		}
+	}
 }
 
 func TestRunSystemInstall_PasswordRequiredInAutomatedMode(t *testing.T) {

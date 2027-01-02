@@ -76,7 +76,7 @@ Fetch device profile without activating:
 | `-key` | Path to IDevID private key (PEM) | Required |
 | `-ca` | Path to CA certificate bundle (PEM) | Required |
 | `-timeout` | Request timeout | `30s` |
-| `-retries` | Total number of attempts | `3` |
+| `-retries` | Total number of attempts, at least 1 | `3` |
 | `-retry-delay` | Delay after the first failure; it doubles after each further failure | `5s` |
 | `-profile-only` | Fetch profile only, don't activate | `false` |
 
@@ -124,6 +124,8 @@ else
     exit 1
 fi
 ```
+
+The client also exits with `0` when the server answers `quarantined`. To tell the two results apart, read the `Status` entry in its log.
 
 ## See Also
 

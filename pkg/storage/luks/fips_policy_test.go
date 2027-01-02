@@ -39,7 +39,7 @@ func TestApplyFIPSKeyslotPolicy_ResolvesOrPreserves(t *testing.T) {
 		t.Fatalf("empty values must be resolvable, not rejected: %v", err)
 	}
 
-	if fips.IsEnabled() {
+	if fips.KeyslotPolicyActive() {
 		// The load-bearing case: an empty KDF must NOT be left empty, because
 		// go-luks2 would then default it to argon2id.
 		if kdf != fips.KDFPBKDF2 {

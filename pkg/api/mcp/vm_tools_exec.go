@@ -202,19 +202,6 @@ func vmToolSnapshotID(args map[string]interface{}) (string, error) {
 	return id, nil
 }
 
-// vmToolBase64 extracts an optional base64-encoded argument.
-func vmToolBase64(args map[string]interface{}, key string) ([]byte, error) {
-	encoded := getString(args, key)
-	if encoded == "" {
-		return nil, nil
-	}
-	decoded, err := base64.StdEncoding.DecodeString(encoded)
-	if err != nil {
-		return nil, err
-	}
-	return decoded, nil
-}
-
 // =============================================================================
 // Executors
 // =============================================================================
@@ -299,9 +286,11 @@ func (r *ToolRegistry) executeVMAttest(ctx context.Context, args map[string]inte
 	if err != nil {
 		return nil, err
 	}
-	nonce, err := vmToolBase64(args, "nonce")
+	nonce, err := decodeBase64Arg(args, "nonce", func(_ string, cause error) error {
+		return ErrVMInvalidNonce{Cause: cause}
+	})
 	if err != nil {
-		return nil, ErrVMInvalidNonce{Cause: err}
+		return nil, err
 	}
 	pcrs := getIntSlice(args, "include_pcrs")
 	indices := make([]uint32, 0, len(pcrs))
@@ -360,9 +349,11 @@ func (r *ToolRegistry) executeVMAttestVerify(ctx context.Context, args map[strin
 
 // vmToolEvidence extracts a required base64 evidence argument.
 func vmToolEvidence(args map[string]interface{}, field string) ([]byte, error) {
-	value, err := vmToolBase64(args, field)
+	value, err := decodeBase64Arg(args, field, func(key string, cause error) error {
+		return ErrVMInvalidEvidence{Field: key, Cause: cause}
+	})
 	if err != nil {
-		return nil, ErrVMInvalidEvidence{Field: field, Cause: err}
+		return nil, err
 	}
 	if len(value) == 0 {
 		return nil, ErrVMInvalidEvidence{Field: field}

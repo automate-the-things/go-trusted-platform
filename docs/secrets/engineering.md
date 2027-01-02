@@ -1,6 +1,6 @@
 # Configuration Secret Resolution — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/config/secrets/`, `pkg/bootstrap/`, `pkg/app/secrets*.go` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/config/secrets/`, `pkg/bootstrap/`, `pkg/app/secrets*.go` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -396,6 +396,12 @@ Migration maps a dotted config path to a KMS path as
 `bmc.password` → `config/bmc/password`. It does not write a secret at that path
 ([cli.md](cli.md) §5).
 
+`parsePath` and `buildKMSPath` both accept an index such as `[0]`, but the scan
+in `pkg/cli/commands/bootstrap/helpers.go` never produces one.
+`UpdateSecretReferences` logs a path it cannot find and goes on, and the verb's
+logger discards its output. A reference inside a YAML list therefore stays as it
+was, without an error.
+
 ## 10. Test strategy
 
 | Layer | Location | Covers |
@@ -427,14 +433,19 @@ Fault-injection seams:
 | `dynamic-secrets resolver enabled but ...` / `xkms resolver enabled but ...` | warn | registry assembly |
 | `using quicbaas unified secret resolver registry` / `built standalone secret resolver registry` / `registered <x> resolver` | debug | registry assembly |
 | `file secret read failed` + `path` | error | `FileResolver` |
-| `resolved file secret` / `resolved secret via XKMS unseal` / `... GetKey` / `generated dynamic credential` + `length` | debug | resolvers |
+| `decryption failed` | error | `IDevIDResolver` |
+| `decrypting secret` + `ciphertext_len` / `secret decrypted successfully` + `plaintext_len` | debug | `IDevIDResolver` |
+| `generated dynamic credential` + `role`, `credential_id`, `lease_id` | debug | `DynamicSecretsResolver` |
+| `CanSeal check failed, falling back to GetKey` | debug | `XKMSSecretsResolver` |
+| `resolved file secret` / `resolved secret via XKMS unseal` / `... GetKey` + `length` | debug | resolvers |
 
 The per-field `secret reference unresolved` logging exists because the
 fail-closed sentinel is generic: without it an operator sees only *"unresolved
 secret reference remains"* with no way to tell which of dozens of `kms://`
 references blocked startup.
 
-**Field paths and byte lengths are logged. Values never are.** Keep it that way.
+**Field paths, file paths, role and credential IDs, and byte lengths are logged.
+Values never are.** Keep it that way.
 There are **no metrics** for resolution counts, latency or failures.
 
 ## 12. Related

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -243,4 +244,137 @@ func TestSweepDroppedTunnels_RecordUnusable(t *testing.T) {
 			assert.Zero(t, sweeps.calls)
 		})
 	}
+}
+
+// TestServe_RunsAndStopsTheMetricsEndpoint checks that serve starts the
+// configured metrics endpoint with the gateway and shuts it down cleanly
+// on the signal.
+func TestServe_RunsAndStopsTheMetricsEndpoint(t *testing.T) {
+	signals := make(chan os.Signal, 1)
+	signals <- syscall.SIGTERM
+	var logged bytes.Buffer
+	sweeps := &sweepRecorder{}
+	yaml := bgpOnlyConfig(t) + "metrics:\n  enabled: true\n  listen: \"127.0.0.1:0\"\n"
+
+	err := serve(serveConfig(t, yaml), slog.New(slog.NewTextHandler(&logged, nil)), signals, sweeps.sweep)
+
+	require.NoError(t, err)
+	out := logged.String()
+	assert.Contains(t, out, "Gateway metrics endpoint started")
+	assert.NotContains(t, out, "Gateway metrics endpoint shutdown failed")
+	assert.NotContains(t, out, "Gateway metrics endpoint exited with error")
+	assert.Contains(t, out, "Gateway daemon stopped")
+}
+
+// TestServe_RefusesAnUnbindableMetricsPort checks that a metrics port that
+// is already taken fails the boot before the datapath starts.
+func TestServe_RefusesAnUnbindableMetricsPort(t *testing.T) {
+	taken, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, taken.Close()) })
+	signals := make(chan os.Signal, 1)
+	signals <- syscall.SIGTERM
+	var logged bytes.Buffer
+	yaml := bgpOnlyConfig(t) + "metrics:\n  enabled: true\n  listen: \"" + taken.Addr().String() + "\"\n"
+
+	err = serve(serveConfig(t, yaml), slog.New(slog.NewTextHandler(&logged, nil)), signals, (&sweepRecorder{}).sweep)
+
+	var listenErr *ErrMetricsListen
+	require.True(t, errors.As(err, &listenErr), "got %v", err)
+	assert.Equal(t, taken.Addr().String(), listenErr.Address)
+	assert.NotContains(t, logged.String(), "Gateway daemon started")
+}
+
+// TestWriteTunnelsRecord checks the record is created when named, skipped
+// when not, and that a filesystem failure surfaces as *ErrTunnelsRecord.
+func TestWriteTunnelsRecord(t *testing.T) {
+	t.Run("no record is a no-op", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "absent")
+		require.NoError(t, writeTunnelsRecord(dir, ""))
+		assert.NoDirExists(t, dir)
+	})
+	t.Run("creates the data dir and the record", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "data")
+		record := filepath.Join(dir, "tunnels")
+		require.NoError(t, writeTunnelsRecord(dir, record))
+		assert.FileExists(t, record)
+	})
+	t.Run("a data dir that is a file", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "file")
+		require.NoError(t, os.WriteFile(file, nil, 0o600))
+		record := filepath.Join(file, "tunnels")
+		var recErr *ErrTunnelsRecord
+		require.True(t, errors.As(writeTunnelsRecord(file, record), &recErr))
+		assert.Equal(t, record, recErr.Path)
+	})
+	t.Run("a record path that is a directory", func(t *testing.T) {
+		dir := t.TempDir()
+		var recErr *ErrTunnelsRecord
+		require.True(t, errors.As(writeTunnelsRecord(dir, dir), &recErr))
+		assert.Equal(t, dir, recErr.Path)
+	})
+}
+
+// controlPlaneYAML returns a `control-plane:` section with the TLS fixture
+// identity, pointed at a local port nothing listens on.
+func controlPlaneYAML(t *testing.T, gatewayID string) string {
+	t.Helper()
+	certFile, keyFile, caFile := writeTLSFixtures(t)
+	closed, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	addr := closed.Addr().String()
+	require.NoError(t, closed.Close())
+	return "control-plane:\n  enabled: true\n  base-url: https://" + addr +
+		"\n  gateway-id: " + gatewayID +
+		"\n  cert-file: " + certFile + "\n  key-file: " + keyFile + "\n  ca-file: " + caFile + "\n"
+}
+
+// TestServe_RunsTheReporterAndReconciler checks that an enabled
+// control-plane section starts the telemetry reporter and the
+// desired-config reconciler with the gateway, and that both are drained
+// on the signal before the gateway stops.
+func TestServe_RunsTheReporterAndReconciler(t *testing.T) {
+	signals := make(chan os.Signal, 1)
+	signals <- syscall.SIGTERM
+	var logged bytes.Buffer
+	yaml := bgpOnlyConfig(t) + controlPlaneYAML(t, tlsFixtureCN)
+
+	err := serve(serveConfig(t, yaml), slog.New(slog.NewTextHandler(&logged, nil)), signals, (&sweepRecorder{}).sweep)
+
+	require.NoError(t, err)
+	out := logged.String()
+	assert.Contains(t, out, "Control-plane telemetry reporter started")
+	assert.Contains(t, out, "Desired-config reconciler started")
+	assert.Contains(t, out, "Gateway daemon stopped")
+}
+
+// TestServe_RefusesAReporterItCannotBuild checks that a control-plane
+// identity the certificate does not carry fails the boot before the
+// datapath starts.
+func TestServe_RefusesAReporterItCannotBuild(t *testing.T) {
+	signals := make(chan os.Signal, 1)
+	signals <- syscall.SIGTERM
+	var logged bytes.Buffer
+	yaml := bgpOnlyConfig(t) + controlPlaneYAML(t, "not-the-certificate-cn")
+
+	err := serve(serveConfig(t, yaml), slog.New(slog.NewTextHandler(&logged, nil)), signals, (&sweepRecorder{}).sweep)
+
+	var mismatch *ErrGatewayIDCertMismatch
+	require.True(t, errors.As(err, &mismatch), "got %v", err)
+	assert.Equal(t, tlsFixtureCN, mismatch.CertCN)
+	assert.NotContains(t, logged.String(), "Gateway daemon started")
+}
+
+// TestServe_RefusesAnInvalidControlPlaneSection checks that serve stops at
+// configuration load when the control-plane section is unusable.
+func TestServe_RefusesAnInvalidControlPlaneSection(t *testing.T) {
+	signals := make(chan os.Signal, 1)
+	signals <- syscall.SIGTERM
+	yaml := bgpOnlyConfig(t) + "control-plane:\n  enabled: true\n  base-url: https://127.0.0.1:1\n"
+
+	err := serve(serveConfig(t, yaml), slog.New(slog.NewTextHandler(io.Discard, nil)), signals, (&sweepRecorder{}).sweep)
+
+	var section *ErrConfigSection
+	require.True(t, errors.As(err, &section), "got %v", err)
+	assert.Equal(t, "control-plane", section.Section)
 }

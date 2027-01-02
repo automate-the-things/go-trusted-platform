@@ -1,6 +1,6 @@
 # Managed Switch Provisioning — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/switch/`, `pkg/webservice/v1/rest/switch/`, `pkg/api/daemon/switch_grpc_service.go`, `pkg/api/daemon/quic_switch.go`, `sdk/go/services/switch/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/switch/`, `pkg/webservice/v1/rest/switch/`, `pkg/api/daemon/switch_grpc_service.go`, `pkg/api/daemon/quic_switch.go`, `sdk/go/services/switch/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -21,8 +21,11 @@ directory is `pkg/switch/`. Importers alias it:
 | `service.go` | `Service`, `NewService`, `Service.Manager`, `Service.Close` |
 | `factory.go` | `ConfiguratorFactory`, `configuratorRegistry`, `NewConfigurator` |
 | `manager_factory.go` | `ManagerFactory`, `managerRegistry`, `NewManager` |
-| `ssh_manager.go` | `sshManager`, `newSSHManager`, `newSSHManagerWithExecutor`, `newSSHManagerWithDialer`, `buildConfigCommands`, `batchCommands`, `validateSSHManagerConfig`, all output parsers |
-| `ssh.go` | `sshExecutor`, `NewSSHExecutor`, `loadSSHKey`, `newKnownHostsStore`, `hostKeyOwner`, `hostKeyScope` |
+| `ssh_manager.go` | `sshManager`, `newSSHManager`, `newSSHManagerWithExecutor`, `newSSHManagerWithDialer`, `openExecutor`, `sessionExecutor`, `hostKeyOwner`, `buildConfigCommands`, `batchCommands`, `validateSSHManagerConfig`, all output parsers |
+| `transport/transport.go` | `Transport`, `Session`, `Target`, `Result`, `Register`, `Get` |
+| `transport/ssh.go` | `SSH`, the SSH transport, `loadSSHKey`, `newKnownHostsStore` |
+| `transport/errors.go` | The 8 typed errors of a transport |
+| `transport/transporttest/` | `Conformance`, the suite every transport passes, and `SSHSwitch`, an SSH server that acts as a switch (`NewSSHSwitch`, or `NewSSHSwitchOffering` for chosen algorithms) |
 | `cisco_nexus.go` | `ciscoNexusConfigurator`, `GenerateVLANCommands`, `GeneratePortCommands`, `ExpandPortRange`, `validateConfig`, `ValidateVLANConfig`, `ValidatePortConfig`, `containsError`, `joinInts` |
 | `noop.go` | `NewNoopConfigurator` |
 | `noop_manager.go` | `NewNoopManager` |
@@ -59,6 +62,24 @@ type SSHExecutor interface {
 }
 ```
 
+`pkg/switch/transport` holds the interfaces under the drivers:
+
+```go
+type Transport interface {
+    Open(ctx context.Context, target Target) (Session, error)
+}
+
+type Session interface {
+    Execute(ctx context.Context, commands []string) ([]Result, error)
+    Close() error
+}
+```
+
+`Execute` gives one `Result` for each command, in order. A command that the
+switch refuses has its error in `Result.Err`, and the next command still runs.
+The error of `Execute` itself means that the context ended between commands;
+the results so far come with it.
+
 ### 2.2 Constructors and factories
 
 | Symbol | Signature | Notes |
@@ -66,7 +87,8 @@ type SSHExecutor interface {
 | `NewService` | `([]Config, *slog.Logger) (*Service, error)` | One `Manager` per config. On any failure it closes the managers already built before returning. |
 | `NewManager` | `(*Config, *slog.Logger) (Manager, error)` | **A nil config returns `NewNoopManager()`, not an error.** |
 | `NewConfigurator` | `(*Config, *slog.Logger) (Configurator, error)` | **A nil config returns `NewNoopConfigurator()`, not an error.** |
-| `NewSSHExecutor` | `(context.Context, *Config) (SSHExecutor, error)` | Dials; see §3 |
+| `transport.Get` | `(string) (Transport, error)` | `ErrUnknownTransport{Name}` for a name that is not registered |
+| `transport.Register` | `(string, Transport) error` | `ErrAlreadyRegistered{Name}` for a name in use, `ErrInvalidRegistration` for an empty name or a nil transport |
 | `NewNoopManager` | `() Manager` | Every method returns nil / zero values |
 | `NewMemoryManager` | `(*Config) (Manager, error)` | Ports seeded from `Config.Ports` |
 | `NewNoopConfigurator` | `() Configurator` | Every method returns nil |
@@ -107,6 +129,7 @@ type Config struct {
     User           string       `yaml:"user"`
     Password       string       `yaml:"password,omitempty" secret:"true"`
     SSHKey         string       `yaml:"ssh_key,omitempty"`
+    Transport      string       `yaml:"transport,omitempty"`
     KnownHostsPath string       `yaml:"known_hosts_path,omitempty"`
     VLANs          []VLANConfig `yaml:"vlans"`
     Ports          []PortConfig `yaml:"ports"`
@@ -124,21 +147,36 @@ Vendors: `VendorCiscoNexus = "cisco-nexus"`, `VendorNoop = "noop"`,
 `VendorMemory = "memory"` (port state in memory, seeded from the config's
 ports; its configurator is the noop one). That is the complete set.
 
-## 3. SSH: what `NewSSHExecutor` actually requires
+## 3. SSH: what the transport actually requires
+
+Both drivers call `openExecutor`, which gives the `Config` to the transport it
+names as a `transport.Target`. With no `transport`, or with `ssh`, that is the
+SSH transport:
 
 ```
-NewSSHExecutor(ctx, config)
+openExecutor(ctx, config)
   config == nil                 → ErrNilConfig{}
-  config.SSHKey == ""           → ErrSSHConnectionFailed{Cause: ErrInvalidConfig{
-                                    Field:"ssh_key", Reason:"must be set"}}
-  config.KnownHostsPath == ""   → ErrSSHConnectionFailed{Cause: ErrInvalidConfig{
-                                    Field:"known_hosts_path",
-                                    Reason:"must be set; switch SSH requires pinned host keys"}}
-  loadSSHKey  → os.ReadFile → secure.NewBufferFromBytes → keys.ParsePEM
-  newKnownHostsStore(filepath.Dir(KnownHostsPath)) → filestorage.New → knownhosts.NewBackendStore
-  session.Dial{Host, Port, User, Key, HostKeyScope: scope.Service,
-               HostKeyOwner: Name-or-Host, KnownHostsStore}
+  transport.Configured(config.Transport)
+                                → ErrUnknownTransport{Name}, after the switch's name
+  .Open(ctx, Target{Host, Port, User, KeyPath: SSHKey,
+                    KnownHostsPath, PinOwner: Name-or-Host})
+    KeyPath == ""               → ErrInvalidTarget{Field:"ssh_key", Reason:"must be set"}
+    KnownHostsPath == ""        → ErrInvalidTarget{Field:"known_hosts_path",
+                                    Reason:"must be set; switch SSH requires pinned host keys"}
+    loadSSHKey  → os.ReadFile → secure.NewBufferFromBytes → keys.ParsePEM
+                                → ErrKeyLoad{Path, Cause}
+    newKnownHostsStore(filepath.Dir(KnownHostsPath)) → filestorage.New → knownhosts.NewBackendStore
+                                → ErrPinStore{Path, Cause}
+    no pin for PinOwner and Host → ErrNoPin{Host, Owner, Cause}; nothing is dialed
+    session.Dial{Host, Port, User, Key, HostKeyScope: scope.Service,
+                 HostKeyOwner: PinOwner, KnownHostsStore}
+                                → ErrConnectionFailed{Host, Cause}
 ```
+
+`openExecutor` returns each error of the transport inside
+`ErrSSHConnectionFailed{Host, Cause}`. It gives `ErrInvalidTarget` as
+`ErrInvalidConfig` with the same field and reason, and `ErrConnectionFailed` as
+its cause, because the host is named already.
 
 Four facts that are easy to get wrong:
 
@@ -157,6 +195,15 @@ Four facts that are easy to get wrong:
    fabric switch's `ID` as the owner, so the two share a pin only when the
    names are equal. Changing `Config.Name` changes the pin owner and invalidates the pin.
 
+**FIPS-only mode** (`GODEBUG=fips140=only`): the connection needs a switch that
+offers a NIST curve (`ecdh-sha2-nistp256`, `-nistp384` or `-nistp521`) and
+AES-CTR. With a switch that offers only X25519 (`curve25519-sha256`) or only
+ChaCha20-Poly1305 the connection is refused. It is also refused by a switch
+that offers `mlkem768x25519-sha256` or AES-GCM beside the others: the client
+prefers these two and then cannot use them, so turn them off on the switch.
+Each refusal is `ErrConnectionFailed`, and no credential and no command is
+sent. `transport/ssh_fips_test.go` checks this.
+
 ## 4. The password/key validation contradiction
 
 Two validators exist and they disagree:
@@ -166,7 +213,7 @@ Two validators exist and they disagree:
 | `validateSSHManagerConfig` | `newSSHManager` (the `Manager` path) | `Host`, `User`, and **`SSHKey` *or* `Password`** |
 | `validateConfig` | `newCiscoNexusConfigurator` (the `Configurator` path) | `Host`, `User`, and **`SSHKey`** |
 
-`NewSSHExecutor`, which both paths eventually use, requires `SSHKey` **and**
+The SSH transport, which both paths eventually use, requires `SSHKey` **and**
 `KnownHostsPath`.
 
 Consequence: a switch configured with `user` + `password` and no `ssh_key`
@@ -237,11 +284,11 @@ first port operation, not at startup.
 
 | Error | Fields | Returned when |
 |---|---|---|
-| `ErrNilConfig` | — | `NewSSHExecutor` or `Configure`/`Verify` got a nil config |
+| `ErrNilConfig` | — | `openExecutor` or `Configure`/`Verify` got a nil config |
 | `ErrInvalidConfig` | `Field`, `Reason` | Config validation in both validators; a malformed port name (`ValidatePortName`); a missing or duplicate switch identity (`NewService`); a bad mode, a duplicate port or a VLAN out of range in the `memory` driver |
-| `ErrSSHConnectionFailed` | `Host`, `Cause` | Dial, key load, or known-hosts store construction failed. `Unwrap` → cause |
+| `ErrSSHConnectionFailed` | `Host`, `Cause` | The transport opened no session: dial, key load, known-hosts store, or no pinned host key. `Unwrap` → cause |
 | `ErrSwitchConnectionFailed` | `Host`, `Cause` | Declared; **no non-test caller** |
-| `ErrCommandFailed` | `Command`, `Output`, `Cause` | `sshExecutor.Execute` non-zero exit; `Output` carries stderr |
+| `ErrCommandFailed` | `Command`, `Output`, `Cause` | `sessionExecutor.Execute` non-zero exit, or no result from the transport; `Output` carries stderr |
 | `ErrSSHCommandFailed` | `Command`, `Output`, `Cause` | `Manager` command failure, and the wrapped cause inside `ErrPortVLANSetFailed` |
 | `ErrSSHParseOutputFailed` | `Command`, `Output`, `Reason` | Any parser failure. `Output` holds the raw switch output, but `Error()` prints only the command and the reason |
 | `ErrPortVLANSetFailed` | `Port`, `VLANID`, `Cause` | `SetPortVLAN` |
@@ -276,9 +323,10 @@ constructs the handlers at all.
 
 | Path | Behaviour |
 |---|---|
-| Host-key verification | **Fail-closed, no TOFU.** No `known_hosts_path` ⇒ no connection. |
+| Host-key verification | **Fail-closed, no TOFU.** No `known_hosts_path`, or no pin for the switch ⇒ nothing is dialed. |
 | Missing SSH key | Refuse to dial. |
 | Unknown vendor | `ErrUnsupportedVendor`; `NewService` aborts and closes what it built. |
+| Unknown transport | `transport.ErrUnknownTransport` from `NewManager` and `NewConfigurator`, for every vendor, so the daemon does not start. A bootstrap configuration is refused when it is checked. A fabric's driver refuses it when it is made, and `FabricConfig.Validate` does not look it up ([sdn/fabric/engineering.md](../sdn/fabric/engineering.md#the-nexus-driver)). |
 | Unregistered switch name | `ErrManagerNotFound` → 404 / `codes.NotFound` / `StatusNotFound`. |
 | VLAN out of range | Rejected on every transport before reaching the driver. |
 | Any command output matching `containsError` | The operation returns an error. Bootstrap stops there and sends no further command; a runtime batch has already been sent whole. |
@@ -316,9 +364,11 @@ Rules:
    needs bootstrap setup.** The two registries are independent — a vendor may
    appear in one and not the other, and `NewConfigurator` will return
    `ErrUnsupportedVendor` for a vendor that only has a `Manager`.
-3. **Go through `SSHExecutor`.** Do not open your own SSH connection: the
-   enclave key handling and host-key pinning live in `NewSSHExecutor` and
-   re-implementing them re-introduces the TOFU hole.
+3. **Go through the transport.** Do not open your own SSH connection: the
+   enclave key handling and host-key pinning live in `pkg/switch/transport`,
+   and re-implementing them re-introduces the TOFU hole. A test in `pkg/arch`
+   refuses a driver that opens a connection. To reach a switch another way, add
+   a transport (§7.1).
 4. **Take an injectable executor for tests.** Follow
    `newSSHManagerWithExecutor` / `newCiscoNexusWithExecutor`.
 5. **Emit your own parse errors as `ErrSSHParseOutputFailed`** with the raw
@@ -330,6 +380,47 @@ Rules:
    404 on every port operation, and gRPC maps it to `NotFound` in
    `GetPortStatus`. The Cisco driver never returns it; the `memory` driver does.
 
+### 7.1 Adding a transport
+
+A transport is one package and one registration. No driver changes, and the
+drivers of this package and of the fabric can all use it.
+
+```go
+// Package example reaches a switch over its example interface.
+package example
+
+func init() {
+    if err := transport.Register("example", &exampleTransport{}); err != nil {
+        panic(err)
+    }
+}
+
+func (t *exampleTransport) Open(ctx context.Context, target transport.Target) (transport.Session, error)
+```
+
+Import the package for its registration in the binary that uses it, and name
+it in the switch's `transport` setting.
+
+Rules:
+
+1. **Prove the switch before you send a credential, and encrypt the
+   connection.** When either is not possible, `Open` returns an error and no
+   session. There is no setting that turns this off.
+2. **Pass `transporttest.Conformance`.** It asks for both, and for the order of
+   the results, the errors and `Close`. A transport that fails it is not
+   registered in a release.
+3. **Look the pin up under `Target.PinOwner`.** It is the switch's name in this
+   package and its `id` in a fabric.
+4. **Carry command lines, and nothing else.** A transport knows no VLAN and no
+   port. A management interface that takes no command lines needs a driver of
+   its own.
+5. **Give one result for each command, in order.** A failed command has its
+   error in its own result. Whether to go on is the driver's decision.
+
+The name is taken for the whole process: a second registration of it, `ssh`
+included, is `ErrAlreadyRegistered`. The validators of §4 still ask for the
+settings they ask for now, whichever transport is named.
+
 ## 8. Output parsing contract
 
 | Parser | Input command | Extracts |
@@ -337,7 +428,7 @@ Rules:
 | `parseAccessVLANFromSwitchport` | `show interfaces <port> switchport` | Access VLAN, via `(?i)access\s+mode\s+vlan:\s*(\d+)` |
 | `parseSwitchportOutput` | same | `Mode` (operational mode preferred, administrative as fallback), `AccessVLAN`, `TrunkVLANs`, `NativeVLAN` (from `Trunking Native Mode VLAN:`), `Enabled` (from the literal `switchport: enabled`; `GetPortStatus` overwrites it) |
 | `parseInterfaceStatusTable` | `show interfaces status`, `show interfaces <port> status` | Per-port `Port`, `Enabled`, `LinkUp`, `Mode`, `AccessVLAN`, `Description` |
-| `parseTrunkVLANList` | — | Comma-separated VLAN list; unparseable entries are silently dropped |
+| `parseTrunkVLANList` | — | Comma-separated VLAN list. An entry that is not one number, including a range such as `10-20`, is silently dropped |
 
 `parseInterfaceStatusTable` finds the header by searching for a line containing
 `port`, `status` and `vlan` (case-insensitive), derives column offsets from it
@@ -395,8 +486,9 @@ switches:
 | `host` | string | yes (SSH vendors) | — | |
 | `port` | int | no | `22` | Passed to `session.Dial`, which uses 22 when it is zero |
 | `user` | string | yes (SSH vendors) | — | |
-| `ssh_key` | string | **yes in practice** | — | `validateSSHManagerConfig` will accept `password` instead; `NewSSHExecutor` will not (§4) |
+| `ssh_key` | string | **yes in practice** | — | `validateSSHManagerConfig` will accept `password` instead; the SSH transport will not (§4) |
 | `known_hosts_path` | string | **yes in practice** | — | Not checked by either validator; enforced at dial time |
+| `transport` | string | no | `ssh` | The registered name of the transport that reaches the switch; an unknown name is refused at start. `ssh` is the only one in this repository |
 | `password` | string | no | — | Tagged `secret:"true"`; **not used for authentication** |
 | `vlans[]` | list | no | — | No driver built from this block reads it |
 | `ports[]` | list | no | — | Read only by the `memory` vendor, which seeds its ports from it |
@@ -431,7 +523,11 @@ to non-privileged callers.
 | Unit — SSH driver | `pkg/switch/ssh_manager_test.go` | Every `Manager` method against a mocked `SSHExecutor` |
 | Unit — SSH connection life cycle | `pkg/switch/ssh_manager_{cancel,close_dial,concurrency,reconnect,session}_test.go` | Cancellation, `Close` during a dial, serialisation, reconnect after a failure |
 | Unit — memory driver and names | `pkg/switch/memory_manager_test.go`, `port_name_test.go`, `service_identity_port_alias_test.go` | Port state, port-name allow-list, switch identity, port-name aliases |
-| Unit — SSH session | `pkg/switch/ssh_test.go` | Key loading, known-hosts store, fail-closed guards |
+| Unit — drivers over the transport | `pkg/switch/ssh_test.go` | Fail-closed guards and the errors a driver gives for them |
+| Unit — commands on the wire | `pkg/switch/wire_commands_test.go` | The exact command lines of every `Manager` and `Configurator` operation, as an SSH server receives them |
+| Unit — transport by name | `pkg/switch/transport_config_test.go` | SSH with no setting, an unknown name refused, both drivers over a second transport with the same commands |
+| Unit — SSH transport | `pkg/switch/transport/*_test.go` | Conformance, no dial without a pin, key destroyed on every path, registry refusals, the algorithms that work in FIPS-only mode |
+| Unit — conformance suite | `pkg/switch/transport/transporttest/conformance_test.go` | Each check of the suite fails for a transport that breaks it |
 | Unit — Cisco configurator | `pkg/switch/cisco_nexus_test.go` | Command generation, range expansion, `Verify`, `ValidateVLANConfig`/`ValidatePortConfig` |
 | Unit — registries | `pkg/switch/factory_test.go`, `manager_test.go` | Vendor dispatch, nil-config no-op behaviour |
 | Unit — no-op | `pkg/switch/noop_test.go` | No-op driver |

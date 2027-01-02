@@ -160,7 +160,9 @@ verifyResponse, err := client.VerifyQuote(ctx, verifyRequest)
 TPMS_ATTEST magic and type, compares `extraData` with the nonce (or with
 SHA-256(nonce || channel_binding) when a binding is given), and verifies the
 signature under `signature_algorithm`; an absent or unknown algorithm is
-refused. Empty `quote` or `signature` is `InvalidArgument`. It does not compare
+refused. Always send the nonce you chose; a binding without a nonce is refused. An unreadable AK
+key gives `verified` = `false`. Empty `quote` or `signature` is
+`InvalidArgument`. It does not compare
 `expected_pcrs` and does not fill `actual_pcrs`: steps 3 and 4 are left to the
 caller.
 
@@ -175,7 +177,10 @@ type for IDevID certificate issuance.
   configuration, an open TPM and the platform CA; without one of them it
   returns `ErrEnrollmentUnavailable`. `acme.client.enrollment.challenge` selects
   enroll-01 or endorse-01. One enrollment may take at most 5 minutes. It stores
-  the issued IAK and IDevID certificates and imports the issuing chain.
+  the issued IAK and IDevID certificates and imports the issuing chain. It then
+  fetches the device's provisioning profile and activates it; a failure there is
+  logged and does not fail the enrollment. Without `acme.client.enrollment`,
+  `CompletePlatformIdentity` issues both certificates from the local platform CA.
 - **Server side:** the daemon registers the `enroll-01` verifier
   (`buildChallengeMap`, `pkg/daemon/commands/serve.go`) when the web service's
   ACME `challenges` list names it.
@@ -359,8 +364,12 @@ every bank the TPM supports.
 
 There is no per-policy PCR list in the configuration (`attestation.policies`
 does not exist). The `attestation:` section (`config.Attestation`,
-`pkg/config/attestation.go`) carries the quote PCR selection and one policy
-engine block:
+`pkg/config/attestation.go`) carries a quote PCR selection, one policy engine
+block, the `workload` and `manifest` groups and the `reporting` group. Only
+`reporting` changes what the daemon does; it runs the control plane's collector
+and selects who may request a quote. Every key is listed in the
+[attestation configuration](../attestation/engineering.md#5-configuration). The
+quote and policy keys look like this:
 
 ```yaml
 attestation:
@@ -392,12 +401,13 @@ decision.
 
 ## Related Documentation
 
-- [README](user.md#capabilities-and-default-keys) - TPM module overview
+- [User guide](user.md#capabilities-and-default-keys) - TPM module overview
 - [Architecture](architecture.md) - TPM integration details
 - [Sealing](engineering.md#sealing-and-pcr-policies) - PCR-based data protection
 - [PCRs](engineering.md#pcr-assignments) - Platform Configuration Register reference
 - [Security](security.md) - Security considerations and CVEs
 - [API Reference](api.md) - index of transports and RPCs
+- [Attestation](../attestation/architecture.md) - the control plane's collector, baselines and device verdicts
 - [CA ACME](../ca/acme.md) - ACME server and enroll-01
 
 ## References
@@ -405,7 +415,7 @@ decision.
 ### TCG Specifications
 
 - [TCG Remote Attestation](https://trustedcomputinggroup.org/resource/tcg-attestation/)
-- [TPM 2.0 Keys for Device Identity](https://trustedcomputinggroup.org/wp-content/uploads/TPM-2p0-Keys-for-Device-Identity-and-Attestation_v1_r12_pub10082021.pdf)
+- [TPM 2.0 Keys for Device Identity and Attestation, version 1.1](https://www.trustedcomputinggroup.org/resources/documents/tpm-2-0-keys-for-device-identity-and-attestation)
 - [TCG TPM 2.0 Provisioning Guidance](https://trustedcomputinggroup.org/wp-content/uploads/TCG-TPM-v2.0-Provisioning-Guidance-Published-v1r1.pdf)
 
 ### Implementation Guides

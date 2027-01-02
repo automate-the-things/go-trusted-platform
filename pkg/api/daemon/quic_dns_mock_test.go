@@ -122,7 +122,7 @@ func (m *MockDNSService) Zone(ctx context.Context, zoneName string) (*entities.Z
 		Internal:    true,
 		RecordSet: entities.RecordSet{
 			ARecords: []*entities.ARecord{
-				{Name: "test", Value: "192.168.1.1", TTL: 3600},
+				{Name: "test", Value: "192.0.2.1", TTL: 3600},
 			},
 		},
 	}, nil
@@ -173,7 +173,7 @@ func (m *MockDNSService) ListZones(ctx context.Context) ([]*entities.Zone, error
 			Internal:    true,
 			RecordSet: entities.RecordSet{
 				ARecords: []*entities.ARecord{
-					{Name: "server1", Value: "192.168.1.10", TTL: 3600},
+					{Name: "server1", Value: "192.0.2.10", TTL: 3600},
 				},
 			},
 		},
@@ -215,6 +215,20 @@ func (m *MockDNSService) SaveAndSign(ctx context.Context, zone *entities.Zone) e
 		return m.SaveAndSignFunc(ctx, zone)
 	}
 	return nil
+}
+
+// ChangeZone implements dns.DNSService.ChangeZone through Zone and Save, so a
+// test that scripts ZoneFunc and SaveFunc scripts the change too.
+func (m *MockDNSService) ChangeZone(ctx context.Context, zoneName string, change func(*entities.Zone) error) error {
+	m.trackCall("ChangeZone")
+	zone, err := m.Zone(ctx, zoneName)
+	if err != nil {
+		return err
+	}
+	if err := change(zone); err != nil {
+		return err
+	}
+	return m.Save(ctx, zone)
 }
 
 // Delete implements dns.DNSService.Delete
@@ -283,7 +297,7 @@ func (m *MockDNSService) GetRecord(ctx context.Context, name, recordType string)
 	}
 	switch recordType {
 	case "A":
-		return &entities.ARecord{Name: name, Value: "192.168.1.1", TTL: 3600}, nil
+		return &entities.ARecord{Name: name, Value: "192.0.2.1", TTL: 3600}, nil
 	case "AAAA":
 		return &entities.AAAARecord{Name: name, Value: "2001:db8::1", TTL: 3600}, nil
 	case "CNAME":
@@ -306,8 +320,8 @@ func (m *MockDNSService) ListRecords(ctx context.Context, zoneName string) ([]in
 		return m.ListRecordsFunc(ctx, zoneName)
 	}
 	return []interface{}{
-		&entities.ARecord{Name: "www", Value: "192.168.1.1", TTL: 3600},
-		&entities.ARecord{Name: "api", Value: "192.168.1.2", TTL: 3600},
+		&entities.ARecord{Name: "www", Value: "192.0.2.1", TTL: 3600},
+		&entities.ARecord{Name: "api", Value: "192.0.2.2", TTL: 3600},
 		&entities.CNAMERecord{Name: "mail", Value: "mailserver.example.com.", TTL: 3600},
 	}, nil
 }
@@ -356,7 +370,7 @@ func (m *MockDNSService) Resolve(ctx context.Context, name, recordType string) (
 	if m.ResolveFunc != nil {
 		return m.ResolveFunc(ctx, name, recordType)
 	}
-	return []string{"192.168.1.1"}, nil
+	return []string{"192.0.2.1"}, nil
 }
 
 // RegisterWithNetworkZone implements dns.DNSService.RegisterWithNetworkZone

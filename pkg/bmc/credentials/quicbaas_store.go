@@ -95,6 +95,14 @@ func (s *QuicBaaSStore) Get(ctx context.Context, name string) (*bmc.Credentials,
 // already exists, a new version is created via RotateSecret. For new
 // credentials, StoreSecret is used to create the initial version.
 // After return, the marshaled bytes are scrubbed from memory.
+//
+// A pending password is written in the same record and the same request as
+// the current one, so no reader sees one without the other. The store takes
+// ownership of creds (and destroys them after the write) only when Put
+// returns nil.
+//
+// Put has no expected version to give: the secrets service offers no
+// conditional write, so the later of two writers wins.
 func (s *QuicBaaSStore) Put(ctx context.Context, name string, creds *bmc.Credentials) error {
 	if name == "" {
 		return bmc.ErrInvalidCredentials{Reason: "empty name"}
@@ -131,7 +139,11 @@ func (s *QuicBaaSStore) Put(ctx context.Context, name string, creds *bmc.Credent
 			})
 		}
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	creds.Destroy()
+	return nil
 }
 
 // Create stores creds at bmc.CredentialPath(name) only when no account
@@ -329,7 +341,10 @@ func isNotFound(err error) bool {
 }
 
 // notFoundChain walks err and reports whether it met a coded error and
-// whether every coded error it met says not found.
+// whether every coded error it met says not found. The branches of a
+// joined error are independent failures, so each one must itself carry a
+// not-found code: a branch without a code is an unexplained failure and
+// refuses absence.
 func notFoundChain(err error) (coded, absent bool) {
 	if err == nil {
 		return false, true
@@ -356,7 +371,7 @@ func notFoundChain(err error) (coded, absent bool) {
 		for _, inner := range multi.Unwrap() {
 			c, a := notFoundChain(inner)
 			coded = coded || c
-			absent = absent && a
+			absent = absent && c && a
 		}
 		return coded, absent
 	}

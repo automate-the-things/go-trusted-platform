@@ -45,15 +45,19 @@
 #   go-trusted-platform-sdk-<version>.tgz  npm pack of sdk/javascript, built,
 #                                          its version <version>
 # and one <asset>.sha256 in sha256sum format for each. The server tarball is
-# reproducible: sorted, owner 0, mtime the commit's, gzip without a name or
-# time. The SDK is packed from the committed tree (git archive), so the
+# reproducible: sorted, owner 0, mtime the commit's, modes under umask 022,
+# gzip without a name or time. The SDK is packed from the committed tree (git archive), so the
 # checkout is never modified.
 #
 # push-images needs GITHUB_REPOSITORY and GHCR_TOKEN (the job's
 # GITHUB_TOKEN, packages: write), and the daemon holding `make -s
 # toolchain-image` and `make -s it-image` (scripts/ci-image-cache.sh pull).
 # A tag ghcr.io already holds is never overwritten: published assets are
-# immutable (release-versioning.md §3).
+# immutable (release-versioning.md §3). When it holds this very image, a run
+# that failed after that push is being repeated: the image is named, not
+# pushed again. With another image, or when the registry does not answer
+# whether it holds the tag, push-images fails. Its output is one line per
+# image, <name>@<digest>.
 #
 # it-keys (#3146) reads the file ci-it-keys.env that ci.yml's
 # integration-image job records on a push to main (artifact ci-it-keys):
@@ -144,6 +148,9 @@ build() {
   work=$(mktemp -d)
   # shellcheck disable=SC2064 # expand now: work is local
   trap "rm -rf '$work'" EXIT
+  # The server archive and the SDK package record the modes of the files
+  # made below: they are the release's, not the caller's umask's.
+  umask 022
 
   # The binaries, by the Makefile's build targets, stamped with the version.
   make build build-arm64 build-gatewayd-arm64 "APP_VERSION=$v" >&2
@@ -340,7 +347,7 @@ check() {
 }
 
 push_images() {
-  local v=$1 repo fam local_tag path ref cfg
+  local v=$1 repo fam local_tag path ref cfg err held want digest
   repo=${GITHUB_REPOSITORY:-}
   [ -n "$repo" ] || die "GITHUB_REPOSITORY is not set"
   [ -n "${GHCR_TOKEN:-}" ] || die "GHCR_TOKEN is not set (the job's GITHUB_TOKEN)"
@@ -354,12 +361,29 @@ push_images() {
     path="$repo/$([ "$fam" = it ] && echo ci-it || echo toolchain)"
     ref="ghcr.io/$path:$v"
     docker image inspect "$local_tag" >/dev/null 2>&1 || die "the daemon holds no $local_tag (scripts/ci-image-cache.sh pull $fam)"
-    if DOCKER_CONFIG=$cfg docker manifest inspect "$ref" >/dev/null 2>&1; then
-      die "ghcr.io already holds $ref; a published version is never overwritten"
+    if err=$(DOCKER_CONFIG=$cfg docker manifest inspect "$ref" 2>&1 >/dev/null); then
+      DOCKER_CONFIG=$cfg docker pull -q "$ref" >/dev/null || die "ghcr.io holds $ref, but the pull that compares it failed"
+      want=$(docker image inspect --format '{{.Id}}' "$local_tag") || die "cannot read the image ID of $local_tag"
+      held=$(docker image inspect --format '{{.Id}}' "$ref") || die "cannot read the image ID of $ref"
+      if [ "$held" != "$want" ]; then
+        docker image rm "$ref" >/dev/null 2>&1 || true   # drops the pulled tag
+        die "ghcr.io already holds $ref with another image than $local_tag; a published version is never overwritten"
+      fi
+      echo "release-assets: ghcr.io already holds $ref with this image; not pushed again" >&2
+    else
+      case $err in
+        *"no such manifest"* | *"manifest unknown"* | *"name unknown"*) ;;
+        *) die "cannot read whether ghcr.io holds $ref: $err" ;;
+      esac
+      docker tag "$local_tag" "$ref"
+      DOCKER_CONFIG=$cfg docker push -q "$ref" >/dev/null || die "the push of $ref failed"
     fi
-    docker tag "$local_tag" "$ref"
-    DOCKER_CONFIG=$cfg docker push -q "$ref" >/dev/null || die "the push of $ref failed"
-    docker image inspect --format '{{index .RepoDigests 0}}' "$ref"
+    # The image can carry the digest of another registry it was pulled from
+    # too, so the digest is chosen by name.
+    digest=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$ref") || die "cannot read the digest of $ref"
+    digest=$(awk -v name="ghcr.io/$path@" 'index($0, name) == 1 && !n++' <<<"$digest")
+    [ -n "$digest" ] || die "the daemon names no digest of $ref"
+    printf '%s\n' "$digest"
     docker image rm "$ref" >/dev/null 2>&1 || true   # untags only
   done
 }

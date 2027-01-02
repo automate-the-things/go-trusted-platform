@@ -14,6 +14,7 @@
 package iso
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -24,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -636,5 +638,42 @@ func TestDownloadISO_Pinned(t *testing.T) {
 		err := DownloadISO(context.Background(), c)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "not a hex SHA-256 digest")
+	})
+}
+
+func TestCopyWithContext_Coverage(t *testing.T) {
+	t.Run("copy all data", func(t *testing.T) {
+		src := strings.NewReader("hello, world!")
+		var dst bytes.Buffer
+
+		ctx := context.Background()
+		written, err := copyWithContext(ctx, &dst, src)
+		require.NoError(t, err)
+		assert.Equal(t, int64(13), written)
+		assert.Equal(t, "hello, world!", dst.String())
+	})
+
+	t.Run("copy empty data", func(t *testing.T) {
+		src := strings.NewReader("")
+		var dst bytes.Buffer
+
+		ctx := context.Background()
+		written, err := copyWithContext(ctx, &dst, src)
+		require.NoError(t, err)
+		assert.Equal(t, int64(0), written)
+	})
+
+	t.Run("copy with canceled context", func(t *testing.T) {
+		// Create a large reader that will be interrupted
+		largeData := make([]byte, 1024*1024) // 1MB
+		src := bytes.NewReader(largeData)
+		var dst bytes.Buffer
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel() // Cancel immediately
+
+		_, err := copyWithContext(ctx, &dst, src)
+		assert.Error(t, err)
+		assert.Equal(t, context.Canceled, err)
 	})
 }

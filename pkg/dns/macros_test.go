@@ -15,7 +15,9 @@ package dns
 
 import (
 	"errors"
+	"net"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/entities"
@@ -87,6 +89,9 @@ func TestSetupMacros(t *testing.T) {
 			},
 		},
 	}
+	previousLookup := preferredIPv4
+	t.Cleanup(func() { preferredIPv4 = previousLookup })
+	preferredIPv4 = func() net.IP { return net.IPv4(192, 0, 2, 10) }
 
 	assert.NoError(t, setupMacros())
 
@@ -97,7 +102,18 @@ func TestSetupMacros(t *testing.T) {
 	assert.Equal(t, "example.com.", macros["PUBLIC_DOMAIN"])
 	assert.Equal(t, "internal.local.", macros["PRIVATE_DOMAIN"])
 	assert.NotEmpty(t, macros["HOSTNAME"])
-	assert.NotEmpty(t, macros["PREFERRED_IP"])
+	assert.Equal(t, "192.0.2.10", macros["PREFERRED_IP"])
+}
+
+func TestSetupMacros_NoPreferredAddress(t *testing.T) {
+	previousConfig, previousLookup := Configuration, preferredIPv4
+	t.Cleanup(func() { Configuration, preferredIPv4 = previousConfig, previousLookup })
+	Configuration = &Config{}
+	preferredIPv4 = func() net.IP { return nil }
+
+	assert.NoError(t, setupMacros())
+
+	assert.Empty(t, ExpandVar("${PREFERRED_IP}"))
 }
 
 func TestSetupMacros_HostnamePanic(t *testing.T) {
@@ -365,4 +381,87 @@ func TestExpandVar_MultipleOccurrences(t *testing.T) {
 func TestErrMacroNotFound(t *testing.T) {
 	assert.NotNil(t, ErrMacroNotFound)
 	assert.Equal(t, "dns: macro not found", ErrMacroNotFound.Error())
+}
+
+func TestRestorePublicAddressRecords_EquivalentOwnerSpellings(t *testing.T) {
+	countOwner := func(z *entities.Zone, rtype string) int {
+		n := 0
+		want := "www.newzone.com."
+		switch rtype {
+		case "A":
+			for _, r := range z.RecordSet.ARecords {
+				if r != nil && strings.EqualFold(recordOwnerFQDN(r.Name, z.Name), want) {
+					n++
+				}
+			}
+		case "AAAA":
+			for _, r := range z.RecordSet.AAAARecords {
+				if r != nil && strings.EqualFold(recordOwnerFQDN(r.Name, z.Name), want) {
+					n++
+				}
+			}
+		}
+		return n
+	}
+
+	tests := []struct {
+		name      string
+		pending   string
+		cname     string
+		a         string
+		aaaa      string
+		wantA     int
+		wantAAAA  int
+		restoring bool
+	}{
+		{name: "CNAME fqdn blocks A", pending: "A/www", cname: "www.newzone.com."},
+		{name: "CNAME upper case blocks A", pending: "A/www", cname: "WWW"},
+		{name: "CNAME mixed case fqdn blocks A", pending: "A/www", cname: "www.NewZone.com."},
+		{name: "CNAME fqdn blocks AAAA", pending: "AAAA/www", cname: "www.newzone.com."},
+		{name: "CNAME upper case blocks AAAA", pending: "AAAA/www", cname: "WWW"},
+		{name: "A fqdn not duplicated", pending: "A/www", a: "www.newzone.com.", wantA: 1},
+		{name: "A upper case not duplicated", pending: "A/www", a: "WWW", wantA: 1},
+		{name: "A mixed case fqdn not duplicated", pending: "A/www", a: "www.NewZone.com.", wantA: 1},
+		{name: "AAAA fqdn not duplicated", pending: "AAAA/www", aaaa: "www.newzone.com.", wantAAAA: 1},
+		{name: "AAAA upper case not duplicated", pending: "AAAA/www", aaaa: "WWW", wantAAAA: 1},
+		{name: "AAAA mixed case fqdn not duplicated", pending: "AAAA/www", aaaa: "www.NewZone.com.", wantAAAA: 1},
+		{name: "CNAME on another name lets A restore", pending: "A/www", cname: "api.newzone.com.", wantA: 1, restoring: true},
+		{name: "CNAME on another name lets AAAA restore", pending: "AAAA/www", cname: "API", wantAAAA: 1, restoring: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			setupPublicAddressZoneTest(t)
+			macros["PUBLIC_IPv4"] = "192.0.2.20"
+			macros["PUBLIC_IPv6"] = "2001:db8::20"
+
+			existing := &entities.Zone{
+				Name:                  "newzone.com.",
+				TenantID:              "test-tenant",
+				PendingAddressRecords: []string{tc.pending},
+			}
+			if tc.cname != "" {
+				existing.RecordSet.CNAMERecords = []*entities.CNAMERecord{
+					{Name: tc.cname, Value: "app.newzone.com.", TTL: 3600},
+				}
+			}
+			if tc.a != "" {
+				existing.RecordSet.ARecords = []*entities.ARecord{
+					{Name: tc.a, Value: "192.0.2.99", TTL: 3600},
+				}
+			}
+			if tc.aaaa != "" {
+				existing.RecordSet.AAAARecords = []*entities.AAAARecord{
+					{Name: tc.aaaa, Value: "2001:db8::99", TTL: 3600},
+				}
+			}
+
+			restored := restorePublicAddressRecords(existing, publicAddressWWWTemplate())
+
+			assert.Equal(t, tc.restoring, restored)
+			assert.Equal(t, tc.wantA, countOwner(existing, "A"), "A records owned by www")
+			assert.Equal(t, tc.wantAAAA, countOwner(existing, "AAAA"), "AAAA records owned by www")
+			assert.NotContains(t, existing.PendingAddressRecords, tc.pending)
+		})
+	}
 }

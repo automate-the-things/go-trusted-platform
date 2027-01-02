@@ -329,6 +329,130 @@ func TestRemovePipeline_ReportsAFailedDelete(t *testing.T) {
 	assert.True(t, rt.PipelineInstalled(), "a failed removal keeps the record so a retry can finish it")
 }
 
+// TestRemovePipeline_ReportsAFailedFailModeRestore: a bridge that keeps
+// fail_mode secure without the pipeline drops every frame, so a refused
+// restore is an error and the next removal tries it again.
+func TestRemovePipeline_ReportsAFailedFailModeRestore(t *testing.T) {
+	ctx := context.Background()
+	rt := newTestRuntime()
+	ovsFake := rt.OVS.(*fakeOVSClient)
+	ovsFake.failMode = "standalone"
+	require.NoError(t, rt.EnsurePipeline(ctx, "gw-1", TerminalNormal))
+
+	refused := errors.New("fail_mode refused")
+	ovsFake.failModeErr = refused
+	err := rt.RemovePipeline(ctx)
+	var remove *ErrPipelineRemoveFailed
+	require.True(t, errors.As(err, &remove), "got %v", err)
+	assert.Equal(t, "restore fail_mode", remove.Step)
+	assert.ErrorIs(t, err, refused)
+	assert.True(t, rt.PipelineInstalled(), "the record stays so a retry can finish the removal")
+	assert.Equal(t, "gatewayd:gw-1", ovsFake.externalIDs[PipelineOwnerKey], "the bridge is still held")
+
+	ovsFake.failModeErr = nil
+	require.NoError(t, rt.RemovePipeline(ctx))
+	assert.Equal(t, "standalone", ovsFake.failMode)
+	assert.Equal(t, "", ovsFake.externalIDs[PipelineOwnerKey])
+	assert.False(t, rt.PipelineInstalled())
+}
+
+// TestEnsurePipeline_ReinstallsAfterAPartialRemove: the flows are gone when
+// a later removal step fails, so the same owner installs them again and the
+// bridge's first fail_mode is still the one that comes back.
+func TestEnsurePipeline_ReinstallsAfterAPartialRemove(t *testing.T) {
+	ctx := context.Background()
+	rt := newTestRuntime()
+	ovsFake := rt.OVS.(*fakeOVSClient)
+	ovsFake.failMode = "standalone"
+	require.NoError(t, rt.EnsurePipeline(ctx, "gw-1", TerminalNormal))
+	ovsFake.failModeErr = errors.New("fail_mode refused")
+	require.Error(t, rt.RemovePipeline(ctx))
+	ovsFake.failModeErr = nil
+
+	require.NoError(t, rt.EnsurePipeline(ctx, "gw-1", TerminalNormal))
+	assert.Len(t, pipelineRules(rt.Controller.(*fakeFlowController).allRules()), 8, "the deleted flows are installed again")
+	require.NoError(t, rt.RemovePipeline(ctx))
+	assert.Equal(t, "standalone", ovsFake.failMode)
+}
+
+// secureOnlyOVS accepts fail_mode secure and refuses every other mode until
+// it is allowed.
+type secureOnlyOVS struct {
+	*fakeOVSClient
+	allow bool
+}
+
+func (o *secureOnlyOVS) SetBridgeFailMode(ctx context.Context, name, mode string) error {
+	if mode != PipelineFailMode && !o.allow {
+		return errors.New("fail_mode refused")
+	}
+	return o.fakeOVSClient.SetBridgeFailMode(ctx, name, mode)
+}
+
+// TestEnsurePipeline_KeepsARefusedRestore: when an install fails and the
+// bridge refuses its previous fail_mode, the error names both and the mode
+// is owed: the next removal, or the removal after the next install, restores
+// it.
+func TestEnsurePipeline_KeepsARefusedRestore(t *testing.T) {
+	ctx := context.Background()
+	for _, reinstall := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reinstall=%t", reinstall), func(t *testing.T) {
+			rt := newTestRuntime()
+			client := &secureOnlyOVS{fakeOVSClient: rt.OVS.(*fakeOVSClient)}
+			client.failMode = "standalone"
+			rt.OVS = client
+			ctrl := rt.Controller.(*fakeFlowController)
+			ctrl.installErr = errors.New("ovs is unreachable")
+
+			err := rt.EnsurePipeline(ctx, "gw-1", TerminalNormal)
+			var install *ErrPipelineInstallFailed
+			require.True(t, errors.As(err, &install), "got %v", err)
+			assert.Equal(t, "install flows", install.Step)
+			var remove *ErrPipelineRemoveFailed
+			require.True(t, errors.As(err, &remove), "got %v", err)
+			assert.Equal(t, "restore fail_mode", remove.Step)
+
+			client.allow = true
+			ctrl.installErr = nil
+			if reinstall {
+				require.NoError(t, rt.EnsurePipeline(ctx, "gw-1", TerminalNormal))
+			}
+			require.NoError(t, rt.RemovePipeline(ctx))
+			assert.Equal(t, "standalone", client.failMode)
+		})
+	}
+}
+
+// TestRemovePipeline_OwedFailModeAndTheOwner: an owed fail_mode goes back on
+// a bridge whose recorded owner is this gateway, and is dropped once another
+// gateway holds the bridge, whose flows the change would flush.
+func TestRemovePipeline_OwedFailModeAndTheOwner(t *testing.T) {
+	ctx := context.Background()
+	for owner, want := range map[string]string{"gatewayd:gw-1": "standalone", "gatewayd:gw-2": "secure"} {
+		t.Run(owner, func(t *testing.T) {
+			rt := newTestRuntime()
+			client := &secureOnlyOVS{fakeOVSClient: rt.OVS.(*fakeOVSClient)}
+			client.failMode = "standalone"
+			rt.OVS = client
+			rt.Controller.(*fakeFlowController).installErr = errors.New("ovs is unreachable")
+			require.Error(t, rt.EnsurePipeline(ctx, "gw-1", TerminalNormal))
+
+			client.externalIDs = map[string]string{PipelineOwnerKey: owner}
+			client.bridgeErr = errors.New("ovsdb unavailable")
+			var remove *ErrPipelineRemoveFailed
+			err := rt.RemovePipeline(ctx)
+			require.True(t, errors.As(err, &remove), "got %v", err)
+			assert.Equal(t, "read owner", remove.Step)
+
+			client.bridgeErr = nil
+			client.allow = true
+			require.NoError(t, rt.RemovePipeline(ctx))
+			assert.Equal(t, want, client.failMode)
+			require.NoError(t, rt.RemovePipeline(ctx), "nothing is owed any more")
+		})
+	}
+}
+
 func TestReadPipelineOwner(t *testing.T) {
 	client := &fakeOVSClient{}
 	_, held, err := ReadPipelineOwner(context.Background(), client, "br0")
@@ -502,8 +626,8 @@ func TestPipelineInvariant_EveryGotoTargetIsRouted(t *testing.T) {
 	assertEveryGotoTargetIsRouted(t, append(base, rules...))
 }
 
-// TestPipelineInvariant_EveryGatedTableHasAMiss is the owner ruling on
-// #614 as a test: every table a gate or a goto routes traffic into has an
+// TestPipelineInvariant_EveryGatedTableHasAMiss pins the rule of
+// #614: every table a gate or a goto routes traffic into has an
 // empty-match flow, so a frame no service claims there continues instead of
 // meeting OVS's implicit drop. It runs each datapath service ALONE, because
 // that is the shape that black-holed: NAT64 or NAT on its own gated table

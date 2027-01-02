@@ -435,6 +435,56 @@ func TestApplyRestartsWhenNTSMaterialRotates(t *testing.T) {
 	}
 }
 
+// TestApplyRetriesAFailedRestart asserts that new configuration or NTS
+// material reaches chronyd although the step after the write failed: the next
+// Apply finds the files unchanged and the old daemon running, and restarts it.
+func TestApplyRetriesAFailedRestart(t *testing.T) {
+	for _, failing := range []string{"restart", "default"} {
+		for _, change := range []string{"config", "nts material"} {
+			t.Run(change+" "+failing, func(t *testing.T) {
+				cfg := controlPlaneConfig()
+				cfg.Serve.NTS.CertURI = "certificate A"
+				cfg.Serve.NTS.KeyURI = genTestKeyPEM()
+				runner := newFakeRunner(map[string]fakeResponse{"status": {Output: "started"}})
+				svc := newTestService(t, cfg, &fakeController{}, runner, newMemFS())
+				ctx := context.Background()
+				if err := svc.Apply(ctx); err != nil {
+					t.Fatalf("first Apply() error = %v", err)
+				}
+
+				if change == "config" {
+					cfg.Serve.LocalStratum++
+				} else {
+					cfg.Serve.NTS.CertURI = "certificate B"
+				}
+				runner.responses[failing] = fakeResponse{Err: errors.New("refused")}
+				for range 2 {
+					var failed ErrServiceCommandFailed
+					if err := svc.Apply(ctx); !errors.As(err, &failed) {
+						t.Fatalf("Apply() = %v while %q fails, want ErrServiceCommandFailed", err, failing)
+					}
+				}
+
+				delete(runner.responses, failing)
+				runner.calls = nil
+				if err := svc.Apply(ctx); err != nil {
+					t.Fatalf("Apply() error = %v", err)
+				}
+				if _, ok := runner.callFor("restart"); !ok {
+					t.Fatal("the restart that was due did not happen")
+				}
+				runner.calls = nil
+				if err := svc.Apply(ctx); err != nil {
+					t.Fatalf("Apply() error = %v", err)
+				}
+				if _, ok := runner.callFor("restart"); ok {
+					t.Fatal("chronyd was restarted again with nothing due")
+				}
+			})
+		}
+	}
+}
+
 func TestApplyRejectsDisabledConfigAndHostFailures(t *testing.T) {
 	t.Run("disabled section", func(t *testing.T) {
 		svc := newTestService(t, &Config{Enabled: false}, &fakeController{}, newFakeRunner(nil), newMemFS())

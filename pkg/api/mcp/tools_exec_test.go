@@ -18,12 +18,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vtpm"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
 func TestVTPMToolExecution(t *testing.T) {
@@ -1163,10 +1165,7 @@ func TestCAToolExecution(t *testing.T) {
 
 	t.Run("executeCAList success", func(t *testing.T) {
 		svc := newMockServiceProvider()
-		svc.caListFunc = func(ctx context.Context, limit int, cursor string, status string) (interface{}, error) {
-			if limit != 50 {
-				t.Errorf("limit = %d, want 50 (default)", limit)
-			}
+		svc.caListFunc = func(ctx context.Context, req *platformv1.ListCertificatesRequest) (interface{}, error) {
 			return map[string]interface{}{"certificates": []interface{}{}}, nil
 		}
 		registry := NewToolRegistry(svc, log)
@@ -1182,7 +1181,7 @@ func TestCAToolExecution(t *testing.T) {
 
 	t.Run("executeCAList error", func(t *testing.T) {
 		svc := newMockServiceProvider()
-		svc.caListFunc = func(ctx context.Context, limit int, cursor string, status string) (interface{}, error) {
+		svc.caListFunc = func(ctx context.Context, req *platformv1.ListCertificatesRequest) (interface{}, error) {
 			return nil, ErrMockServiceError
 		}
 		registry := NewToolRegistry(svc, log)
@@ -2160,6 +2159,53 @@ func TestIAMTenantToolExecution(t *testing.T) {
 		}
 	})
 
+	t.Run("executeIAMCreateTenant accepts the largest max_users", func(t *testing.T) {
+		svc := newMockServiceProvider()
+		var got *IAMTenantSettings
+		svc.iamCreateTenantFunc = func(ctx context.Context, req *IAMCreateTenantRequest) (interface{}, error) {
+			got = req.Settings
+			return map[string]interface{}{"id": req.ID}, nil
+		}
+		registry := NewToolRegistry(svc, log)
+
+		_, err := registry.ExecuteTool(ctx, "iam_create_tenant", map[string]interface{}{
+			"id":       "tenant-123",
+			"settings": map[string]interface{}{"max_users": float64(math.MaxInt32)},
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got == nil || got.MaxUsers != math.MaxInt32 {
+			t.Errorf("settings = %+v, want max_users %d", got, math.MaxInt32)
+		}
+	})
+
+	for name, maxUsers := range map[string]interface{}{
+		"one above the range":     float64(math.MaxInt32) + 1,
+		"wraps to a small number": float64(1<<32 + 5),
+		"string above the range":  "4294967301",
+		"below the range":         float64(math.MinInt32) - 1,
+		"negative":                float64(-1),
+	} {
+		t.Run("executeIAMCreateTenant refuses max_users "+name, func(t *testing.T) {
+			svc := newMockServiceProvider()
+			svc.iamCreateTenantFunc = func(ctx context.Context, req *IAMCreateTenantRequest) (interface{}, error) {
+				t.Errorf("the tenant was created with settings %+v", req.Settings)
+				return nil, nil
+			}
+			registry := NewToolRegistry(svc, log)
+
+			_, err := registry.ExecuteTool(ctx, "iam_create_tenant", map[string]interface{}{
+				"id":       "tenant-123",
+				"settings": map[string]interface{}{"max_users": maxUsers},
+			})
+			var invalid ErrInvalidArgument
+			if !errors.As(err, &invalid) {
+				t.Errorf("error = %v (%T), want ErrInvalidArgument", err, err)
+			}
+		})
+	}
+
 	t.Run("executeIAMDeleteTenant success", func(t *testing.T) {
 		svc := newMockServiceProvider()
 		registry := NewToolRegistry(svc, log)
@@ -2233,6 +2279,128 @@ func TestIAMTenantToolExecution(t *testing.T) {
 			t.Error("result should not be nil")
 		}
 	})
+}
+
+// TestToolNumberArguments: a number that does not fit its field is refused by
+// an error that names the argument, and the service is not called. A decimal
+// string and a missing argument reach the service.
+func TestToolNumberArguments(t *testing.T) {
+	type number struct {
+		tool, key string
+		// nested is the object argument that holds key, or empty.
+		nested string
+		limit  float64
+		// unset is what the service gets for a missing argument.
+		unset int64
+		// negativeUnset: a negative whole number reads as unset.
+		negativeUnset bool
+		// install makes the mock report the value it is called with.
+		install func(svc *mockServiceProvider, report func(int64))
+	}
+	pageOf := map[string]func(IAMPagination) int64{
+		"page":      func(p IAMPagination) int64 { return int64(p.Page) },
+		"page_size": func(p IAMPagination) int64 { return int64(p.PageSize) },
+	}
+	numbers := []number{
+		{tool: "device_register", key: "hash_algo_id", limit: math.MaxUint32,
+			install: func(svc *mockServiceProvider, report func(int64)) {
+				svc.deviceRegisterFunc = func(_ context.Context, req *DeviceRegisterRequest) (interface{}, error) {
+					report(int64(req.HashAlgoID))
+					return map[string]interface{}{}, nil
+				}
+			}},
+		{tool: "iam_create_tenant", key: "max_users", nested: "settings", limit: math.MaxInt32,
+			install: func(svc *mockServiceProvider, report func(int64)) {
+				svc.iamCreateTenantFunc = func(_ context.Context, req *IAMCreateTenantRequest) (interface{}, error) {
+					report(int64(req.Settings.MaxUsers))
+					return map[string]interface{}{}, nil
+				}
+			}},
+		{tool: "iam_create_token", key: "expires_in", limit: math.MaxInt64, unset: 3600,
+			install: func(svc *mockServiceProvider, report func(int64)) {
+				svc.iamCreateTokenFunc = func(_ context.Context, req *IAMCreateTokenRequest) (interface{}, error) {
+					report(req.ExpiresIn)
+					return map[string]interface{}{}, nil
+				}
+			}},
+	}
+	for key, pick := range pageOf {
+		for tool, install := range map[string]func(svc *mockServiceProvider, report func(int64)){
+			"iam_list_users": func(svc *mockServiceProvider, report func(int64)) {
+				svc.iamListUsersFunc = func(_ context.Context, req *IAMListUsersRequest) (interface{}, error) {
+					report(pick(req.Pagination))
+					return map[string]interface{}{}, nil
+				}
+			},
+			"iam_list_roles": func(svc *mockServiceProvider, report func(int64)) {
+				svc.iamListRolesFunc = func(_ context.Context, _ string, page IAMPagination) (interface{}, error) {
+					report(pick(page))
+					return map[string]interface{}{}, nil
+				}
+			},
+			"iam_list_groups": func(svc *mockServiceProvider, report func(int64)) {
+				svc.iamListGroupsFunc = func(_ context.Context, _ string, page IAMPagination) (interface{}, error) {
+					report(pick(page))
+					return map[string]interface{}{}, nil
+				}
+			},
+			"iam_list_tenants": func(svc *mockServiceProvider, report func(int64)) {
+				svc.iamListTenantsFunc = func(_ context.Context, page IAMPagination) (interface{}, error) {
+					report(pick(page))
+					return map[string]interface{}{}, nil
+				}
+			},
+		} {
+			numbers = append(numbers, number{tool: tool, key: key, nested: "pagination",
+				limit: math.MaxUint32, negativeUnset: true, install: install})
+		}
+	}
+
+	for _, n := range numbers {
+		cases := []struct {
+			name    string
+			value   interface{}
+			refused bool
+			want    int64
+		}{
+			{name: "negative", value: float64(-1), refused: !n.negativeUnset, want: n.unset},
+			{name: "negative decimal string", value: "-1", refused: !n.negativeUnset, want: n.unset},
+			{name: "fraction", value: 1.5, refused: true},
+			{name: "negative fraction", value: -1.5, refused: true},
+			{name: "above the range", value: n.limit * 4, refused: true},
+			{name: "string above the range", value: "18446744073709551615", refused: true},
+			{name: "text", value: "many", refused: true},
+			{name: "decimal string", value: "3", want: 3},
+			{name: "zero", value: float64(0), want: n.unset},
+			{name: "missing", want: n.unset},
+		}
+		for _, tc := range cases {
+			t.Run(n.tool+" "+n.key+" "+tc.name, func(t *testing.T) {
+				var received []int64
+				svc := newMockServiceProvider()
+				n.install(svc, func(v int64) { received = append(received, v) })
+
+				args := map[string]interface{}{"serial": "SN-1", "tenant_id": "tenant-1", "id": "tenant-1"}
+				holder := args
+				if n.nested != "" {
+					holder = map[string]interface{}{}
+					args[n.nested] = holder
+				}
+				if tc.value != nil {
+					holder[n.key] = tc.value
+				}
+
+				_, err := NewToolRegistry(svc, newTestLogger()).ExecuteTool(context.Background(), n.tool, args)
+				if tc.refused {
+					assert.ErrorContains(t, err, n.key)
+					assert.Empty(t, received)
+					return
+				}
+				require.NoError(t, err)
+				assert.Equal(t, []int64{tc.want}, received)
+			})
+		}
+	}
 }
 
 func TestIAMTokenToolExecution(t *testing.T) {

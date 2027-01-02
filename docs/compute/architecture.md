@@ -1,9 +1,11 @@
 # Compute Orchestrator Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/compute/`, `pkg/qemu/`, `pkg/swtpm/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/compute/`, `pkg/qemu/`, `pkg/swtpm/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: architecture (this file) · [engineering.md](engineering.md) ·
-> [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
+> [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md) ·
+> [container-orchestrator.md](container-orchestrator.md) ·
+> [cloud-providers.md](cloud-providers.md) · [testing.md](testing.md).
 
 ## The problem
 
@@ -106,7 +108,11 @@ refuses with a typed error.
    control on this boundary.
 4. **Node → node (migration).** Crossed over mTLS gRPC between daemons. Live
    migration additionally assumes shared storage, which is a shared trust
-   domain for the disk.
+   domain for the disk. A VM with a vTPM does not cross it.
+   `MigrateVM` refuses it with `ErrMigrationDestinationNotAppraised`, because
+   `platformd` wires no destination appraiser. With an appraiser that accepts
+   the destination it refuses with `ErrMigrationVTPMUnsupported`, because the
+   receiver does not restore the vTPM state.
 5. **Node → registry.** The node pulls images as a client. The platform's own
    registry can require attestation; see [`docs/registry/`](../registry/).
 
@@ -231,7 +237,7 @@ control: JSON messages over a Unix socket per VM, through the go-qemu library
 | `savevm`, `loadvm` (through `human-monitor-command`) | internal snapshots |
 | `blockdev-add`, `blockdev-del`, `device_add`, `device_del` | disk hot-plug |
 | `query-block`, `query-blockstats` | disk information and metrics |
-| `migrate`, `migrate-incoming`, `query-migrate`, `migrate_cancel` | migration |
+| `object-add`, `migrate-set-parameters`, `migrate-set-capabilities`, `migrate`, `migrate-incoming`, `query-migrate`, `migrate_cancel` | migration |
 
 ### VM Lifecycle with QMP
 
@@ -268,13 +274,21 @@ An x86_64 guest runs `qemu-system-x86_64` with:
 -drive file=<disk>,if=none,format=qcow2,cache=<mode>,id=hd0
 -device ahci,id=ahci0
 -device ide-hd,drive=hd0,bus=ahci0.0
+-boot menu=on,strict=off                           order=n,menu=on,strict=off for pxe
+-device VGA
 -netdev bridge,id=net0,br=<bridge>                 user mode if the bridge does not exist
 -drive if=pflash,unit=0,format=raw,readonly=on,file=<OVMF_CODE>
 -drive if=pflash,unit=1,format=<format>,file=<vars copy>
 -chardev socket,id=chrtpm,path=<swtpm socket>
 -tpmdev emulator,id=tpm0,chardev=chrtpm
 -device tpm-tis,tpmdev=tpm0
+-device vfio-pci,host=<PCI address>,id=<id>        one per assigned GPU
+-object rng-random,filename=/dev/urandom,id=rng0
+-device virtio-rng-pci,rng=rng0
 -qmp unix:<qmp socket>,server,wait=off
+-chardev socket,id=console0,path=<console socket>,server=on,wait=off,logfile=<serial log>
+-serial chardev:console0
+-nographic
 ```
 
 With Secure Boot, `-global driver=cfi.pflash01,property=secure,value=on` locks
@@ -291,6 +305,15 @@ An aarch64 guest, the default on an arm64 host such as the Raspberry Pi 4, runs
 - a virtio boot disk (`virtio-blk-pci`);
 - the same two pflash drives, carrying AAVMF;
 - `-device tpm-tis-device` for the vTPM.
+
+No guest gets a folder of its host. The finished command is checked before
+QEMU starts, and a 9p, virtio-fs, USB media or FAT-folder device, or a folder
+served by user networking, is refused with `ErrSharedFolderRefused`. The
+network mode is `none`, `user`, `bridge` or `tap`, and `tap` needs its device;
+other text is refused. A running guest can be given a `virtio-blk-pci` or
+`virtio-net-pci` device and no other type. A receiving host refuses an unknown
+network mode or a malformed MAC address before it issues a certificate. To
+share files, mount a share from inside the guest.
 
 KVM runs only when `enablekvm` is set, the guest architecture matches the
 host's, and `/dev/kvm` opens read-write. When `enablekvm` is set but
@@ -391,6 +414,7 @@ type OrchestratorConfig struct {
     SharedStorage          *SharedStorageConfig
     MigrationCoordinator   MigrationCoordinator
     MigrationTLS           MigrationTLSProvider
+    MigrationAppraiser     MigrationDestinationAppraiser
     MigrationListenAddress string
 
     // Provider selection
@@ -467,7 +491,7 @@ var (
     ErrMonitorNotReady            = errors.New("QMP monitor not ready")
     ErrVTPMNotAvailable           = errors.New("vTPM not available for instance")
     ErrInvalidAttestationEvidence = errors.New("invalid attestation evidence")
-    ErrVTPMIdentityRequired       = errors.New("device profile requires a CA-issued vTPM identity but no vTPM generator is configured")
+    ErrVTPMIdentityRequired       = errors.New("a VM with a vTPM requires a vTPM generator, but none is configured")
 )
 ```
 

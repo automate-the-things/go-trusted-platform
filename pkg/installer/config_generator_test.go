@@ -18,6 +18,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 )
 
@@ -380,4 +382,39 @@ func TestGenerateInstallConfigTPMDefaults(t *testing.T) {
 			t.Errorf("seal_pcrs[%d] = %d, want %d", i, cfg.Security.TPM.SealPCRs[i], pcr)
 		}
 	}
+}
+
+// The operator's web UI install path must reach the generated install config.
+func TestGenerateInstallConfig_KeepsWebUIInstallPath(t *testing.T) {
+	data, err := GenerateInstallConfig(&Config{
+		Disk: &DiskConfig{Device: "/dev/sda"},
+		OS:   &OSConfig{OS: OSAlpine, Version: "3.22.2", WebUIInstallPath: "/srv/web"},
+	})
+	if err != nil {
+		t.Fatalf("GenerateInstallConfig: %v", err)
+	}
+	var cfg InstallConfig
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if cfg.OS.WebUIInstallPath != "/srv/web" {
+		t.Errorf("webui_install_path = %q, want /srv/web", cfg.OS.WebUIInstallPath)
+	}
+}
+
+func TestGenerateInstallConfig_WithFIDO2(t *testing.T) {
+	config := &Config{
+		Disk: &DiskConfig{
+			Device: "/dev/sda",
+		},
+		OS: &OSConfig{
+			OS:          OSAlpine,
+			Version:     "3.22",
+			EnableFIDO2: true,
+		},
+	}
+
+	data, err := GenerateInstallConfig(config)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "fido2")
 }

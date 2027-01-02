@@ -1,6 +1,6 @@
 # Certificate Authority — Using It
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Issuing, renewing and revoking certificates on the platform. Internals are in
 > [engineering.md](engineering.md).
 
@@ -100,7 +100,7 @@ is described in [acme.md](acme.md).
 | `dns-01` | Control of a DNS record ([`docs/dns/`](../dns/)) |
 | `endorse-01` | The device's TPM endorsement |
 | `enroll-01` | TPM credential activation of the enrolling key |
-| `device-attest-01` | Device attestation. **Not offered yet**: this build has no verifier for it |
+| `device-attest-01` | Device attestation. **Not offered yet**: this build has no verifier for it, and `platformd` does not start when a web service with ACME enabled lists it |
 
 The last three are what make this a trusted-computing CA: a device proves **what
 it is**, from hardware, rather than proving it can write a file or a DNS record.
@@ -129,13 +129,21 @@ long-lived credential.
 platformctl ca renew 0a1b2c3d --days 90
 ```
 
-Renewal revokes the old certificate, rotates its key to new material under the
-same key name, and issues the new certificate on that key. Renewing the same
-certificate again works the same way.
+Renewal rotates the certificate's key to new material under the same key name,
+issues the new certificate on that key, and then revokes the old certificate.
+Renewing the same certificate again works the same way. If the new certificate
+cannot be issued, the old one stays valid and stays in the certificate store,
+but its key may already have been rotated. A revoked certificate cannot be
+renewed. Two renewals of the same certificate run one after the other, and the
+second is refused.
 
 You can renew at any time; the certificate does not have to be near expiry.
 Renewal is therefore also the answer to a suspected key exposure: the old key
-is replaced and the old certificate is revoked in the same step.
+is replaced and the old certificate is revoked in the same command. If the
+command fails, the old certificate may still be valid: run it again with the
+certificate's common name, or revoke the certificate. If the old certificate
+could not be revoked and the new one could not be withdrawn, the new one is the
+one in the store.
 
 **Do not pass `--force` for a TLS certificate.** It does not control when a
 certificate can be renewed; it leaves the old certificate's DNS names, IP
@@ -220,10 +228,6 @@ hour. That is a control, not a fault: back off rather than retrying tightly.
 It is, and nothing was changed. `--force` is refused: a CA cannot be replaced
 this way.
 
-**A revoked certificate still shows as valid in `ca list`.**
-The list shows only the validity dates, and it does not apply `--status`,
-`--issuer` or `--page`. Use `ca crl --entries` or `ca verify`.
-
 **`ca issue` and `acme renew` disagree about SAN flags.**
 They do. `ca issue` takes `--sans-dns` / `--sans-ips` / `--sans-email` as
 comma-separated strings; `acme renew` takes `--sans-dns` / `--sans-ip` /
@@ -238,7 +242,8 @@ CA; it does not implement one.
 
 ## Two things to be aware of
 
-Every operation needs a permission: `certs:generate` to
+Every operation needs a permission: `ca:create` to initialise the CA,
+`trust:write` to install or remove its trust files, `certs:generate` to
 issue or renew, `certs:revoke` to revoke, `certs:read` and `certs:list` to read
 certificates, and `ca:read` for the CA's info, CRL and bundle, except over REST,
 where those three are public. See [api.md](api.md) §4.
@@ -261,11 +266,14 @@ intervene when the automatic flow needs a nudge.
 
 ### TL;DR
 
-1. Platform config declares cert-managed identities (webservice
-   `Certificate:` blocks; BMC `certificate:` block).
-2. At platformd boot, each identity is issued an initial cert via
-   the embedded ACME client (dns-01 for BMC; any challenge type
-   for webservice) and deployed to its endpoint.
+1. Platform config declares cert-managed identities (webservice and BMC
+   `certificate:` blocks). The NTS server and the daemon's own TLS
+   identity are managed too (see [Managed identities](#managed-identities)).
+2. At platformd boot, each identity that needs a certificate is issued
+   one. The platform CA issues a webservice certificate, unless the service
+   sets `certificate.acme.challenge` and `acme.client.directory` names a
+   directory another server runs; then that ACME directory issues it. A BMC
+   certificate always comes over ACME with dns-01.
 3. Each managed cert is registered as a `CertTarget` in
    `app.CertTargets`.
 4. A single scheduler job `platform.cert-renewal.<nodeID>` fires
@@ -388,8 +396,9 @@ non-fatal, so something has to recover a device that was unreachable or whose
 deploy failed at startup. Without the override on the error path, the sweep would
 re-read and re-fail that target every day for the life of the process.
 
-Renewals not explained by expiry carry a `due_reason` in the job's result
-payload, so the audit trail never shows a rotation with no stated cause.
+Every renewal carries a `due_reason` in the job's result payload: `expiry`, or
+the reason `DueOverride` gave. The audit trail never shows a rotation with no
+stated cause.
 
 ### Renewal vs rotation: putting the new certificate into service
 
@@ -424,7 +433,7 @@ Under `installRequired` a missing or failing installer returns
 `failed` and retried on the next sweep rather than marked renewed.
 
 The reload rebuilds through the **same** `buildTLSConfig` the listener started
-with, so a service configured with `certificate.acme.cross_sign` keeps its
+with, so a service configured with `certificate.acme.cross-sign` keeps its
 cross-signed chain. Building the replacement separately would swap it for an
 ordinary chain on the first rotation and break every client relying on that trust
 path — silently, and only after the first renewal.
@@ -464,7 +473,8 @@ stopped. Both properties matter because this runs unattended, once a day.
 | Max retries | 3 | `CertRenewalRegistration.MaxRetries` |
 
 These are Go constants and `CertRenewalRegistration` fields passed to
-`RegisterCertRenewal`; no platform configuration key sets them.
+`RegisterCertRenewal`; no platform configuration key sets them. The
+configuration accepts `certificate.acme.renew`, but no renewal uses it.
 
 **The stored job is preserved, not reconciled.** The renewal *threshold* lives
 in the handler closure, which is rebuilt every boot. The **schedule, timeout and
@@ -530,12 +540,12 @@ renewal job.
 
 The handler logs `cert-renewal sweep: N renewed, N skipped, N failed (of N targets)`.
 Its JSON payload (in `JobResult.Output`) lists per-target
-outcomes:
+outcomes. Shortened, without the `not_after` and `timestamp` of each entry:
 
 ```json
 [
   {"name":"webservice.admin",     "kind":"webservice", "action":"skipped",  "days_left":72.4},
-  {"name":"bmc.bmc-node-17.int",  "kind":"bmc",        "action":"renewed",  "days_left":12.1},
+  {"name":"bmc.bmc-node-17.int",  "kind":"bmc",        "action":"renewed",  "days_left":12.1, "due_reason":"expiry"},
   {"name":"webservice.tenant-7",  "kind":"webservice", "action":"failed",   "error":"reissue: ACME rate limit"}
 ]
 ```

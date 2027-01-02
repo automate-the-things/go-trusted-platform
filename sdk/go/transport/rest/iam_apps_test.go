@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package rest
 
 import (
@@ -233,5 +246,76 @@ func TestIAMListApps_SendsPaginationAsLimitAndOffset(t *testing.T) {
 				t.Errorf("query = %q, want %q", gotQuery, tc.wantQuery)
 			}
 		})
+	}
+}
+
+// TestIAMLists_PaginationOffsetRange: the IAM handlers read the limit and
+// the offset as signed 32-bit integers, so a page size or an offset above
+// that range is refused with InvalidArgument and never sent (#3811). The
+// largest values in range still reach the server, the page size as given.
+func TestIAMLists_PaginationOffsetRange(t *testing.T) {
+	pages := []struct {
+		name      string
+		page      *platformv1.PaginationRequest
+		wantQuery string // empty: refused before the wire
+	}{
+		{"last page in range", &platformv1.PaginationRequest{Page: 2147484, PageSize: 1000}, "limit=1000&offset=2147483000"},
+		{"first page out of range", &platformv1.PaginationRequest{Page: 2147485, PageSize: 1000}, ""},
+		{"largest offset", &platformv1.PaginationRequest{Page: 1 << 31, PageSize: 1}, "limit=1&offset=2147483647"},
+		{"one past the largest offset", &platformv1.PaginationRequest{Page: 1<<31 + 1, PageSize: 1}, ""},
+		{"default page size out of range", &platformv1.PaginationRequest{Page: 1 << 31}, ""},
+		{"largest page size on the first page", &platformv1.PaginationRequest{Page: 1, PageSize: 1<<31 - 1}, "limit=2147483647"},
+		{"largest page size on the second page", &platformv1.PaginationRequest{Page: 2, PageSize: 1<<31 - 1}, "limit=2147483647&offset=1000"},
+		{"page size out of range without a page", &platformv1.PaginationRequest{PageSize: 1 << 31}, ""},
+		{"page size out of range on the first page", &platformv1.PaginationRequest{Page: 1, PageSize: 1 << 31}, ""},
+		{"page size out of range on the second page", &platformv1.PaginationRequest{Page: 2, PageSize: 1 << 31}, ""},
+	}
+	lists := []struct {
+		name string
+		call func(platformv1.PlatformIAMServiceClient, *platformv1.PaginationRequest) error
+	}{
+		{"ListTenants", func(c platformv1.PlatformIAMServiceClient, p *platformv1.PaginationRequest) error {
+			_, err := c.ListTenants(context.Background(), &platformv1.ListIAMTenantsRequest{Pagination: p})
+			return err
+		}},
+		{"ListApps", func(c platformv1.PlatformIAMServiceClient, p *platformv1.PaginationRequest) error {
+			_, err := c.ListApps(context.Background(), &platformv1.ListIAMAppsRequest{TenantId: "t1", Pagination: p})
+			return err
+		}},
+		{"ListPolicies", func(c platformv1.PlatformIAMServiceClient, p *platformv1.PaginationRequest) error {
+			_, err := c.ListPolicies(context.Background(), &platformv1.ListIAMPoliciesRequest{TenantId: "t1", Pagination: p})
+			return err
+		}},
+	}
+	for _, list := range lists {
+		for _, tc := range pages {
+			t.Run(list.name+"/"+tc.name, func(t *testing.T) {
+				var queries []string
+				a, _ := adapterAgainst(t, func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path != "/health/live" {
+						queries = append(queries, r.URL.RawQuery)
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{}`))
+				})
+
+				err := list.call(platformv1.NewPlatformIAMServiceClient(a.Connection()), tc.page)
+				if tc.wantQuery == "" {
+					if status.Code(err) != codes.InvalidArgument {
+						t.Errorf("err = %v, want InvalidArgument", err)
+					}
+					if len(queries) != 0 {
+						t.Errorf("sent %q, want no request", queries)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("%s: %v", list.name, err)
+				}
+				if len(queries) != 1 || queries[0] != tc.wantQuery {
+					t.Errorf("queries = %q, want [%q]", queries, tc.wantQuery)
+				}
+			})
+		}
 	}
 }

@@ -14,6 +14,8 @@
 package uefi
 
 import (
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -218,4 +220,41 @@ func TestMustParseGUID_Panic(t *testing.T) {
 	assert.Panics(t, func() {
 		MustParseGUID("invalid-guid")
 	})
+}
+
+// TestCov964_ParseGUIDMalformed checks each malformed GUID segment is
+// rejected with a MessageError naming that segment.
+func TestCov964_ParseGUIDMalformed(t *testing.T) {
+	tests := []struct {
+		name    string
+		input   string
+		wantMsg string
+	}{
+		{"too few parts", "8be4df61-93ca-11d2-aa0d", "expected 5 parts, got 4"},
+		{"bad Data1", "zze4df61-93ca-11d2-aa0d-00e098032b8c", "invalid GUID Data1"},
+		{"bad Data2", "8be4df61-93c-11d2-aa0d-00e098032b8c", "invalid GUID Data2"},
+		{"bad Data3", "8be4df61-93ca-11dz-aa0d-00e098032b8c", "invalid GUID Data3"},
+		{"bad Data4a", "8be4df61-93ca-11d2-aa-00e098032b8c", "invalid GUID Data4a"},
+		{"bad Data4b", "8be4df61-93ca-11d2-aa0d-00e098032b", "invalid GUID Data4b"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := ParseGUID(tt.input)
+			var msgErr *MessageError
+			if !errors.As(err, &msgErr) {
+				t.Fatalf("err = %v, want *MessageError", err)
+			}
+			if !strings.Contains(msgErr.Msg, tt.wantMsg) {
+				t.Fatalf("Msg = %q, want it to contain %q", msgErr.Msg, tt.wantMsg)
+			}
+		})
+	}
+
+	g, err := ParseGUID("{8be4df61-93ca-11d2-aa0d-00e098032b8c}")
+	if err != nil {
+		t.Fatalf("valid GUID: %v", err)
+	}
+	if g != EFIGlobalVariable {
+		t.Fatalf("ParseGUID = %v, want EFIGlobalVariable", g)
+	}
 }

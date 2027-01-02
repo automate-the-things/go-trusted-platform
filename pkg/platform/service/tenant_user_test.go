@@ -462,7 +462,7 @@ func TestTenantUserService_RegisterNewUser_UserSaveFails(t *testing.T) {
 	mockUserService.On("Save", ctx, mock.AnythingOfType("*entities.User")).Return(saveErr)
 
 	// Tenant cleanup is attempted
-	mockTM.On("DeleteTenant", ctx, tenantID).Return(nil)
+	mockTM.On("DeleteTenant", mock.Anything, tenantID).Return(nil)
 
 	// Execute
 	resultUser, resultTenantID, err := service.RegisterNewUser(ctx, user)
@@ -477,7 +477,7 @@ func TestTenantUserService_RegisterNewUser_UserSaveFails(t *testing.T) {
 	assert.Equal(t, saveErr, errSaveFailed.Cause)
 
 	// Verify cleanup was attempted
-	mockTM.AssertCalled(t, "DeleteTenant", ctx, tenantID)
+	mockTM.AssertCalled(t, "DeleteTenant", mock.Anything, tenantID)
 
 	mockUserService.AssertExpectations(t)
 	mockTM.AssertExpectations(t)
@@ -519,7 +519,7 @@ func TestTenantUserService_RegisterNewUser_UserSaveFails_CleanupFails(t *testing
 
 	// Tenant cleanup also fails
 	cleanupErr := errors.New("tenant cleanup failed")
-	mockTM.On("DeleteTenant", ctx, tenantID).Return(cleanupErr)
+	mockTM.On("DeleteTenant", mock.Anything, tenantID).Return(cleanupErr)
 
 	// Execute
 	resultUser, resultTenantID, err := service.RegisterNewUser(ctx, user)

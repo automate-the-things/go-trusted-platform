@@ -1,6 +1,6 @@
 # Physical TPM 2.0 — Using It
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Working with a node's real TPM, in the order you do it. Internals are in
 > [engineering.md](engineering.md); the transport matrix is in [api.md](api.md).
 
@@ -101,18 +101,18 @@ Owner hierarchy
 
 | Algorithm    | Key Sizes/Curves | Use Cases                       |
 |--------------|------------------|---------------------------------|
-| RSA          | 2048, 3072       | EK, SRK, signing, encryption    |
-| ECDSA        | P-256, P-384     | EK, AK, signing                 |
+| RSA          | 2048, 3072       | EK, SRK, IAK and IDevID (2048 as shipped), LDevID |
+| ECDSA        | P-256, P-384     | LDevID (P-256 by default); EK and SRK when their config names ECC |
 | AES          | 128, 256         | Symmetric encryption            |
 | SHA          | 256, 384, 512    | PCR banks, hashing              |
 
 ### Standards and references
 
-- [TCG TPM 2.0 Library Specification](https://trustedcomputinggroup.org/resource/tpm-library-specification/)
+- [Trusted Platform Module 2.0 Library, version 185](https://www.trustedcomputinggroup.org/resources/documents/tpm-library-specification)
 - [TCG TPM 2.0 Provisioning Guidance](https://trustedcomputinggroup.org/wp-content/uploads/TCG-TPM-v2.0-Provisioning-Guidance-Published-v1r1.pdf)
-- [TPM 2.0 Keys for Device Identity and Attestation](https://trustedcomputinggroup.org/wp-content/uploads/TPM-2p0-Keys-for-Device-Identity-and-Attestation_v1_r12_pub10082021.pdf)
-- [TCG EK Credential Profile](https://trustedcomputinggroup.org/wp-content/uploads/TCG_IWG_EKCredentialProfile_v2p3_r2_pub.pdf)
-- [TCG OID Registry](https://trustedcomputinggroup.org/wp-content/uploads/TCG-OID-Registry-Version-1.00-Revision-0.74_10July24.pdf)
+- [TPM 2.0 Keys for Device Identity and Attestation, version 1.1](https://www.trustedcomputinggroup.org/resources/documents/tpm-2-0-keys-for-device-identity-and-attestation)
+- [TCG EK Credential Profile for TPM Family 2.0, version 2.7](https://www.trustedcomputinggroup.org/resources/documents/http-trustedcomputinggroup-org-wp-content-uploads-tcg-ek-credential-profile)
+- [TCG OID Registry, version 1.00](https://www.trustedcomputinggroup.org/resources/documents/tcg-oid-registry)
 - [TCG FIPS 140-3 Guidance for TPM 2.0](https://trustedcomputinggroup.org/wp-content/uploads/TCG-FIPS-140-3-Guidance-for-TPM-2.0-Version-1.0-Revision-1_14Feb24.pdf)
 - [TCG CPU-TPM Bus Protection Guidance](https://trustedcomputinggroup.org/wp-content/uploads/TCG_-CPU_-TPM_Bus_Protection_Guidance_Active_Attack_Mitigations-V1-R30_PUB-1.pdf)
 - [NIST SP 800-57 Key Management Recommendations](https://nvlpubs.nist.gov/nistpubs/specialpublications/nist.sp.800-57pt1r5.pdf)
@@ -209,8 +209,10 @@ Five things people get wrong here:
 and `iak.cert-handle` are cleared at startup, and the IAK and IDevID
 certificates are kept in the platform certificate store instead of TPM NVRAM.
 A warning at boot names the ignored handle. Setting the field does no harm; it
-has no effect. The EK certificate is different: it goes to TPM NVRAM at
-`ek.cert-handle` when it fits, and to the certificate store when it does not.
+has no effect. The EK certificate is different. When `ek.cert-handle` is set, it
+goes to TPM NVRAM if it fits in one NV write, and to the certificate store if it
+does not. When `ek.cert-handle` is not set, which is how the platform ships, it
+goes to the certificate store.
 
 **`simulator: true` beats `device:` entirely.** The device path is ignored.
 
@@ -266,11 +268,23 @@ platformctl tpm idevid csr
 # ... have the CA issue the certificate ...
 platformctl tpm idevid install --cert-file ./node-01-idevid.pem
 platformctl tpm idevid certificate
+platformctl tpm idevid chain
 
 platformctl tpm iak generate
 platformctl tpm iak csr
 platformctl tpm iak install --cert-file ./node-01-iak.pem
 ```
+
+`idevid chain` prints the device's certificate and its issuers up to the root,
+with the platform's verdict. `valid` means the chain ends at a root the platform
+trusts. `invalid` names the first certificate that fails and why. `incomplete`
+names the certificate that is missing: install the IDevID certificate again from
+a file that also holds its issuers.
+
+`idevid generate` and `idevid csr` need the TPM's EK certificate, because the CSR
+carries it. Without one, `generate` fails before it creates a key. There is no
+CLI verb to import an EK certificate: use `POST /api/v1/tpm/ek/certificate` or
+the `platform_tpm_ek_import_cert` MCP tool.
 
 The key type and the device's name come from the `tpm.idevid` and `tpm.iak`
 configuration. The `--algorithm`, `--overwrite` and subject flags of `generate`
@@ -329,17 +343,19 @@ switch.
 ## NVRAM
 
 ```bash
-platformctl tpm nvram define --index 0x01000001 --size 256 \
+platformctl tpm nvram define --index 0x01800001 --size 256 \
     --attributes AUTHWRITE,AUTHREAD
-platformctl tpm nvram write  --index 0x01000001 --data "hello"
-platformctl tpm nvram read   --index 0x01000001 --hex
-platformctl tpm nvram delete --index 0x01000001
+platformctl tpm nvram write  --index 0x01800001 --data "hello"
+platformctl tpm nvram read   --index 0x01800001 --hex
+platformctl tpm nvram delete --index 0x01800001
 ```
 
-An index must be in `0x01000000`–`0x01FFFFFF`. Use `0x01000000`–`0x013FFFFF` for
-your own data: `0x01400000`–`0x017FFFFF` is for the platform,
-`0x01800000`–`0x01BFFFFF` for endorsement and `0x01C00000`–`0x01FFFFFF` for
-TCG-defined indexes such as EK certificates.
+An index must be in `0x01000000`–`0x01FFFFFF`. Use `0x01800000`–`0x01BFFFFF`,
+the owner's range, for your own data: `0x01000000`–`0x013FFFFF` is for the TPM's
+maker, `0x01400000`–`0x017FFFFF` for the platform's maker and
+`0x01C00000`–`0x01FFFFFF` for indexes TCG assigns, such as those of EK
+certificates (TCG Registry of Reserved TPM 2.0 Handles and Localities, version
+1.2, §2.2.2, table 2). The TPM does not enforce the ranges.
 
 Reads and writes larger than 512 bytes are split automatically — you do not
 need to know your TPM's NV buffer limit.
@@ -374,9 +390,14 @@ Both are destructive and neither can be undone.
 ## Recovering the event log and PCRs
 
 ```bash
-platformctl tpm eventlog
-platformctl tpm eventlog --format json
+platformctl tpm eventlog --format binary
 ```
+
+The log is the binary TCG event log. `--format binary` prints it as hex. `json`
+and `text` (the default) print the raw bytes unchanged; the platform does not
+turn the log into JSON or readable text for this command. The gRPC
+`GetEventLog` call and `GET /api/v1/tpm/eventlog` also return the parsed
+entries.
 
 The event log is what the firmware and bootloader measured. It is the first
 thing to read when a quote does not match expectations, because it tells you
@@ -394,16 +415,17 @@ The daemon has no TPM handle. Either it never opened one, or the device went
 away. Check `platformctl tpm status` and the daemon's `TPM target resolved` log
 line.
 
-**Startup fails with "hardware TPM unavailable".**
+**Startup fails with "hardware TPM device … unavailable".**
 `tpm.device` names a hardware device that is missing or unreadable. The platform
 will not fall back to software. Fix the path, fix the permissions, or change the
 configuration deliberately.
 
-**Startup fails with "swtpm socket unavailable".**
+**Startup fails with "swtpm socket … unavailable".**
 `tpm.device` ends in `.sock` and there is nothing there — usually the swtpm
 daemon is not running.
 
-**Startup fails with "not a character device" or "not a unix domain socket".**
+**Startup fails with "exists but is not a TPM character device" or "exists but
+is not a unix domain socket".**
 The path exists and is the wrong kind of thing: a hardware path pointing at a
 socket, or the reverse. The platform type-checks before opening so this reports
 as a configuration error rather than an unreadable open failure.

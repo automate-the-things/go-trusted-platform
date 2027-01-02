@@ -16,6 +16,9 @@ package device
 import (
 	"context"
 	"errors"
+	"fmt"
+	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -955,6 +958,277 @@ func TestService_Update_PreservesNetworkPortID(t *testing.T) {
 	assert.Equal(t, "tap-401", stored.NetworkPortID)
 	assert.Equal(t, "sw1", stored.SwitchName)
 	assert.Equal(t, "Eth1/3", stored.SwitchPort)
+}
+
+// TestService_Create_RefusesANetworkPort: no activation has confirmed a port
+// for a device that is being created, so nothing is written.
+func TestService_Create_RefusesANetworkPort(t *testing.T) {
+	service, err := NewService(testServiceDatastore(t))
+	require.NoError(t, err)
+	ctx := context.Background()
+
+	err = service.Create(ctx, &entities.Device{Serial: "SN-PORT", NetworkPortID: "tap-9"})
+	require.Equal(t, ErrNetworkPortNotAssignable{NetworkPortID: "tap-9"}, err)
+	assert.Contains(t, err.Error(), `network_port_id "tap-9"`)
+
+	count, err := service.Count(ctx)
+	require.NoError(t, err)
+	assert.Zero(t, count)
+}
+
+// TestService_Create_KeepsTheStoredNetworkPort: a create that names the id of
+// a stored device leaves the binding activation recorded.
+func TestService_Create_KeepsTheStoredNetworkPort(t *testing.T) {
+	ds, storage := testServiceDatastoreWithMock(t)
+	service, err := NewService(ds)
+	require.NoError(t, err)
+	ctx := context.Background()
+	require.NoError(t, service.Save(ctx, &entities.Device{ID: 402, Serial: "SN-402", NetworkPortID: "tap-402"}))
+
+	created := &entities.Device{ID: 402, Serial: "SN-402"}
+	require.NoError(t, service.Create(ctx, created))
+	assert.Equal(t, "tap-402", created.NetworkPortID)
+	stored, err := service.Get(ctx, 402)
+	require.NoError(t, err)
+	assert.Equal(t, "tap-402", stored.NetworkPortID)
+
+	storage.GetError = errors.New("storage read failed")
+	require.Error(t, service.Create(ctx, &entities.Device{ID: 402}),
+		"a create that cannot read the binding must not overwrite it")
+	storage.GetError = nil
+	stored, err = service.Get(ctx, 402)
+	require.NoError(t, err)
+	assert.Equal(t, "tap-402", stored.NetworkPortID)
+}
+
+// boundDevice is a device as enrollment and activation leave it.
+func boundDevice() *entities.Device {
+	return &entities.Device{
+		ID: 403, Serial: "SN-403", Model: "old", Hostname: "node-403.example",
+		EKCert: "ek-403", AttestPub: "ak-403", State: entities.DeviceStateActivated,
+		NetworkPortID: "tap-403",
+	}
+}
+
+// TestService_BoundDeviceKeepsItsIdentity: neither a create nor an update
+// replaces the serial or the EK certificate of a device with a network port,
+// and a refused one leaves the whole record as it was.
+func TestService_BoundDeviceKeepsItsIdentity(t *testing.T) {
+	service, err := NewService(testServiceDatastore(t))
+	require.NoError(t, err)
+	ctx := context.Background()
+	require.NoError(t, service.Save(ctx, boundDevice()))
+	before, err := service.Get(ctx, 403)
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name    string
+		write   func(context.Context, *entities.Device) error
+		request entities.Device
+		field   string
+	}{
+		{"create, another serial", service.Create, entities.Device{Serial: "SN-OTHER", EKCert: "ek-403"}, "serial"},
+		{"create, no serial", service.Create, entities.Device{EKCert: "ek-403"}, "serial"},
+		{"create, another EK certificate", service.Create, entities.Device{Serial: "SN-403", EKCert: "ek-other"}, "ek_cert"},
+		{"update, another serial", service.Update, entities.Device{Serial: "SN-OTHER"}, "serial"},
+		{"update, another EK certificate", service.Update, entities.Device{EKCert: "ek-other"}, "ek_cert"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := tc.request
+			request.ID = 403
+			err := tc.write(ctx, &request)
+			assert.Equal(t, boundIdentityError{deviceID: 403, field: tc.field, networkPortID: "tap-403"}, err)
+			var portErr ErrNetworkPortNotAssignable
+			assert.ErrorAs(t, err, &portErr, "the listeners classify the refusal by the exported type")
+			after, err := service.Get(ctx, 403)
+			require.NoError(t, err)
+			assert.Equal(t, before, after)
+		})
+	}
+	assert.Contains(t, boundIdentityError{deviceID: 403, field: "serial"}.Error(), "device 403")
+}
+
+// TestService_Create_RestoresABoundDevice: a create with the enrolled identity
+// passes. An omitted EK certificate stays recorded, so the next create cannot
+// name another one.
+func TestService_Create_RestoresABoundDevice(t *testing.T) {
+	service, err := NewService(testServiceDatastore(t))
+	require.NoError(t, err)
+	ctx := context.Background()
+	require.NoError(t, service.Save(ctx, boundDevice()))
+
+	for _, ek := range []string{"ek-403", "ek-403\n", ""} {
+		require.NoError(t, service.Create(ctx, &entities.Device{ID: 403, Serial: "SN-403", Model: "new", EKCert: ek}))
+		stored, err := service.Get(ctx, 403)
+		require.NoError(t, err)
+		assert.Equal(t, "new", stored.Model)
+		assert.Equal(t, "ek-403", strings.TrimSpace(stored.EKCert))
+		assert.Equal(t, "tap-403", stored.NetworkPortID)
+	}
+
+	err = service.Create(ctx, &entities.Device{ID: 403, Serial: "SN-403", EKCert: "ek-other"})
+	assert.Equal(t, boundIdentityError{deviceID: 403, field: "ek_cert", networkPortID: "tap-403"}, err)
+}
+
+// fillDevice sets every stored field of a device to a value made from seed.
+// A field of a type it does not know fails the test, so a field added to the
+// entity later cannot be left out.
+func fillDevice(t *testing.T, seed int) *entities.Device {
+	t.Helper()
+	dev := &entities.Device{}
+	fillStruct(t, reflect.ValueOf(dev).Elem(), seed)
+	return dev
+}
+
+func fillStruct(t *testing.T, v reflect.Value, seed int) {
+	t.Helper()
+	for i := range v.NumField() {
+		field, info := v.Field(i), v.Type().Field(i)
+		if info.Tag.Get("json") == "-" {
+			continue
+		}
+		switch {
+		case field.Type() == reflect.TypeFor[time.Time]():
+			field.Set(reflect.ValueOf(time.Date(2020+seed, 1, 1, 0, i, 0, 0, time.UTC)))
+		case field.Type() == reflect.TypeFor[[]byte]():
+			field.SetBytes([]byte{byte(seed), byte(i + 1)})
+		case field.Kind() == reflect.String:
+			field.SetString(fmt.Sprintf("%s-%d", info.Name, seed))
+		case field.CanUint():
+			field.SetUint(uint64(seed*1000 + i + 1))
+		case field.CanInt():
+			field.SetInt(int64(seed*1000 + i + 1))
+		case field.Kind() == reflect.Bool:
+			field.SetBool(true)
+		case field.Kind() == reflect.Pointer && field.Type().Elem().Kind() == reflect.Struct:
+			field.Set(reflect.New(field.Type().Elem()))
+			fillStruct(t, field.Elem(), seed)
+		default:
+			t.Fatalf("no test value for field %s of type %s", info.Name, field.Type())
+		}
+	}
+}
+
+// changedFields names the fields in which two devices differ.
+func changedFields(a, b *entities.Device) []string {
+	changed := []string{}
+	av, bv := reflect.ValueOf(a).Elem(), reflect.ValueOf(b).Elem()
+	for i := range av.NumField() {
+		if !reflect.DeepEqual(av.Field(i).Interface(), bv.Field(i).Interface()) {
+			changed = append(changed, av.Type().Field(i).Name)
+		}
+	}
+	return changed
+}
+
+// TestService_Create_RepeatedOntoASuspendedDevice: a create repeated for a
+// suspended, enrolled device writes the fields the request sets and keeps the
+// rest of the record. The caller's entity shows the stored result.
+func TestService_Create_RepeatedOntoASuspendedDevice(t *testing.T) {
+	service, err := NewService(testServiceDatastore(t))
+	require.NoError(t, err)
+	ctx := context.Background()
+	stored := fillDevice(t, 1)
+	stored.State, stored.PriorState = entities.DeviceStateSuspended, entities.DeviceStateActivated
+	require.NoError(t, service.Save(ctx, stored))
+	before, err := service.Get(ctx, stored.ID)
+	require.NoError(t, err)
+
+	request := &entities.Device{
+		ID: stored.ID, Serial: stored.Serial, Model: "model-new",
+		State: entities.DeviceStateActivated, TenantID: "tenant-other",
+	}
+	require.NoError(t, service.Create(ctx, request))
+
+	after, err := service.Get(ctx, stored.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"Model", "UpdatedAt"}, changedFields(before, after))
+	assert.Equal(t, "model-new", after.Model)
+	assert.True(t, after.UpdatedAt.After(before.UpdatedAt))
+	assert.Equal(t, entities.DeviceStateSuspended, request.State)
+	assert.Equal(t, before.TenantID, request.TenantID)
+	assert.Empty(t, changedFields(after, request), "the caller sees the stored record")
+}
+
+// TestService_Create_OntoABoundDeviceWritesOnlyRequestFields sets every field
+// of the request's entity: only those a create request owns reach the record.
+func TestService_Create_OntoABoundDeviceWritesOnlyRequestFields(t *testing.T) {
+	service, err := NewService(testServiceDatastore(t))
+	require.NoError(t, err)
+	ctx := context.Background()
+	stored := fillDevice(t, 1)
+	require.NoError(t, service.Save(ctx, stored))
+	before, err := service.Get(ctx, stored.ID)
+	require.NoError(t, err)
+
+	request := fillDevice(t, 2)
+	request.ID, request.Serial, request.NetworkPortID = stored.ID, stored.Serial, ""
+	request.EKCert, request.AttestCert, request.AttestPub = stored.EKCert, stored.AttestCert, stored.AttestPub
+	request.SigningPub, request.IDevIDCert = stored.SigningPub, stored.IDevIDCert
+	require.NoError(t, service.Create(ctx, request))
+
+	after, err := service.Get(ctx, stored.ID)
+	require.NoError(t, err)
+	assert.Equal(t,
+		[]string{"EventLog", "HashAlgoId", "Model", "SwitchName", "SwitchPort", "UpdatedAt"},
+		changedFields(before, after))
+}
+
+// TestService_BoundDeviceGainsAMissingIdentity: a value the record does not
+// hold yet replaces nothing.
+func TestService_BoundDeviceGainsAMissingIdentity(t *testing.T) {
+	service, err := NewService(testServiceDatastore(t))
+	require.NoError(t, err)
+	ctx := context.Background()
+	require.NoError(t, service.Save(ctx, &entities.Device{ID: 404, Hostname: "node-404", NetworkPortID: "tap-404"}))
+
+	require.NoError(t, service.Update(ctx, &entities.Device{ID: 404, Serial: "SN-404", EKCert: "ek-404"}))
+	stored, err := service.Get(ctx, 404)
+	require.NoError(t, err)
+	assert.Equal(t, "SN-404", stored.Serial)
+	assert.Equal(t, "ek-404", stored.EKCert)
+	assert.Equal(t, "tap-404", stored.NetworkPortID)
+}
+
+// TestService_Create_OntoAnUnboundDevice: without a network port the create
+// writes the record it was given.
+func TestService_Create_OntoAnUnboundDevice(t *testing.T) {
+	service, err := NewService(testServiceDatastore(t))
+	require.NoError(t, err)
+	ctx := context.Background()
+	require.NoError(t, service.Save(ctx, &entities.Device{ID: 405, Serial: "SN-405", EKCert: "ek-405"}))
+
+	require.NoError(t, service.Create(ctx, &entities.Device{ID: 405, Serial: "SN-405-B"}))
+	stored, err := service.Get(ctx, 405)
+	require.NoError(t, err)
+	assert.Equal(t, "SN-405-B", stored.Serial)
+	assert.Empty(t, stored.EKCert)
+}
+
+// TestService_Update_NetworkPort: the stored port is accepted, any other is
+// refused with the whole record unchanged, also when none is stored.
+func TestService_Update_NetworkPort(t *testing.T) {
+	service, err := NewService(testServiceDatastore(t))
+	require.NoError(t, err)
+	ctx := context.Background()
+	require.NoError(t, service.Save(ctx, &entities.Device{ID: 1, Serial: "SN-1", Model: "old", NetworkPortID: "tap-1"}))
+	require.NoError(t, service.Save(ctx, &entities.Device{ID: 2, Serial: "SN-2", Model: "old"}))
+
+	for _, id := range []uint64{1, 2} {
+		before, err := service.Get(ctx, id)
+		require.NoError(t, err)
+		err = service.Update(ctx, &entities.Device{ID: id, Model: "new", NetworkPortID: "tap-9"})
+		assert.Equal(t, ErrNetworkPortNotAssignable{NetworkPortID: "tap-9"}, err)
+		after, err := service.Get(ctx, id)
+		require.NoError(t, err)
+		assert.Equal(t, before, after)
+	}
+
+	require.NoError(t, service.Update(ctx, &entities.Device{ID: 1, Model: "new", NetworkPortID: "tap-1"}))
+	stored, err := service.Get(ctx, 1)
+	require.NoError(t, err)
+	assert.Equal(t, "new", stored.Model)
+	assert.Equal(t, "tap-1", stored.NetworkPortID)
 }
 
 // TestIsLookupMiss classifies the DAO's typed not-found errors as

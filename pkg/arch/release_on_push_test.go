@@ -25,7 +25,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// #3462 (handbook release-versioning.md §5, owner ruling 2123): every green
+// #3462 (handbook release-versioning.md §5): every green
 // push to main publishes an -alpha pre-release. release-on-push.yml tags the
 // commit main's CI passed with the version scripts/release-alpha-next.sh
 // prints and calls release.yml with the tag. These tests pin the trigger,
@@ -108,7 +108,7 @@ func TestReleaseOnPushTagsWithoutForce(t *testing.T) {
 	wf, text := loadReleaseOnPushWorkflow(t)
 	require.Equal(t, map[string]string{"contents": "read"}, wf.Permissions)
 	tag := wf.Jobs["tag"]
-	require.Equal(t, map[string]string{"contents": "write"}, tag.Permissions, "contents: write is on the tag job only")
+	require.Equal(t, map[string]string{"contents": "write", "actions": "read"}, tag.Permissions, "contents: write is on the tag job only")
 	require.Equal(t, "${{ steps.tag.outputs.tag }}", tag.Outputs["tag"])
 	require.Len(t, tag.Steps, 2)
 
@@ -172,6 +172,7 @@ func releaseGitEnv(dir string) []string {
 }
 
 func TestReleaseAlphaNextVersion(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// tags names the tag on each commit c1, c2, c3 (a linear history).
@@ -265,7 +266,7 @@ func runReleaseAlphaNext(t *testing.T, dir, commit, failArg string) (string, err
 		require.NoError(t, err)
 		bin := t.TempDir()
 		wrapper := "#!/usr/bin/env bash\nrc=0\n\"$RELEASE_REAL_GIT\" \"$@\" || rc=$?\nfor a in \"$@\"; do\n\tif [ \"$a\" = \"$RELEASE_FAIL_ARG\" ]; then echo \"git: failing $a\" >&2; exit 128; fi\ndone\nexit $rc\n"
-		require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte(wrapper), 0o755))
+		require.NoError(t, writeExecutable(filepath.Join(bin, "git"), []byte(wrapper), 0o755))
 		cmd.Env = append(cmd.Env,
 			"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
 			"RELEASE_FAIL_ARG="+failArg,

@@ -15,12 +15,14 @@ package iso
 
 import (
 	"context"
+	"debug/elf"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/diskimage/diskimagetest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 )
 
@@ -67,6 +69,26 @@ func TestCopyPlatformInitrdBinary_AbsenceIsFatal(t *testing.T) {
 			"an empty path means the caller did not ask for platform-initrd; failing "+
 				"here would refuse builds that never wanted it")
 	})
+}
+
+// TestCopyPlatformLoginBinary puts the login program next to the other
+// binaries of the medium, and takes a stale one away when the build has none.
+func TestCopyPlatformLoginBinary(t *testing.T) {
+	iso := t.TempDir()
+	c := NewCustomizer(&PlatformISOConfig{
+		Directories: DirectoryConfig{ISO: iso, Overlay: t.TempDir()},
+	}, logging.DefaultLogger())
+	onMedium := filepath.Join(iso, "platformd-bin", "platform-login")
+
+	built := t.TempDir()
+	diskimagetest.WriteELF(t, filepath.Join(built, "platform-login"), elf.EM_X86_64)
+	require.NoError(t, c.copyPlatformLoginBinary(filepath.Join(built, "platform-login")))
+	info, err := os.Stat(onMedium)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o755), info.Mode().Perm())
+
+	require.NoError(t, c.copyPlatformLoginBinary(filepath.Join(built, "absent")))
+	require.NoFileExists(t, onMedium)
 }
 
 // TestConfigureBootloader_EFIUpdateFailureIsFatal pins the second half of #48.

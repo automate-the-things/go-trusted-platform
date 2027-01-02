@@ -1,6 +1,6 @@
 # Managed Switch Provisioning — Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/switch/`, `pkg/webservice/v1/rest/switch/`, `pkg/api/daemon/switch_grpc_service.go`, `pkg/api/daemon/quic_switch.go`, `sdk/go/services/switch/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/switch/`, `pkg/webservice/v1/rest/switch/`, `pkg/api/daemon/switch_grpc_service.go`, `pkg/api/daemon/quic_switch.go`, `sdk/go/services/switch/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -56,17 +56,28 @@ whose CLI dialect the package documents as *"compatible with Cisco IOS, IOS-XE,
 NX-OS, Arista EOS, and similar platforms"* — one vendor **identifier**, several
 device families that happen to speak the same commands.
 
-**SSH is fail-closed on the host key.** `NewSSHExecutor` refuses to dial
-without both an `ssh_key` and a `known_hosts_path`, and verifies the switch
-host key against pinned envelopes. There is no trust-on-first-use path. The
-private key is sealed into an enclave-backed buffer before it is parsed and is
-destroyed on every error path.
+**A transport carries the command lines** (company ruling 2414,
+[plan 4525](../plans/4525.md)). A driver knows the vendor's language. A
+transport opens a session to the switch and gives one result for each command.
+It knows nothing of VLANs or vendors. The transports are registered by name in
+`pkg/switch/transport`. An unknown name is refused, and so is a second
+registration of a name. SSH is the first transport. Both drivers of this package
+use it, and so does the Nexus driver of the fabric
+([sdn/fabric/engineering.md](../sdn/fabric/engineering.md)); no driver opens a
+connection of its own.
+
+**SSH is fail-closed on the host key.** The SSH transport refuses to dial
+without an `ssh_key`, a `known_hosts_path` and a pinned host key for the
+switch, and it verifies the host key of the switch against the pin. There is no
+trust-on-first-use path. The private key is sealed into an enclave-backed
+buffer before it is parsed. It is destroyed on every error path, and when the
+session closes.
 
 ### 2.1 Alternatives rejected
 
 | Alternative | Why it was rejected |
 |---|---|
-| **Trust the switch host key on first connect (TOFU)** | The first connection is exactly when a man-in-the-middle is cheapest, and the thing being handed over is a fabric administrator credential. `NewSSHExecutor` fails closed when no host-key pins are provisioned. Operators pre-populate pin envelopes via the xkms tooling. |
+| **Trust the switch host key on first connect (TOFU)** | The first connection is exactly when a man-in-the-middle is cheapest, and the thing being handed over is a fabric administrator credential. The SSH transport does not dial a switch that has no pinned host key. Operators pre-populate pin envelopes via the xkms tooling. |
 | **Hold the SSH private key as a `[]byte`** | A fabric admin key sitting in ordinary heap memory outlives its use and lands in core dumps. `loadSSHKey` seals the PEM into a `secure.Buffer`, parses through `keys.ParsePEM`, and hands ownership to the session; every failure path calls `key.Destroy()`. |
 | **One interface covering both setup and runtime** | Setup is declarative, whole-switch, and writes `copy running-config startup-config`. Runtime is imperative, single-port, and must not persist. Merging them would make an activation-time VLAN move a config-save event on a production switch. `Service` deliberately exposes only `Manager(name)` and `Close()` and holds no `Configurator`; the only `Configurator` caller is the bootstrap orchestrator (§4.1). |
 | **A vendor `switch` statement** | Adding a vendor would touch dispatch logic in two places and grow a branch each time. Two registries mean a new vendor is one map entry plus one factory ([engineering.md](engineering.md) §7). |
@@ -85,7 +96,9 @@ destroyed on every error path.
 | Vendor dispatch | `pkg/switch/factory.go`, `manager_factory.go` | this repo |
 | SSH `Manager` and output parsing | `pkg/switch/ssh_manager.go` | this repo |
 | Cisco NX-OS `Configurator`, command generation, port-range expansion | `pkg/switch/cisco_nexus.go` | this repo |
-| SSH session, key sealing, host-key pinning | `pkg/switch/ssh.go` | this repo |
+| Transport interface and registry, typed errors | `pkg/switch/transport/transport.go`, `errors.go` | this repo |
+| SSH transport: session, key sealing, host-key pinning | `pkg/switch/transport/ssh.go` | this repo |
+| Conformance suite that every transport passes | `pkg/switch/transport/transporttest/` | this repo |
 | No-op driver | `pkg/switch/noop.go`, `noop_manager.go` | this repo |
 | In-memory driver | `pkg/switch/memory_manager.go` | this repo |
 | Port-name validation | `pkg/switch/port_name.go` (`ValidatePortName`) | this repo |
@@ -127,8 +140,9 @@ Orchestrator.Run
        │    │     configure terminal / vlan N / name … / description … /
        │    │     exit / copy running-config startup-config
        │    └─ ConfigurePorts  →  GeneratePortCommands
-       │          configure terminal / interface … (ranges expanded) /
+       │          configure terminal / interface … (ranges expanded) / description … /
        │          switchport mode … / switchport {access vlan|trunk allowed vlan} … /
+       │          [no] switchport trunk native vlan … (trunk only) / mtu … /
        │          no shutdown / exit / copy running-config startup-config
        └─ defer Configurator.Close()
 ```
@@ -153,9 +167,10 @@ state — see [engineering.md](engineering.md) §5.
 caller (CLI / REST / gRPC / QUIC / MCP)
    └─ Service.Manager(switchName)          → ErrManagerNotFound if unregistered
         └─ sshManager.SetPortVLAN(ctx, port, vlan)
-             ├─ ensureConnected → NewSSHExecutor (first call only)
+             ├─ ensureConnected → openExecutor → transport.Get("ssh").Open (first call only)
              │    ├─ loadSSHKey → secure.Buffer → keys.ParsePEM
              │    ├─ newKnownHostsStore(dir of known_hosts_path)
+             │    ├─ look up the pin of the switch   → ErrNoPin, nothing is dialed
              │    └─ session.Dial (TCP + handshake + host-key verify, one call)
              └─ one SSH command, joined with " ; ":
                   configure terminal ; interface <port> ;
@@ -223,7 +238,7 @@ no local state. The switch is the source of truth for every read.
    consumed**; the API expects per-pin envelopes written by the xkms tooling.
 3. **`Config.Password` is a trap.** The field exists, is tagged
    `secret:"true"`, and `validateSSHManagerConfig` accepts a config that
-   supplies a password and no key. **`NewSSHExecutor` never reads it.** A
+   supplies a password and no key. **No transport is given it.** A
    password-only switch config constructs successfully and fails at the first
    port operation with `ssh_key … must be set`. See
    [engineering.md](engineering.md) §4.

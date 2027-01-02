@@ -1,6 +1,6 @@
 # Component Health — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/health/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/health/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -261,10 +261,10 @@ whenever the daemon has its `App`.
 
 | Name | Constructor | Reports |
 |---|---|---|
-| `ca` | `NewCAServiceHealthChecker(*CAGRPCService)` | initialised, identity, root/intermediate subject and validity window; **degraded within 30 days of root expiry**, unhealthy after; degraded while the root is not yet valid (`"Root certificate not yet valid"`); unhealthy once the intermediate has expired (`"Intermediate certificate has expired"`); degraded when the CA is configured but not fully initialised or the root cannot be read, unhealthy when it is not initialised |
+| `ca` | `NewCAServiceHealthChecker(*CAGRPCService)` | initialised, identity, root/intermediate subject and validity window; **degraded within 30 days of root expiry**, unhealthy after; degraded while the root is not yet valid (`"Root certificate not yet valid"`); unhealthy once the intermediate has expired (`"Intermediate certificate has expired"`); degraded when the CA is configured but not fully initialised, the root cannot be read, an initialised CA has no root (`"CA has no trusted root certificate"`) or the intermediate cannot be read (`"Failed to get trusted intermediate certificate"`; a CA without an intermediate is healthy), unhealthy when it is not initialised |
 | `sdn` | `NewSDNServiceHealthChecker(*SDNService)` | bridge and port counts; **degraded** while the OVS client is not initialised (`"OVS client not initialized"`) |
 | `sdn-addressing` | `NewSDNAddressingHealthChecker(BridgeAddressReporter)` (`sdn_address_health_checker.go`) | `conflict_count`, `probe_unavailable_count`; degraded while any bridge address was refused for a conflict or assigned unprobed, healthy otherwise |
-| `ntp` | `NewNTPServiceHealthChecker(NTPBackend)` | synced, stratum, leap status, offset, dispersion, reachable/total sources, anomaly, NTS server-name findings; degraded when the clock is not synchronised or a server name is not usable, unhealthy when the backend status cannot be read — see [`docs/ntp/`](../ntp/) |
+| `ntp` | `NewNTPServiceHealthChecker(NTPBackend)` | mode, synced, stratum, leap status, offset, dispersion, reachable/total sources, anomaly, NTS server-name findings; degraded when the clock is not synchronised or a server name is not usable, unhealthy when the backend status cannot be read — see [`docs/ntp/`](../ntp/) |
 | `kms` | `NewKMSServiceHealthChecker(*KMSService)` | running; `kms_server_ready` |
 | `iam` | `NewIAMServiceHealthChecker(*IAMService)` | running |
 | `tenant` | `NewTenantServiceHealthChecker(*TenantService)` | running |
@@ -304,7 +304,7 @@ non-healthy one makes the overall status degraded. The MCP health, liveness and
 readiness tools return `ErrServiceNotAvailable{Service: "health"}` when no
 health service is wired (`mcp_service.go`).
 
-`Daemon.Close` calls `healthRegistry.Close()`.
+`Daemon.Stop` and `Daemon.ForceStop` both call `healthRegistry.Close()`.
 
 ## 8. Configuration
 

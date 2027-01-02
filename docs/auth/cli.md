@@ -3,7 +3,7 @@
 > **Status: NORMATIVE** · Scope: `pkg/auth/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
-> Code: `pkg/cli/commands/canonical_auth.go` (`auth`, `credential`) and `pkg/cli/commands/admin/` (`admin`).
+> Code: `pkg/cli/commands/canonical_auth.go` (`auth`, `credential`), `pkg/cli/commands/admin/` (`admin`), `pkg/cli/commands/fido2/` (`fido2`) and `pkg/cli/commands/piv/` (`piv`).
 
 ---
 
@@ -15,8 +15,11 @@ platformctl credential    Post-init credential operations (submit, list, rotate)
 platformctl admin         System administrator identity claim (see §3b)
 ```
 
-`pkg/auth` itself has **no CLI**: it is a library called by the daemon and the
-proxy, not a command.
+Two device command groups have their own chapters below:
+[`platformctl fido2`](#platformctl-fido2) and [`platformctl piv`](#platformctl-piv).
+
+`pkg/auth` itself has **no CLI**: it is a library called by the daemon, the
+proxy, the REST API and the SDN gateway, not a command.
 
 ### Global flags
 
@@ -45,7 +48,7 @@ resolved as:
 
 1. `PLATFORMCTL_QUICBAAS_ADDR` if set.
 2. Otherwise from the active CLI context:
-   - **local** — `/run/quicbaas.sock`.
+   - **local** — the context's `quicbaas_addr`, by default `/run/quicbaas.sock`.
    - **remote** — the context's configured server. A remote context with no
      server is an error.
    - **embedded** — an error: *"auth: embedded context cannot dial quicbaas
@@ -53,7 +56,14 @@ resolved as:
 
 The transport follows from the address, not from `--transport`: an address that
 ends in `.sock` uses the Unix socket, one that starts with `http://` or
-`https://` uses REST, and any other uses gRPC.
+`https://` uses REST, and any other uses gRPC. Only the server address is taken
+from the context: `auth` does not read the context's `quicbaas_addr`, CA, client
+certificate or server name.
+
+Every transport needs TLS, the Unix socket included. The files come from the
+active context: `quicbaas_ca_cert`, `quicbaas_client_cert` and
+`quicbaas_client_key` for a **local** one, `ca_cert`, `client_cert` and
+`client_key` for a **remote** one. The CA alone is enough to connect.
 
 `auth` has no in-process path. The `credential` verbs contact no server (§4).
 The `admin` verbs call platformd over REST (§3b).
@@ -75,7 +85,7 @@ Takes no positional arguments (`cobra.NoArgs`).
 | `--client-cert` | string | `""` (env `PLATFORMCTL_CLIENT_CERT`) | Client certificate PEM path (`--method mtls`); see the search order below |
 | `--device` | string | `""` | Path of the local FIDO2 authenticator (`--method fido2`); required when more than one is connected |
 | `--rp-id` | string | `""` | Accepted and not used: the server's login options name the relying party |
-| `--reader` | string | `""` (`software`) | Name of the PIV **backend** on the server (`--method piv`), not a PC/SC reader |
+| `--reader` | string | `""` (`software`) | Name of the PIV **backend** (`--method piv`), not a PC/SC reader. The certificate is read from the server's backend of that name; the login challenge is signed by the backend of the same name inside the `platformctl` process |
 | `--slot` | string | `9a` | PIV slot id (`--method piv`) |
 | `--pin` | string | `""` (env `PLATFORMCTL_USER_PIN`) | PIV User PIN (`--method piv`) |
 | `--save-token` | bool | `false` | Persist the issued token to `--token-path` |
@@ -86,7 +96,9 @@ When `--method` is omitted the CLI looks for a method:
 1. a client certificate — `--client-cert`, else `PLATFORMCTL_CLIENT_CERT`,
    `XKMSCTL_CLIENT_CERT`, `QUICBAAS_CLIENT_CERT`, `QRDB_CLIENT_CERT`, else
    `~/.platformctl/admin.pem`, else `~/.config/platformctl/admin.pem`. The first
-   file that exists selects `mtls`;
+   file that exists selects `mtls`. When `--client-cert` or
+   `PLATFORMCTL_CLIENT_CERT` names a file that does not exist, the later places
+   are not searched;
 2. otherwise an attached FIDO2 authenticator, and a certificate in the PIV slot.
    One of the two is selected. When both are present the login fails and asks
    for `--method`; when neither is, it fails with *"no auth method available"*.
@@ -138,7 +150,7 @@ Manages the factors enrolled for a user.
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
-| `--user` | string | `""` | Filter by user/subject (admin) |
+| `--user` | string | `""` | Filter by user/subject (admin). Sent as given: unlike `add`, a name is not resolved to the user's id first |
 
 ```bash
 platformctl auth factor list
@@ -148,7 +160,8 @@ platformctl auth factor list --user alice
 Output is tab-separated with a header row:
 `ID  TYPE  USER  TENANT  ENROLLED  REVOKED`. Timestamps are RFC 3339; an
 un-revoked factor shows `-`. With no enrolments it prints
-`(no enrolled factors)`.
+`(no enrolled factors)`. `--output json` and `--output yaml` print the list with
+its `total`; `add` and `rotate` print the new enrollment in those formats.
 
 ### `auth factor add`
 
@@ -241,7 +254,9 @@ Prints `OK`.
 
 Unlike `auth`, this group dials **platformd's REST API**, not go-quicbaas: the
 claim ceremony is a platform-owned trust boundary (architecture.md §6b.4).
-Neither verb needs a session — that is the point of the ceremony.
+Neither verb needs a session — that is the point of the ceremony. Over
+`https://` the client asks for TLS 1.3, and each request times out after 30
+seconds.
 
 ```
 platformctl admin claim          Prove possession of the first-boot admin credential
@@ -273,7 +288,8 @@ The context contributes its **address and TLS settings, not its transport**.
 The ceremony is REST-only by construction: its routes run before any session
 exists, so there is nothing for the session-bearing SDK client to carry
 ([api.md §2b](api.md)). A local context — whose daemon is on this host —
-resolves to the loopback default.
+resolves to the loopback default. So does a context that cannot be resolved, for
+example a `--context` name that does not exist: the command does not report it.
 
 A remote context whose `server` is **not** an `http://` or `https://` URL is
 **refused, not guessed at**:
@@ -330,10 +346,15 @@ state:          unclaimed
 
 | Condition | Error |
 |---|---|
-| `admin.crt` / `admin.key` missing | `admin: cannot read "<path>": <cause>` |
-| `admin.crt` / `admin.key` not usable | `admin: "<path>" is not usable credential material` |
+| `admin.crt`, `admin.key` or the `--ca` file cannot be read, or cannot be parsed | `admin: cannot read "<path>": <cause>` |
+| `admin.crt` or the `--ca` file holds no usable PEM certificate | `admin: "<path>" is not usable credential material` |
+| `admin.key` cannot be held in protected memory | `admin: cannot hold the admin key in protected memory (check RLIMIT_MEMLOCK): <cause>` |
+| The active context's server is not an `http://` or `https://` URL | see above |
 | Platform API unreachable | `admin: cannot reach the platform API at <endpoint>: <cause>` |
 | Proof rejected, or ceremony already closed | `admin: the platform refused the claim (HTTP 403): <reason>` |
+| Too many claims are open at once | the same text with `HTTP 429` |
+| The node runs in a multi-instance deployment, which the ceremony does not support | the same text with `HTTP 501` |
+| Any other answer that is not a success | the same text with the status the platform sent |
 | Node already claimed | `admin: "admin" has already been claimed; to re-run the ceremony (for example after losing the enrolled authenticator) remove its remaining auth factor through an authenticated admin session first` |
 
 ---
@@ -364,7 +385,7 @@ There is no `retrieve`, `versions`, `delete` or `gc` verb.
 | Situation | Behaviour |
 |---|---|
 | Success | Exit `0`, plain text on stdout |
-| Any error | Non-zero exit; `Error: <message>` on stderr, with no usage text |
+| Any error | Exit code `1`; `Error: <message>` on stderr, with no usage text |
 | Missing positional factor id | `ErrMissingFactorID`, before anything is dialled |
 | Unimplemented `credential` verb | `PendingCredentialBackendError` |
 
@@ -582,8 +603,9 @@ platformctl piv list-slots --device <device-id>
 
 #### `piv info`
 
-Inspect one slot. Returns the public key (PEM) and certificate (PEM) when
-present.
+Inspect one slot. The answer has a field for the public key (PEM) and one for
+the certificate (PEM). `PIVBackend` fills only the certificate, when the slot
+holds one.
 
 | Flag | Type | Default | Meaning |
 |------|------|---------|---------|
@@ -611,8 +633,8 @@ platformctl piv generate --slot 9c --algorithm ecdsa --pin <pin>
 
 | `--algorithm` | Notes |
 |---------------|-------|
-| `rsa` | RSA; the key size depends on the device |
-| `ecdsa` | ECDSA P-256 / P-384 depending on device |
+| `rsa` | `PIVBackend` asks for RSA 2048 |
+| `ecdsa` | `PIVBackend` asks for ECDSA P-256 |
 | `ed25519` | Ed25519 (not all devices) |
 
 #### `piv import`
@@ -632,8 +654,8 @@ gets there. Use `generate` instead.
 platformctl piv import --slot 82 --key-file ./key.pem --pin <pin>   # error
 ```
 
-`ErrPIVKeyImportUnsupported` maps to REST `501 Not Implemented` (Unix too), gRPC
-`Unimplemented`, QUIC `StatusNotImplemented` and an MCP tool error.
+`ErrPIVKeyImportUnsupported` maps to REST `501 Not Implemented`, gRPC
+`Unimplemented` (the Unix socket too: it carries gRPC), QUIC `StatusNotImplemented` and an MCP tool error.
 
 #### `piv sign`
 

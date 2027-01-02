@@ -49,8 +49,7 @@ This threat model covers the product as an operator deploys it and as tenants, d
 ### Deployment models
 
 - **A: all-in-one.** One node, with the database embedded.
-- **B: split database.** The control plane uses a separate go-qrdb.
-- **C: clustered.** Several control-plane nodes and workers.
+- **B: clustered.** Several control-plane nodes and workers, one cluster. Each control-plane node holds the database and the key service; a tenant's own nodes are its serving set in that cluster.
 
 ### Assets
 

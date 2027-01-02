@@ -170,6 +170,62 @@ func TestDHCPServer_Start(t *testing.T) {
 	})
 }
 
+// TestDHCP_HostnameOfAKnownDevice: option 12 goes to the devices the lookup
+// knows, in the offer and in the ack, and to no other.
+func TestDHCP_HostnameOfAKnownDevice(t *testing.T) {
+	known := createPXEDiscoverRequest(t).ClientHWAddr
+	nodeA := func(mac string) string {
+		if mac == known.String() {
+			return "node-a"
+		}
+		return ""
+	}
+	replies := func(t *testing.T, server *DHCPServer) (offer, ack *dhcpv4.DHCPv4) {
+		t.Helper()
+		conn := &mockPacketConn{}
+		peer := &net.UDPAddr{IP: net.IPv4bcast, Port: 68}
+		server.handleDHCP(conn, peer, createPXEDiscoverRequest(t))
+		offer, err := dhcpv4.FromBytes(conn.writtenData)
+		require.NoError(t, err)
+		require.Equal(t, dhcpv4.MessageTypeOffer, offer.MessageType())
+		server.handleDHCP(conn, peer, createPXERequestRequest(t, offer.YourIPAddr))
+		ack, err = dhcpv4.FromBytes(conn.writtenData)
+		require.NoError(t, err)
+		require.Equal(t, dhcpv4.MessageTypeAck, ack.MessageType())
+		return offer, ack
+	}
+
+	t.Run("a known device", func(t *testing.T) {
+		server := createTestDHCPServer(t)
+		server.SetHostnameLookup(nodeA)
+		offer, ack := replies(t, server)
+		assert.Equal(t, "node-a", offer.HostName())
+		assert.Equal(t, "node-a", ack.HostName())
+	})
+
+	t.Run("an unknown device", func(t *testing.T) {
+		server := createTestDHCPServer(t)
+		server.SetHostnameLookup(func(string) string { return "" })
+		offer, ack := replies(t, server)
+		assert.False(t, offer.Options.Has(dhcpv4.OptionHostName))
+		assert.False(t, ack.Options.Has(dhcpv4.OptionHostName))
+	})
+
+	t.Run("no lookup", func(t *testing.T) {
+		offer, ack := replies(t, createTestDHCPServer(t))
+		assert.False(t, offer.Options.Has(dhcpv4.OptionHostName))
+		assert.False(t, ack.Options.Has(dhcpv4.OptionHostName))
+	})
+
+	t.Run("through the boot server", func(t *testing.T) {
+		dhcp := createTestDHCPServer(t)
+		(&Server{dhcpServer: dhcp}).SetDHCPHostnameLookup(nodeA)
+		_, ack := replies(t, dhcp)
+		assert.Equal(t, "node-a", ack.HostName())
+		assert.NotPanics(t, func() { (&Server{}).SetDHCPHostnameLookup(nodeA) }, "a server that runs no DHCP has no names to send")
+	})
+}
+
 // TestDefaultPacketConnFactory tests the default connection factory.
 func TestDefaultPacketConnFactory(t *testing.T) {
 	t.Run("creates instance", func(t *testing.T) {

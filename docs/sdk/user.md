@@ -169,6 +169,30 @@ defer adapter.Close()
 eabClient, err := eab.NewClient(adapter)
 ```
 
+### What the server offers
+
+`client.Capabilities(ctx)` returns the list the server serves at
+`GET /api/v1/capabilities`, unchanged: every service (`CapabilityKindService`)
+and every operation (`CapabilityKindRoute`), each with whether it is enabled and,
+when it is not, the server's reason. An operation the server lacks is not in the
+list.
+
+```go
+caps, err := client.Capabilities(ctx)
+if err != nil {
+    return err
+}
+for _, c := range caps {
+    if !c.Enabled {
+        log.Printf("%s is off: %s", c.Op, c.Reason)
+    }
+}
+```
+
+The server answers any authenticated caller, over REST only. On another transport
+the call returns `ErrCapabilitiesUnsupported`, and an answer without a list is
+`ErrNoCapabilitiesList`, never an empty list.
+
 ## 5. go-quicbaas services
 
 Set the go-quicbaas address to open the second client:

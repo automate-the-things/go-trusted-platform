@@ -1,6 +1,6 @@
 # BGP Speaker — API
 
-> **Status: NORMATIVE** · Scope: the BGP capabilities of `GatewayService` on every transport · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: the BGP capabilities of `GatewayService` on every transport · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -40,13 +40,15 @@ Where each column is defined:
   permissions in `pkg/api/quic/opcode_permissions.go`.
 - **MCP:** the tools are in `pkg/api/mcp/gateway_tools.go`, permissions in
   `pkg/api/mcp/tool_permissions.go`.
-- **REST authorization:** the `/gateway/bgp/**` routes are gated to `admin`
-  ([auth architecture](../auth/architecture.md)).
+- **REST authorization:** the webservice's `/gateway/bgp/**` routes are gated to
+  `admin` ([auth architecture](../auth/architecture.md)). On the daemon
+  listener, each route needs the permission of its gRPC method
+  (`pkg/api/daemon/rest_scope.go`).
 
 Request fields:
 
 - `AnnouncePrefix`: `prefix` (required) and `next_hop` (optional). The MCP tool
-  takes the same two arguments. The webservice route answers 201.
+  takes the same two arguments. Both REST routes answer 201.
 - `WithdrawPrefix`: `prefix` (required). Over the webservice REST listener it
   travels as the URL-encoded `prefix` query parameter
   (`DELETE /api/v1/gateway/bgp/prefixes?prefix=203.0.113.0%2F24`). The SDK's
@@ -66,8 +68,10 @@ Request fields:
 ## 2. Behaviour on main
 
 `platformd` holds no speaker: `GatewayService.SetBGPSpeaker` has no production
-caller. So every method answers "BGP speaker not configured on this node"
-(`serviceNotConfigured`). The two write methods validate their arguments
+caller. So every method answers Unavailable, "BGP speaker not configured on this
+node" (`serviceNotConfigured`). REST answers 503. The daemon's REST listener
+has its own text for it: "gateway feature not configured: bgp"
+(`gatewayBGPRESTError`). The two write methods validate their arguments
 first:
 
 | Method | Checks, in order |

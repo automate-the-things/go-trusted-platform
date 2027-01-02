@@ -51,6 +51,134 @@ const HELLO_DIGESTS: Readonly<Record<string, string>> = {
 /** A 32-byte (AES-256) plaintext data key, the size the /data-keys route mints. */
 const KEY32 = Buffer.alloc(32, 7).toString('base64');
 
+describe('KMSService encrypt and decrypt wire shapes', () => {
+  const notFound = { success: false, error: { code: 'HTTP_404', message: 'no route', status: 404 } };
+  let service: KMSService;
+  let mockClient: ApiClient;
+
+  beforeEach(() => {
+    mockClient = createMockApiClient();
+    service = new KMSService(mockClient);
+  });
+
+  it('encrypt posts the snake_case body and maps the daemon answer', async () => {
+    answer(mockClient, 'post', {
+      key_id: 'k1', key_version: 3, ciphertext: 'Y2lwaGVy', nonce: 'bm9uY2U=', timestamp: 1700000000,
+    });
+    const resp = await service.encrypt({ keyId: 'k1', plaintext: 'aGVsbG8=', context: 'Y3R4', nonce: 'bm9uY2U=' });
+    expect(posted(mockClient)).toEqual({
+      url: '/v1/kms/encrypt',
+      body: { key_id: 'k1', plaintext: 'aGVsbG8=', context: 'Y3R4', nonce: 'bm9uY2U=' },
+    });
+    expect(resp).toEqual({
+      success: true,
+      data: {
+        status: { success: true, message: 'ok' },
+        keyId: 'k1', keyVersion: 3, ciphertext: 'Y2lwaGVy', nonce: 'bm9uY2U=', timestamp: 1700000000,
+      },
+    });
+  });
+
+  it('decrypt posts the snake_case body and maps the daemon answer', async () => {
+    answer(mockClient, 'post', { key_id: 'k1', key_version: 3, plaintext: 'aGVsbG8=', timestamp: 1700000000 });
+    const resp = await service.decrypt({
+      keyId: 'k1', ciphertext: 'Y2lwaGVy', context: 'Y3R4', nonce: 'bm9uY2U=', keyVersion: 3,
+    });
+    expect(posted(mockClient)).toEqual({
+      url: '/v1/kms/decrypt',
+      body: { key_id: 'k1', ciphertext: 'Y2lwaGVy', context: 'Y3R4', nonce: 'bm9uY2U=', key_version: 3 },
+    });
+    expect(resp).toEqual({
+      success: true,
+      data: {
+        status: { success: true, message: 'ok' },
+        keyId: 'k1', keyVersion: 3, plaintext: 'aGVsbG8=', timestamp: 1700000000,
+      },
+    });
+  });
+
+  it('leaves unset optional fields out of both bodies', async () => {
+    answer(mockClient, 'post', { key_id: 'k1', key_version: 1, ciphertext: 'Y2lwaGVy', plaintext: '' });
+    await service.encrypt({ keyId: 'k1', plaintext: 'aGVsbG8=' });
+    const opened = await service.decrypt({ keyId: 'k1', ciphertext: 'Y2lwaGVy' });
+    const bodies = vi.mocked(mockClient.post).mock.calls.map((c) => c[1]);
+    expect(bodies.map((b) => Object.keys(b as object))).toEqual([
+      ['key_id', 'plaintext'],
+      ['key_id', 'ciphertext'],
+    ]);
+    // An empty plaintext is a valid one.
+    expect(opened.data?.plaintext).toBe('');
+  });
+
+  // The webservice routes only /encrypt/{name} and /decrypt/{name}.
+  it.each(['returned', 'thrown'])('uses the webservice routes after a %s 404', async (kind) => {
+    const post = vi.mocked(mockClient.post);
+    const missing = (): void => {
+      if (kind === 'thrown') {
+        post.mockRejectedValueOnce(Object.assign(new Error('404'), { status: 404 }));
+      } else {
+        post.mockResolvedValueOnce(notFound as never);
+      }
+    };
+    missing();
+    post.mockResolvedValueOnce({ success: true, data: { key_id: 'a/b', version: 4, ciphertext: 'Y2lwaGVy' } } as never);
+    const sealed = await service.encrypt({ keyId: 'a/b', plaintext: 'aGVsbG8=', context: 'Y3R4' });
+    missing();
+    post.mockResolvedValueOnce({ success: true, data: { plaintext: 'aGVsbG8=' } } as never);
+    const opened = await service.decrypt({ keyId: 'a/b', ciphertext: 'Y2lwaGVy', context: 'Y3R4' });
+
+    expect(post.mock.calls[1]).toEqual(['/v1/kms/encrypt/a%2Fb', { plaintext: 'aGVsbG8=', context: 'Y3R4' }]);
+    expect(post.mock.calls[3]).toEqual(['/v1/kms/decrypt/a%2Fb', { ciphertext: 'Y2lwaGVy', context: 'Y3R4' }]);
+    expect(sealed.data).toMatchObject({ keyId: 'a/b', keyVersion: 4, ciphertext: 'Y2lwaGVy' });
+    expect(opened.data).toMatchObject({ keyId: 'a/b', keyVersion: 0, plaintext: 'aGVsbG8=' });
+  });
+
+  it('keeps the first answer when neither route is there, and never drops a nonce or a key version', async () => {
+    const post = vi.mocked(mockClient.post);
+    post.mockResolvedValueOnce(notFound as never);
+    post.mockResolvedValueOnce({ success: false, error: { code: 'HTTP_404', message: 'second', status: 404 } } as never);
+    const both = await service.encrypt({ keyId: 'k1', plaintext: 'aGVsbG8=' });
+    expect(both.error?.message).toBe('no route');
+    expect(post).toHaveBeenCalledTimes(2);
+
+    post.mockClear();
+    post.mockResolvedValue(notFound as never);
+    await service.encrypt({ keyId: 'k1', plaintext: 'aGVsbG8=', nonce: 'bm9uY2U=' });
+    await service.decrypt({ keyId: 'k1', ciphertext: 'Y2lwaGVy', nonce: 'bm9uY2U=' });
+    await service.decrypt({ keyId: 'k1', ciphertext: 'Y2lwaGVy', keyVersion: 2 });
+    expect(post.mock.calls.map((c) => c[0])).toEqual(['/v1/kms/encrypt', '/v1/kms/decrypt', '/v1/kms/decrypt']);
+  });
+
+  it('does not try the second route after a refusal that is no 404', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({
+      success: false, error: { code: 'HTTP_403', message: 'denied', status: 403 },
+    } as never);
+    const resp = await service.decrypt({ keyId: 'k1', ciphertext: 'Y2lwaGVy' });
+    expect(resp.error?.code).toBe('HTTP_403');
+    expect(mockClient.post).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a key version a number cannot hold exactly', async () => {
+    const asked = await service.decrypt({ keyId: 'k1', ciphertext: 'Y2lwaGVy', keyVersion: 2 ** 53 });
+    expect(asked.error?.code).toBe('INVALID_KEY_VERSION');
+    expect(mockClient.post).not.toHaveBeenCalled();
+
+    answer(mockClient, 'post', { key_id: 'k1', key_version: 2 ** 53, ciphertext: 'Y2lwaGVy', plaintext: 'aGVsbG8=' });
+    const sealed = await service.encrypt({ keyId: 'k1', plaintext: 'aGVsbG8=' });
+    const opened = await service.decrypt({ keyId: 'k1', ciphertext: 'Y2lwaGVy' });
+    expect(sealed.error?.code).toBe('MALFORMED_KEY_VERSION');
+    expect(opened.error?.code).toBe('MALFORMED_KEY_VERSION');
+  });
+
+  it('refuses an answer without a ciphertext, a usable nonce or a plaintext', async () => {
+    answer(mockClient, 'post', { key_id: 'k1', key_version: 1 });
+    expect((await service.encrypt({ keyId: 'k1', plaintext: 'aGVsbG8=' })).error?.code).toBe('MALFORMED_CIPHERTEXT');
+    expect((await service.decrypt({ keyId: 'k1', ciphertext: 'Y2lwaGVy' })).error?.code).toBe('MALFORMED_PLAINTEXT');
+    answer(mockClient, 'post', { key_id: 'k1', key_version: 1, ciphertext: 'Y2lwaGVy', nonce: '!' });
+    expect((await service.encrypt({ keyId: 'k1', plaintext: 'aGVsbG8=' })).error?.code).toBe('MALFORMED_NONCE');
+  });
+});
+
 describe('KMSService crypto wire shapes', () => {
   let service: KMSService;
   let mockClient: ApiClient;

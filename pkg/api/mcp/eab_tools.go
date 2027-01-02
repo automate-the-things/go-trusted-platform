@@ -16,6 +16,8 @@ package mcp
 import (
 	"context"
 	"errors"
+	"math"
+	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
 )
@@ -66,8 +68,9 @@ var ErrEABTenantIDRequired = errors.New("eab: tenant_id is required")
 // ListEABCredentialsRequest so both surfaces expose identical filtering.
 type EABListParams struct {
 	// TenantID scopes the listing to a tenant. The provider binds it to
-	// the caller: a caller bound to a tenant is refused another tenant's
-	// with PermissionDenied.
+	// the caller: empty means the caller's own tenant (the system tenant
+	// for the local operator), and another tenant is refused with
+	// PermissionDenied.
 	TenantID string
 	// ProfileID scopes the listing to a device profile. Zero means all
 	// profiles.
@@ -143,7 +146,7 @@ func (r *ToolRegistry) registerEABTools() {
 				},
 				"tenant_id": map[string]interface{}{
 					"type":        "string",
-					"description": "Tenant ID the credential belongs to",
+					"description": "Tenant ID the credential belongs to: the caller's own tenant, or the system tenant for the local operator; another tenant is refused",
 				},
 				"expires_in_seconds": map[string]interface{}{
 					"type":        "integer",
@@ -181,13 +184,13 @@ func (r *ToolRegistry) registerEABTools() {
 
 	r.addTool(mcpwire.ToolDefinition{
 		Name:        "platform_eab_list_credentials",
-		Description: "List EAB credentials, optionally filtered by tenant, profile, status and active state",
+		Description: "List the EAB credentials of the caller's tenant, optionally filtered by profile, status and active state",
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
 				"tenant_id": map[string]interface{}{
 					"type":        "string",
-					"description": "Optional tenant ID filter; a caller bound to a tenant is refused another tenant's",
+					"description": "Optional tenant ID; left out, the caller's own tenant is used, or the system tenant for the local operator; another tenant is refused",
 				},
 				"profile_id": map[string]interface{}{
 					"type":        []string{"integer", "string"},
@@ -262,13 +265,13 @@ func (r *ToolRegistry) registerEABTools() {
 
 	r.addTool(mcpwire.ToolDefinition{
 		Name:        "platform_eab_cleanup_expired_credentials",
-		Description: "Delete all expired EAB credentials, optionally filtered by tenant",
+		Description: "Delete the expired EAB credentials of the caller's tenant",
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
 				"tenant_id": map[string]interface{}{
 					"type":        "string",
-					"description": "Optional tenant ID filter; a caller bound to a tenant is refused another tenant's",
+					"description": "Optional tenant ID; left out, the caller's own tenant is used, or the system tenant for the local operator; another tenant is refused",
 				},
 			},
 		},
@@ -345,10 +348,16 @@ func (r *ToolRegistry) dispatchEABTool(ctx context.Context, name string, args ma
 // Argument helpers
 // =============================================================================
 
+// maxDurationSeconds is the longest time.Duration in whole seconds.
+const maxDurationSeconds = uint64(math.MaxInt64 / time.Second)
+
 // eabCredentialID extracts the required `credential_id` argument as a
 // uint64. Returns ErrEABCredentialIDRequired when missing or zero.
 func eabCredentialID(args map[string]interface{}) (uint64, error) {
-	id := uint64(getInt64(args, "credential_id"))
+	id, err := optionalUint64Arg(args, "credential_id")
+	if err != nil {
+		return 0, err
+	}
 	if id == 0 {
 		return 0, ErrEABCredentialIDRequired
 	}
@@ -364,7 +373,10 @@ func (r *ToolRegistry) executeEABCreateCredential(ctx context.Context, args map[
 	if p == nil {
 		return nil, ErrEABNotConfigured
 	}
-	profileID := uint64(getInt64(args, "profile_id"))
+	profileID, err := optionalUint64Arg(args, "profile_id")
+	if err != nil {
+		return nil, err
+	}
 	if profileID == 0 {
 		return nil, ErrEABProfileIDRequired
 	}
@@ -372,9 +384,15 @@ func (r *ToolRegistry) executeEABCreateCredential(ctx context.Context, args map[
 	if tenantID == "" {
 		return nil, ErrEABTenantIDRequired
 	}
-	expiresInSeconds := getInt64(args, "expires_in_seconds")
-	hmacKeyLength := getInt(args, "hmac_key_length")
-	return p.EABCreateCredential(ctx, profileID, tenantID, expiresInSeconds, hmacKeyLength)
+	expiresInSeconds, err := uintArgUpTo(args, "expires_in_seconds", maxDurationSeconds)
+	if err != nil {
+		return nil, err
+	}
+	hmacKeyLength, err := int32Arg(args, "hmac_key_length")
+	if err != nil {
+		return nil, err
+	}
+	return p.EABCreateCredential(ctx, profileID, tenantID, int64(expiresInSeconds), int(hmacKeyLength))
 }
 
 func (r *ToolRegistry) executeEABGetCredential(ctx context.Context, args map[string]interface{}) (interface{}, error) {
@@ -406,13 +424,25 @@ func (r *ToolRegistry) executeEABListCredentials(ctx context.Context, args map[s
 	if p == nil {
 		return nil, ErrEABNotConfigured
 	}
+	profileID, err := optionalUint64Arg(args, "profile_id")
+	if err != nil {
+		return nil, err
+	}
+	page, err := uintArgUpTo(args, "page", math.MaxUint32)
+	if err != nil {
+		return nil, err
+	}
+	pageSize, err := uintArgUpTo(args, "page_size", math.MaxUint32)
+	if err != nil {
+		return nil, err
+	}
 	return p.EABListCredentials(ctx, EABListParams{
 		TenantID:   getString(args, "tenant_id"),
-		ProfileID:  uint64(getInt64(args, "profile_id")),
+		ProfileID:  profileID,
 		ActiveOnly: getBool(args, "active_only"),
 		Status:     getString(args, "status"),
-		Page:       uint32(getInt64(args, "page")),
-		PageSize:   uint32(getInt64(args, "page_size")),
+		Page:       uint32(page),
+		PageSize:   uint32(pageSize),
 	})
 }
 
@@ -425,7 +455,10 @@ func (r *ToolRegistry) executeEABRevokeCredential(ctx context.Context, args map[
 	if err != nil {
 		return nil, err
 	}
-	revokerID := uint64(getInt64(args, "revoker_id"))
+	revokerID, err := optionalUint64Arg(args, "revoker_id")
+	if err != nil {
+		return nil, err
+	}
 	return p.EABRevokeCredential(ctx, id, revokerID)
 }
 
@@ -489,8 +522,11 @@ func (r *ToolRegistry) executeEABGetCredentialQRCode(ctx context.Context, args m
 	if err != nil {
 		return nil, err
 	}
-	size := getInt(args, "size")
-	return p.EABGetCredentialQRCode(ctx, id, size)
+	size, err := int32Arg(args, "size")
+	if err != nil {
+		return nil, err
+	}
+	return p.EABGetCredentialQRCode(ctx, id, int(size))
 }
 
 func (r *ToolRegistry) executeEABGetEnrollmentURL(ctx context.Context, args map[string]interface{}) (interface{}, error) {

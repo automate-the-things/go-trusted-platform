@@ -16,6 +16,8 @@ package installer
 import (
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 )
 
@@ -503,4 +505,90 @@ func TestProfileYAMLRoundTrip(t *testing.T) {
 		t.Errorf("device mismatch: expected %s, got %s",
 			config.Disk.Device, parsed.Disk.Device)
 	}
+}
+
+func TestGetProfile_AllProfiles_InternalConfig(t *testing.T) {
+	profiles := ListProfiles()
+	for _, name := range profiles {
+		t.Run(name, func(t *testing.T) {
+			config, err := GetProfile(name)
+			require.NoError(t, err)
+			require.NotNil(t, config)
+
+			// Verify disk defaults were applied
+			assert.NotEmpty(t, string(config.Disk.PartitionTable))
+			assert.Greater(t, config.Disk.EFIPartitionSize, 0)
+			assert.NotEmpty(t, string(config.Disk.RootFilesystem))
+
+			// Verify OS defaults were applied
+			assert.NotEmpty(t, config.OS.Architecture)
+			assert.NotEmpty(t, config.OS.Hostname)
+			assert.NotEmpty(t, string(config.OS.FilesystemType))
+
+			// If lockdown is enabled, mode should be set
+			if config.OS.Lockdown {
+				assert.NotEmpty(t, config.OS.LockdownMode)
+			}
+
+			// If TPM is enabled, PCRs should be set
+			if config.EnableTPMSealing {
+				assert.NotEmpty(t, config.PCRs)
+			}
+		})
+	}
+}
+
+func TestGetProfile_DevProfileDebug(t *testing.T) {
+	config, err := GetProfile("dev")
+	require.NoError(t, err)
+	assert.True(t, config.Debug, "dev profile should have Debug enabled")
+}
+
+func TestGetProfile_ProductionNotDebug(t *testing.T) {
+	config, err := GetProfile("production")
+	require.NoError(t, err)
+	assert.False(t, config.Debug, "production profile should not have Debug enabled")
+}
+
+func TestListProfilesWithDescriptions_Content(t *testing.T) {
+	profiles := ListProfilesWithDescriptions()
+	assert.Len(t, profiles, 4)
+
+	names := make(map[string]bool)
+	for _, p := range profiles {
+		names[p.Name] = true
+		assert.NotEmpty(t, p.Description, "profile %s should have a description", p.Name)
+	}
+
+	assert.True(t, names["dev"])
+	assert.True(t, names["production"])
+	assert.True(t, names["fips"])
+	assert.True(t, names["production-hs"])
+}
+
+func TestConfigToYAML_WithEncryption(t *testing.T) {
+	config := &Config{
+		Disk: &DiskConfig{
+			Device: "/dev/sda",
+			Encryption: &EncryptionConfig{
+				Cipher:   "aes-xts-plain64",
+				KeySize:  512,
+				Password: "secret",
+			},
+		},
+		OS: &OSConfig{
+			OS:      OSAlpine,
+			Version: "3.22",
+		},
+	}
+
+	yaml, err := ConfigToYAML(config)
+	require.NoError(t, err)
+	assert.Contains(t, yaml, "aes-xts-plain64")
+}
+
+func TestConfigFromYAML_Empty(t *testing.T) {
+	config, err := ConfigFromYAML([]byte("{}"))
+	require.NoError(t, err)
+	assert.NotNil(t, config)
 }

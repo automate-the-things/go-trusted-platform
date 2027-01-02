@@ -1,6 +1,6 @@
 # Zero-Touch Provisioning — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/provisioning/`, `pkg/compute/pxe/`, `pkg/ipxe/`, `pkg/installer/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/provisioning/`, `pkg/compute/pxe/`, `pkg/ipxe/`, `pkg/installer/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > Design and boundaries: [architecture.md](architecture.md). Transport matrix:
 > [api.md](api.md).
@@ -31,7 +31,7 @@ the provisioning transports.
 | `pkg/provisioning/configdelivery/` | `service.go`, `handler.go`, `nonce.go`, `sign.go`, `settings.go`, `types.go`, `errors.go`: config delivery before enrollment |
 | `pkg/provisioning/baremetal/` | `service.go`, `config.go`, `types.go`, `errors.go`, `doc.go`: the BMC-driven install workflow (§3.1) |
 | `pkg/compute/pxe/` | `service.go`, `config.go`, `types.go`, `vlan.go`, `errors.go`, and the device state in `state*.go` and `device_store.go`: the PXE device lifecycle |
-| `pkg/ipxe/` | `server.go`, `config.go`, `dhcp_server.go`, `tftp_server.go`, `http_server.go`, `script_generator.go`, `ipam_allocator.go`, `iso.go`, `media_status.go`, `media_watch.go`, `clock.go`, `testenv.go`, `errors.go`, and the DHCP sockets `dhcp_rawconn_{linux,stub}.go`, `dhcp_udpconn_{linux,stub}.go` |
+| `pkg/ipxe/` | `server.go`, `config.go`, `dhcp_server.go`, `tftp_server.go`, `http_server.go`, `script_generator.go`, `hook.go`, `ipam_allocator.go`, `iso.go`, `media_status.go`, `media_watch.go`, `clock.go`, `testenv.go`, `errors.go`, and the DHCP sockets `dhcp_rawconn_{linux,stub}.go`, `dhcp_udpconn_{linux,stub}.go` |
 | `pkg/installer/` | The OS installer, see §4 |
 
 `dhcp_rawconn_stub.go` and `dhcp_udpconn_stub.go` are the non-Linux stubs; the
@@ -86,7 +86,7 @@ empty; any other profile gets `ErrRemoteSignNotConfigured`. The installer's end
 is `pkg/installer/remote_sign_client.go`.
 
 **The boot-time config fetch is a different route.**
-`GET /api/v1/devices/config?mac=…|serial=…` (`pkg/webservice/v1/rest/device`)
+`GET /api/v1/platform/devices/config?mac=…|serial=…` (`pkg/webservice/v1/rest/device`)
 returns the matching profile's config as YAML. Only a webservice with `surface: provisioning` mounts it, and
 startup refuses that listener unless its `bind-host` is inside the provisioning
 zone ([`docs/web/engineering.md`](../web/engineering.md),
@@ -131,6 +131,12 @@ its config from the first source that answers:
 | 3 | The config embedded in the ISO, `/media/cdrom/configs/installer.yaml` |
 | 4 | Built-in installer defaults |
 
+The script then picks the disk to install on. A `diskless-nbd` node installs onto
+its network block device. Any other node uses the `disk.device` of its config,
+which `platformctl install configured-disk` reads. The script searches for a
+disk only when the config names none
+([`docs/installer/autoinstall.md`](../installer/autoinstall.md) §1).
+
 `autoinstall.sh` does not use the config delivery
 API. An embedded config must contain `seal-pcrs:`. The kernel parameters are
 listed in
@@ -155,7 +161,7 @@ the profile, or let config delivery match the device by MAC address.
 
 | Item | Status | Requirement |
 |---|---|---|
-| EK-bound challenge on `GET /api/v1/devices/config` | PLANNED | The provisioning listener releases a profile's config only to the machine whose EK the profile names. The caller answers a challenge that only the TPM holding that EK can answer. |
+| EK-bound challenge on `GET /api/v1/platform/devices/config` | PLANNED | The provisioning listener releases a profile's config only to the machine whose EK the profile names. The caller answers a challenge that only the TPM holding that EK can answer. |
 
 ## 4. The installer
 
@@ -203,7 +209,9 @@ Three facts matter to provisioning:
    platform.**
 5. **A PXE device follows a fixed state table** (`ValidTransitions`,
    `pkg/compute/pxe/state.go`). Every state can move to `failed` or
-   `quarantined`, and both put the port under quarantine flows. The way back to
+   `quarantined`, except that `unknown` cannot move to `quarantined`, and
+   `authorized` and `quarantined` cannot move to `failed`. Both put
+   the port under quarantine flows. The way back to
    `discovered` is `Retry`, which counts against `max-retries`.
 6. **`UpdateState` cannot set `authorized`, `enrolled` or `discovered`.** Those
    states belong to `Authorize`, `SetDeviceEnrolled` and `Retry`

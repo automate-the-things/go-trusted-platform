@@ -1066,6 +1066,74 @@ func TestOverlayNDMeterDropsComeFromTheSwitch(t *testing.T) {
 	assert.Equal(t, uint64(10), f.handler.GetStatus().NDSuppression.MeterDropped)
 }
 
+// setMeterDrops makes the switch's meter report drops.
+func (f *overlayFixture) setMeterDrops(drops uint64) {
+	f.sw.mu.Lock()
+	defer f.sw.mu.Unlock()
+	f.sw.meterDrops = drops
+}
+
+func TestOverlayNDMeterDropsOutliveASwitchRestart(t *testing.T) {
+	f := newOverlayFixture(t, nil)
+	ctx := context.Background()
+	f.setMeterDrops(7)
+	f.handler.refreshNDMeterDrops(ctx)
+
+	// A restarted switch counts from 0 again.
+	f.setMeterDrops(3)
+	f.handler.refreshNDMeterDrops(ctx)
+	assert.Equal(t, uint64(10), f.handler.GetStatus().NDSuppression.MeterDropped)
+
+	f.setMeterDrops(5)
+	f.handler.refreshNDMeterDrops(ctx)
+	assert.Equal(t, uint64(12), f.handler.GetStatus().NDSuppression.MeterDropped, "the drops before the restart count once")
+
+	require.NoError(t, f.handler.Stop(ctx))
+	assert.Equal(t, uint64(12), f.handler.GetStatus().NDSuppression.MeterDropped)
+}
+
+func TestOverlayNDFallsBackOnDropsOfARestartedMeter(t *testing.T) {
+	f := newOverlayFixture(t, nil).withVNI(t)
+	ctx := context.Background()
+	require.NoError(t, f.handler.LearnMAC(ctx, ovlL2VNI, ovlHostMAC, ndTargetIP))
+	now := time.Now()
+	f.setMeterDrops(7)
+	f.handler.ndTick(ctx, now)
+	now = now.Add(overlayNDFallbackHoldDown)
+	f.handler.ndTick(ctx, now)
+	require.True(t, f.handler.GetStatus().NDSuppression.Suppressing)
+
+	f.setMeterDrops(0)
+	f.handler.ndTick(ctx, now)
+	require.True(t, f.handler.GetStatus().NDSuppression.Suppressing, "a meter that starts over lost nothing")
+
+	f.setMeterDrops(2)
+	f.handler.ndTick(ctx, now)
+	status := f.handler.GetStatus().NDSuppression
+	assert.False(t, status.Suppressing)
+	assert.Equal(t, uint64(2), status.Fallbacks)
+	assert.Equal(t, uint64(9), status.MeterDropped)
+}
+
+// The counters the gateway snapshot reads are the ones the handler keeps.
+func TestOverlayGetStatusFillsTheNDCounters(t *testing.T) {
+	f := newOverlayFixture(t, nil)
+	f.handler.nd.received.Store(11)
+	f.handler.nd.answered.Store(6)
+	f.handler.nd.flooded.Store(4)
+	f.handler.nd.queueDropped.Store(3)
+	f.handler.nd.meterDropped.Store(2)
+	f.handler.nd.meterCurrent.Store(5)
+
+	assert.Equal(t, OverlayNDCounters{
+		Punted:       11,
+		Answered:     6,
+		MeterDropped: 7,
+		QueueDropped: 3,
+		FellThrough:  4,
+	}, f.handler.GetStatus().NDCounters)
+}
+
 func TestOverlayNDMeterRefreshKeepsTheCountWhenStatsFail(t *testing.T) {
 	f := newOverlayFixture(t, nil)
 	ctx := context.Background()

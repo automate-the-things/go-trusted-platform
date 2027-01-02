@@ -23,7 +23,7 @@ REST: base path `/api/v1/kms`. The webservice router
 (`pkg/webservice/v1/rest/kms/router.go`) serves the routes keyed by name; the
 daemon REST server (`RESTServer.SetKMSHandlers`, `pkg/api/daemon/rest_service.go`,
 mounting the handlers in `pkg/api/rest/kms_handlers.go`) serves export and the batch operations. Both serve rewrap.
-QUIC: key management `0xC0`–`0xCF`, crypto `0xD0`–`0xDA`, plus a **KMS
+QUIC: key management `0xC0`–`0xCB`, crypto `0xD0`–`0xDA`, plus a **KMS
 extended category opcode `0xCD`** whose subs `0x08`–`0x10` are the DEK calls.
 The `OpDEK*` bytes `0xF0`–`0xF5` are reserved and unserved.
 MCP: 29 `kms_*` tools, 12 `secret_*` tools and 6 `dek_*` tools.
@@ -101,8 +101,10 @@ and the reply's `metadata` is what the KMS recorded, read back, never an echo
 of the request. `owner` cannot be set: the SDK `GenerateKeyRequest` and
 `UpdateKeyMetadataRequest` have no owner field (go-quicbaas
 `sdk/go@v0.12.0-alpha` `client/kms/client.go:100` and `:431`), so the reply
-carries the owner the KMS recorded. A key whose metadata cannot be recorded
-fails the request with the metadata error's class; the key itself exists.
+carries the owner the KMS recorded. A generate whose
+`description` or `tags` cannot be recorded fails with the metadata error's
+class and the key is deleted. If that delete fails too, as it does for a key
+generated with `deletion_protection`, the error says that the key still exists.
 
 `POST /api/v1/kms/keys` reads a flat body: `name`, `algorithm` as a name
 (`AES-256-GCM`, `CHACHA20-POLY1305`, `RSA-2048`, `RSA-4096`, `ECDSA-P256`,
@@ -274,6 +276,21 @@ rotate, rollback and status RPCs call the SDK secrets client the secret routes
 call; the matching MCP tools call the daemon's secrets service
 (`Security().Secrets()`), the one `secret_get` and `secret_store` use.
 
+**A secret belongs to the tenant of the caller that stores it.** Every secrets
+call on every transport runs in the caller's verified tenant
+(`pkg/api/daemon/tenant_call.go`), so two tenants can each hold a secret of the
+same name:
+
+- A name that belongs to another tenant answers `NotFound`, as a name nobody
+  stored does. Lists and prefix reads hold the caller's own secrets only.
+- A caller on the Unix socket is the platform operator and acts in the system
+  tenant, which holds the platform's own secrets.
+- A caller with no verified tenant is refused with `PermissionDenied`.
+- Names under `tenant/` are not the system tenant's: a system-tenant caller
+  that asks for one gets `NotFound`.
+- The REST routes admit system-tenant administrators only (§6), so they reach
+  the system tenant's secrets.
+
 **`secret_get_by_prefix` answers what `GetSecretsByPrefix` answers.** The tool
 calls the gRPC `SecretsServerAdapter` method, so both return the same
 `GetSecretsByPrefixResponse`: a `secrets` map keyed by secret path, each
@@ -287,7 +304,11 @@ secrets client JSON-encodes the data map, so the `value` a store wrote comes
 back from its `Get` as base64 text. The handler decodes it with
 `common.DecodeSecretValue`, the function `platformctl kms secrets get` uses, and
 `value` in the response is the base64 of the bytes that were stored. A stored
-value that is not base64 text answers 500 with `ErrMalformedSecretValue`.
+value that is not base64 text answers 500 with `ErrMalformedSecretValue`. A
+secret stored through gRPC or QUIC holds its bytes under `_raw`, which the
+handler decodes the same way. `GET /api/v1/kms/secrets/{name}/versions/{version}`
+also answers a version that holds bare bytes, as a gRPC, QUIC or MCP rotation
+writes them.
 
 **QUIC DEK subs `0x08`–`0x10` carry the quicbaas.kms.v1 messages.** Their
 payload after the sub-opcode byte is the `DEKManagement` request message and
@@ -308,7 +329,8 @@ optionally `algorithm` (the quicbaas.kms.v1 `KeyAlgorithm` number),
 `dek_list` takes `prefix`, `recursive`, `limit` and `cursor`. `dek_get` and
 `dek_status` take `path`; `dek_rotate` takes `path` and `background`;
 `dek_delete` takes `path`, `force` and `migrate_to`. A missing path is
-InvalidArgument before the adapter runs.
+InvalidArgument before the adapter runs. So is a number that is negative, has a
+fraction or is too large for its field; the message names the argument.
 
 **QUIC secrets subs `0x07`–`0x0B` carry the quicbaas.kms.v1 messages.** Their
 payload after the sub-opcode byte is the `SecretsManagement` request message
@@ -507,10 +529,10 @@ operations and large ciphertexts.
 
 | Calls | Classes they answer |
 |---|---|
-| Key lifecycle (generate, import, get, metadata, list, update, enable, disable, delete, schedule/cancel deletion, rotate, policy) | The backend's class; `InvalidArgument` for a missing key ID or spec, an unsupported value, filter or cursor |
+| Key lifecycle (generate, import, get, metadata, list, update, enable, disable, delete, schedule/cancel deletion, rotate, policy) | The backend's class; `InvalidArgument` for a missing key ID or spec, an unsupported value, filter or cursor; an MCP `kms_*` tool also for a number argument that is negative, has a fraction or is too large for its field, naming the argument |
 | Crypto (encrypt, decrypt, sign, verify, MAC, data key, re-encrypt) | The backend's class; `InvalidArgument` for a missing input or a ciphertext the key did not seal |
 | Batch (REST) | `InvalidArgument` for an empty or oversize batch; 207 Multi-Status when some items fail (`pkg/api/rest/kms_handlers.go` `writeKMSError`) |
-| Secrets (`secret_*`, secret routes, `SecretsManagement`) | `InvalidArgument` for a missing ID, a rotate without data, a rollback without a target version or an unspecified status (MCP also for a status other than `enabled`, `disabled` or `deleted`); MCP answers a rotate, rollback or status failure with the SDK error's own class; gRPC and QUIC still answer store, list, rotate, rollback and status failures `Internal` and read failures (secret, version, version list) `NotFound`, whatever the cause |
+| Secrets (`secret_*`, secret routes, `SecretsManagement`) | `InvalidArgument` for a missing ID, a rotate without data, a rollback without a target version or an unspecified status (MCP also for a status other than `enabled`, `disabled` or `deleted`, and for a number argument that is negative, has a fraction or is too large for its field); MCP answers a rotate, rollback or status failure with the SDK error's own class; gRPC and QUIC still answer store, list, rotate, rollback and status failures `Internal` and read failures (secret, version, version list) `NotFound`, whatever the cause |
 | DEK (`DEKManagement`, DEK routes) | gRPC: `InvalidArgument` for a missing path; create, list, rotate and delete failures `Internal`, get and status failures `NotFound`, whatever the cause; the REST 400/404 rules are in §4 |
 | Rotation policy | Update failures `Internal`, get failures `NotFound`, whatever the cause |
 

@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/qemu"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -427,4 +428,73 @@ func TestDelete_SuspendedVMIsStoppedFirst(t *testing.T) {
 	assert.Equal(t, 1, *stops)
 	_, err := orch.Get(context.Background(), "vm1")
 	assert.ErrorIs(t, err, ErrInstanceNotFound)
+}
+
+func TestCov964_MonitorSeamsNeedARunningVM(t *testing.T) {
+	ctx := context.Background()
+	orch, qi := cov964Created(t)
+
+	tests := []struct {
+		name string
+		call func() error
+	}{
+		{"instanceMonitor", func() error {
+			mon, err := instanceMonitor(ctx, qi)
+			assert.Nil(t, mon)
+			return err
+		}},
+		{"defaultVMRunControlFor", func() error {
+			ctl, err := defaultVMRunControlFor(ctx, qi)
+			assert.Nil(t, ctl)
+			return err
+		}},
+		{"defaultVMDiskMonitorFor", func() error {
+			ops, err := defaultVMDiskMonitorFor(ctx, orch, qi)
+			assert.Nil(t, ops)
+			return err
+		}},
+		{"defaultSnapshotOps", func() error {
+			ops, err := orch.defaultSnapshotOps(ctx, qi)
+			assert.Nil(t, ops)
+			return err
+		}},
+		{"defaultVMBlockStatsFor", func() error {
+			stats, err := defaultVMBlockStatsFor(ctx, orch, qi)
+			assert.Nil(t, stats)
+			return err
+		}},
+		{"defaultVMMigrationSessionFor", func() error {
+			session, err := defaultVMMigrationSessionFor(ctx, orch, qi)
+			assert.Nil(t, session)
+			return err
+		}},
+		{"defaultSubscribeVMLifecycleEvents", func() error {
+			emitted := 0
+			err := defaultSubscribeVMLifecycleEvents(ctx, orch, qi, func(LogEntry) { emitted++ })
+			assert.Zero(t, emitted)
+			return err
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.call()
+
+			assert.ErrorIs(t, err, qemu.ErrVMNotRunning)
+			cov964WrappedMsg(t, err, "failed to connect QMP monitor")
+		})
+	}
+}
+
+func TestCov964_DefaultStopVMProcess(t *testing.T) {
+	_, qi := cov964Created(t)
+
+	for name, opts := range map[string]StopOptions{
+		"force":   {Force: true},
+		"timeout": {Timeout: time.Second},
+		"default": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.ErrorIs(t, defaultStopVMProcess(qi, opts), qemu.ErrVMNotRunning)
+		})
+	}
 }

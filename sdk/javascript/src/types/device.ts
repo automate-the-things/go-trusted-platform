@@ -522,7 +522,7 @@ export interface DeviceAttestRequest {
 }
 
 /**
- * A single-use attestation challenge, as `POST /api/v1/devices/{id}/attest/challenge`
+ * A single-use attestation challenge, as `POST /api/v1/platform/devices/{id}/attest/challenge`
  * answers it (pkg/webservice/v1/device/attest_handler.go AttestChallengeResponse).
  */
 export interface DeviceAttestChallengeResponse {
@@ -535,7 +535,7 @@ export interface DeviceAttestChallengeResponse {
 }
 
 /**
- * Disable device request (`POST /api/v1/devices/{id}/disable`,
+ * Disable device request (`POST /api/v1/platform/devices/{id}/disable`,
  * docs/device/api.md). The device id travels in the path only.
  */
 export interface DisableDeviceRequest {
@@ -792,7 +792,7 @@ export type AttestCertSource = 'device' | 'ca' | 'reissued';
 
 /**
  * Options for recording a device's attestation certificate
- * (`POST /api/v1/devices/{id}/attest-cert/record`, docs/device/api.md §4.5).
+ * (`POST /api/v1/platform/devices/{id}/attest-cert/record`, docs/device/api.md §4.5).
  *
  * There is deliberately no override: the server records a candidate only if
  * it chains to the platform CA, carries tcg-cap-verifiedTPMRestricted and

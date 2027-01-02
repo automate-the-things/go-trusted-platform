@@ -37,6 +37,7 @@ func TestBMCTypedErrors_MessageAndUnwrap(t *testing.T) {
 		{"VMedia", &ErrVirtualMediaFailed{ProfileID: 3, Action: "mount", Cause: errBMCSentinel}, "virtual media mount failed for profile 3"},
 		{"Sensor", &ErrSensorsFailed{ProfileID: 4, Cause: errBMCSentinel}, "get sensors failed for profile 4"},
 		{"SystemInfo", &ErrSystemInfoFailed{ProfileID: 5, Cause: errBMCSentinel}, "get system info failed for profile 5"},
+		{"DiscoverMACs", &ErrDiscoverMACsFailed{ProfileID: 15, Cause: errBMCSentinel}, "discover macs failed for profile 15"},
 		{"Provision", &ErrProvisionFailed{ProfileID: 6, Cause: errBMCSentinel}, "provision failed for profile 6"},
 		{"Cert", &ErrCertificateFailed{ProfileID: 7, Action: "get", Cause: errBMCSentinel}, "certificate get failed for profile 7"},
 		{"User", &ErrUserFailed{ProfileID: 8, Action: "create", Cause: errBMCSentinel}, "user create failed for profile 8"},

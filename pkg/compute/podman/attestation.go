@@ -14,9 +14,12 @@
 package podman
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"iter"
+	"slices"
 	"sync"
 	"time"
 )
@@ -305,29 +308,19 @@ func (a *containerAttestor) VerifyQuote(ctx context.Context, quote *ContainerQuo
 
 	// Verify PCR value matches expected
 	if len(expectedPCR) > 0 && len(quote.PCRValue) > 0 {
-		if !compareBytes(quote.PCRValue, expectedPCR) {
+		if !bytes.Equal(quote.PCRValue, expectedPCR) {
 			return NewContainerError(quote.ContainerID, "verify quote", ErrAttestationFailed)
 		}
 	}
 
 	// Replay measurement log to verify PCR
 	if len(quote.MeasurementLog) > 0 {
-		// Start with zero PCR
-		pcr := make([]byte, 32)
-
-		// Each measurement is 32 bytes (SHA-256)
-		for i := 0; i+32 <= len(quote.MeasurementLog); i += 32 {
-			measurement := quote.MeasurementLog[i : i+32]
-
-			// Extend the PCR: its new value is the SHA-256 digest of the
-			// old value concatenated with the measurement.
-			combined := append(pcr, measurement...)
-			hash := sha256.Sum256(combined)
-			pcr = hash[:]
-		}
+		// Each measurement is one SHA-256 digest; a shorter rest is ignored.
+		whole := len(quote.MeasurementLog) - len(quote.MeasurementLog)%sha256.Size
+		pcr := ReplayPCR(slices.Chunk(quote.MeasurementLog[:whole], sha256.Size))
 
 		// Compare computed PCR with quote
-		if !compareBytes(pcr, quote.PCRValue) {
+		if !bytes.Equal(pcr, quote.PCRValue) {
 			return NewContainerError(quote.ContainerID, "verify measurement log", ErrAttestationFailed)
 		}
 	}
@@ -404,33 +397,29 @@ func buildStopMeasurement(container *Container) []byte {
 	return data
 }
 
-// compareBytes compares two byte slices for equality
-func compareBytes(a, b []byte) bool {
-	if len(a) != len(b) {
-		return false
+// ReplayPCR returns the SHA-256 PCR value the digests give when they are
+// extended in order into a PCR that starts at zero: each new value is the
+// SHA-256 digest of the old value followed by the digest extended.
+func ReplayPCR(digests iter.Seq[[]byte]) []byte {
+	pcr := make([]byte, sha256.Size)
+	for digest := range digests {
+		h := sha256.New()
+		h.Write(pcr)
+		h.Write(digest)
+		pcr = h.Sum(nil)
 	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
+	return pcr
 }
 
 // ComputeExpectedPCR computes the expected PCR value from a list of measurements
 func ComputeExpectedPCR(measurements []*ContainerMeasurement) []byte {
-	// Start with zero PCR
-	pcr := make([]byte, 32)
-
-	for _, m := range measurements {
-		// Extend the PCR: its new value is the SHA-256 digest of the old
-		// value concatenated with the measurement digest.
-		combined := append(pcr, m.Digest...)
-		hash := sha256.Sum256(combined)
-		pcr = hash[:]
-	}
-
-	return pcr
+	return ReplayPCR(func(yield func([]byte) bool) {
+		for _, m := range measurements {
+			if !yield(m.Digest) {
+				return
+			}
+		}
+	})
 }
 
 // FormatPCRValue formats a PCR value as a hex string

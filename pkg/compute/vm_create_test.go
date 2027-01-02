@@ -16,6 +16,7 @@ package compute
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -23,6 +24,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/qemu"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/vtpm"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -324,4 +326,236 @@ func TestQEMUStartOrDelete_FailedStartLeavesNoVM(t *testing.T) {
 	assert.False(t, errors.As(err, &cleanup), "the errored VM must be deletable: %v", err)
 	_, getErr := orch.Get(context.Background(), "vm1")
 	assert.ErrorIs(t, getErr, ErrInstanceNotFound)
+}
+
+var errCov964Lookup = &MessageError{Msg: "fake bundle lookup failure"}
+
+var errCov964Generate = &MessageError{Msg: "fake bundle generation failure"}
+
+var errCov964Rollback = &MessageError{Msg: "fake rollback step failure"}
+
+// cov964Lookup is one GetByProfile answer.
+type cov964Lookup struct {
+	bundle *vtpm.VTPMInstance
+	err    error
+}
+
+// cov964Generator is a vtpm.Generator that answers GetByProfile from a queue
+// and GenerateForProfile with a fixed result. It records what it was asked
+// for so tests can assert the profile and options the orchestrator sends.
+type cov964Generator struct {
+	vtpm.Generator
+	lookups     []cov964Lookup
+	generateErr error
+
+	lookupIDs   []uint64
+	generated   []*entities.DeviceProfile
+	generateOpt []*vtpm.GenerateOptions
+}
+
+func (g *cov964Generator) GetByProfile(ctx context.Context, profileID uint64) (*vtpm.VTPMInstance, error) {
+	g.lookupIDs = append(g.lookupIDs, profileID)
+	next := g.lookups[0]
+	g.lookups = g.lookups[1:]
+	return next.bundle, next.err
+}
+
+func (g *cov964Generator) GenerateForProfile(ctx context.Context, profile *entities.DeviceProfile, opts *vtpm.GenerateOptions) (*vtpm.VTPMInstance, error) {
+	g.generated = append(g.generated, profile)
+	g.generateOpt = append(g.generateOpt, opts)
+	return nil, g.generateErr
+}
+
+// cov964Bundle returns a vTPM bundle rooted in a temp directory.
+func cov964Bundle(t *testing.T, id string) *vtpm.VTPMInstance {
+	t.Helper()
+	dir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "tpm"), 0700))
+	return &vtpm.VTPMInstance{ID: id, StoragePath: dir, SocketPath: filepath.Join(dir, "swtpm.sock")}
+}
+
+// cov964Created returns a fake-host orchestrator and the internal record of
+// one VM it created. The VM is never started.
+func cov964Created(t *testing.T) (*QEMUOrchestrator, *qemuInstance) {
+	t.Helper()
+	orch := newSWTPMTestOrchestrator(t, &fakeHost{})
+	inst, err := orch.Create(context.Background(), &entities.DeviceProfile{ID: 1, Name: "cov964"})
+	require.NoError(t, err)
+	return orch, orch.instances[inst.ID]
+}
+
+// cov964WrappedMsg asserts err is a *WrappedError with the given message.
+func cov964WrappedMsg(t *testing.T, err error, msg string) {
+	t.Helper()
+	var wrapped *WrappedError
+	require.ErrorAs(t, err, &wrapped)
+	assert.Equal(t, msg, wrapped.Msg)
+}
+
+// cov964NothingProvisioned asserts that a refused create left no lifecycle
+// record and nothing in the orchestrator's work directory.
+func cov964NothingProvisioned(t *testing.T, orch *QEMUOrchestrator) {
+	t.Helper()
+	assert.Empty(t, orch.lifecycle.ListInstances(), "a refused VM leaves no lifecycle record")
+	entries, err := os.ReadDir(orch.config.WorkDir)
+	if !errors.Is(err, fs.ErrNotExist) {
+		require.NoError(t, err)
+	}
+	assert.Empty(t, entries, "a refused VM leaves nothing in the work directory")
+}
+
+func TestCov964_ProvisionVTPM(t *testing.T) {
+	ctx := context.Background()
+	profile := &entities.DeviceProfile{ID: 9, Name: "cov964-profile"}
+
+	noGenerator := []struct {
+		name    string
+		profile *entities.DeviceProfile
+		spec    VMSpec
+	}{
+		{"prestaged EK serial", &entities.DeviceProfile{ID: 3, Name: "staged", EKSerial: "01:02"}, VMSpec{}},
+		{"prestaged EK certificate", &entities.DeviceProfile{ID: 3, Name: "staged", EKCert: "pem"}, VMSpec{}},
+		{"secure boot", &entities.DeviceProfile{ID: 3, Name: "secure"}, VMSpec{SecureBoot: true}},
+		{"profile with no identity", &entities.DeviceProfile{ID: 3, Name: "anon"}, VMSpec{}},
+	}
+	for _, tt := range noGenerator {
+		t.Run(tt.name+" without a generator fails closed", func(t *testing.T) {
+			host := &fakeHost{}
+			orch := newSWTPMTestOrchestrator(t, host)
+			orch.SetVTPMGenerator(nil)
+
+			for range 3 { // a retry must not accumulate anything either
+				inst, err := orch.CreateWithSpec(ctx, tt.profile, tt.spec)
+				assert.Nil(t, inst)
+				assert.ErrorIs(t, err, ErrVTPMIdentityRequired)
+			}
+
+			assert.Empty(t, orch.instances)
+			assert.Empty(t, host.opened())
+			cov964NothingProvisioned(t, orch)
+		})
+	}
+
+	t.Run("GPU VM without a generator is refused before its GPUs are measured", func(t *testing.T) {
+		orch := newGPUOrchestrator(t, gpuDevice("0000:01:00.0"))
+		register := &failingLaunchRegister{memoryLaunchRegister: newMemoryLaunchRegister()}
+		orch.launchRegister = register
+		orch.SetVTPMGenerator(nil)
+
+		inst, err := orch.CreateWithSpec(ctx, profile, VMSpec{GPUs: []string{"01:00.0"}})
+
+		assert.Nil(t, inst)
+		assert.ErrorIs(t, err, ErrVTPMIdentityRequired)
+		assert.Empty(t, register.released, "the launch register is not reached")
+		cov964NothingProvisioned(t, orch)
+	})
+
+	t.Run("VM without a TPM needs no generator", func(t *testing.T) {
+		host := &fakeHost{}
+		orch := newSWTPMTestOrchestrator(t, host)
+		orch.SetVTPMGenerator(nil)
+
+		inst, err := orch.CreateWithSpec(ctx, profile, VMSpec{DisableTPM: true})
+
+		require.NoError(t, err)
+		assert.NotContains(t, inst.Metadata, "tpm_socket")
+		assert.Empty(t, host.opened())
+	})
+
+	t.Run("bundle lookup failure is not masked by generation", func(t *testing.T) {
+		orch := newSWTPMTestOrchestrator(t, &fakeHost{})
+		gen := &cov964Generator{lookups: []cov964Lookup{{err: errCov964Lookup}}}
+		orch.SetVTPMGenerator(gen)
+
+		_, err := orch.Create(ctx, profile)
+
+		assert.ErrorIs(t, err, errCov964Lookup)
+		cov964WrappedMsg(t, err, "failed to look up vTPM bundle for profile")
+		assert.Equal(t, []uint64{profile.ID}, gen.lookupIDs)
+		assert.Empty(t, gen.generated)
+		assert.Empty(t, orch.instances)
+	})
+
+	t.Run("unassociated profile generates a bundle with the profile hostname", func(t *testing.T) {
+		orch := newSWTPMTestOrchestrator(t, &fakeHost{})
+		gen := &cov964Generator{
+			lookups:     []cov964Lookup{{err: vtpm.ErrProfileNotAssociated{ProfileID: profile.ID}}},
+			generateErr: errCov964Generate,
+		}
+		orch.SetVTPMGenerator(gen)
+
+		_, err := orch.Create(ctx, profile)
+
+		assert.ErrorIs(t, err, errCov964Generate)
+		cov964WrappedMsg(t, err, "failed to generate vTPM bundle for profile")
+		require.Len(t, gen.generated, 1)
+		assert.Same(t, profile, gen.generated[0])
+		assert.Equal(t, &vtpm.GenerateOptions{Hostname: profile.Name, SecureBootEnabled: false}, gen.generateOpt[0])
+	})
+
+	t.Run("bundle created concurrently is looked up again", func(t *testing.T) {
+		bundle := cov964Bundle(t, "bundle-race")
+		orch := newSWTPMTestOrchestrator(t, &fakeHost{})
+		gen := &cov964Generator{
+			lookups: []cov964Lookup{
+				{err: vtpm.ErrProfileNotAssociated{ProfileID: profile.ID}},
+				{bundle: bundle},
+			},
+			generateErr: vtpm.ErrVTPMAlreadyExists{ID: bundle.ID},
+		}
+		orch.SetVTPMGenerator(gen)
+
+		inst, err := orch.Create(ctx, profile)
+
+		require.NoError(t, err)
+		assert.Equal(t, []uint64{profile.ID, profile.ID}, gen.lookupIDs)
+		assert.Equal(t, bundle.ID, inst.Metadata["vtpm_bundle_id"])
+		assert.Equal(t, bundle.SocketPath, inst.Metadata["tpm_socket"])
+	})
+
+	t.Run("second lookup after a concurrent create fails", func(t *testing.T) {
+		orch := newSWTPMTestOrchestrator(t, &fakeHost{})
+		gen := &cov964Generator{
+			lookups: []cov964Lookup{
+				{err: vtpm.ErrProfileNotAssociated{ProfileID: profile.ID}},
+				{err: errCov964Lookup},
+			},
+			generateErr: vtpm.ErrVTPMAlreadyExists{ID: "other"},
+		}
+		orch.SetVTPMGenerator(gen)
+
+		_, err := orch.Create(ctx, profile)
+
+		assert.ErrorIs(t, err, errCov964Lookup)
+		cov964WrappedMsg(t, err, "failed to generate vTPM bundle for profile")
+		assert.Empty(t, orch.instances)
+	})
+}
+
+func TestCov964_CreateWithSpecHostFailures(t *testing.T) {
+	ctx := context.Background()
+	profile := &entities.DeviceProfile{ID: 2, Name: "cov964"}
+
+	t.Run("work directory cannot be created", func(t *testing.T) {
+		orch := newSWTPMTestOrchestrator(t, &fakeHost{})
+		blocker := filepath.Join(t.TempDir(), "file")
+		require.NoError(t, os.WriteFile(blocker, nil, 0600))
+		orch.config.WorkDir = blocker
+
+		_, err := orch.Create(ctx, profile)
+
+		cov964WrappedMsg(t, err, "failed to create instance work directory")
+		assert.Empty(t, orch.instances)
+	})
+
+	t.Run("firmware removed after start-up", func(t *testing.T) {
+		orch := newSWTPMTestOrchestrator(t, &fakeHost{})
+		require.NoError(t, os.Remove(orch.config.OVMFCode))
+
+		_, err := orch.Create(ctx, profile)
+
+		cov964WrappedMsg(t, err, "failed to create VM")
+		assert.ErrorIs(t, err, qemu.ErrOVMFNotFound)
+		assert.Empty(t, orch.instances)
+	})
 }

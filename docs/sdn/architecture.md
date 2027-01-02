@@ -1,6 +1,6 @@
 # SDN Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/sdn/` (excluding `pkg/sdn/gateway/`), `pkg/switch/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/sdn/` (excluding `pkg/sdn/gateway/`), `pkg/switch/` · Last verified: 2027-01-01
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: architecture (this file) · [engineering.md](engineering.md) ·
 > [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
@@ -49,7 +49,13 @@ zones.
 | Network plan (all numbering), VXLAN, tunnels, overlay | `pkg/sdn/netplan`, `vxlan`, `tunnel`, `overlay` | this repo |
 | BGP speaker | `pkg/sdn/bgp` | this repo |
 | Fabric, zones, cluster state | `pkg/sdn/fabric`, `zone`, `cluster` | this repo |
-| Host networking (TAP, links, routes) | `pkg/sdn/netlink` | this repo |
+| Host networking (TAP devices, links) | `pkg/sdn/netlink` | this repo |
+| ARP cache reader, duplicate-address guard | `pkg/sdn/arp` | this repo |
+| First-hop redundancy (VRRPv3) | `pkg/sdn/fhrp` | this repo |
+| Host-to-host IPsec under the overlay | `pkg/sdn/ipsec` | this repo |
+| Connection-tracking zone numbers | `pkg/sdn/ct` | this repo |
+| Tenant VRFs, service addresses in a tenant VRF | `pkg/sdn/vrf`, `pkg/sdn/servicevip` | this repo |
+| Workload network policy at the instance port | `pkg/sdn/workloadpolicy` | this repo |
 | Physical switches | `pkg/switch` | this repo |
 | **Edge gateway and reverse proxy** | `pkg/sdn/gateway`, `pkg/proxy` — [`docs/gateway/`](../gateway/) | this repo, separate feature |
 | **Device certificates (IDevID) and the CA** | consumed through the quicbaas SDK | **not this repo** |
@@ -127,8 +133,10 @@ nothing to open, and refusing the certificate would enforce nothing.
 - **It does not run the edge gateway.** BGP announcement, NAT, DHCP relay at the
   edge, PXE and the reverse proxy are [`docs/gateway/`](../gateway/), even
   though `sdn gateway` is where the CLI puts them.
-- **It does not manage physical switches beyond VLAN assignment and port
-  enable/disable.** Five operations, and that is the whole intended surface.
+- **It does not manage physical switches beyond VLANs and ports.** At run time
+  it lists ports, reads a port's status and access VLAN, sets the access VLAN,
+  and enables or disables a port. Bootstrap can also create the VLANs and set
+  the port modes of a declared switch.
 - **It does not make workload admission decisions.** That is platform OPA.
 - **It does not defend an address it already holds.** The duplicate-address
   guard runs once, before assignment, and refuses a contested address. It is
@@ -242,7 +250,8 @@ type Entry struct {
 
 Key features:
 - Reads real-time ARP cache from kernel
-- Filters incomplete entries (00:00:00:00:00:00)
+- `LookupMAC` skips incomplete entries (00:00:00:00:00:00); `Entries` returns
+  every row
 - Thread-safe lookups
 - No external dependencies
 
@@ -251,8 +260,10 @@ assigns a zone address to its OVS port (`zone<VLAN>`). It opens a raw
 `AF_PACKET` socket bound to that port and filtered to the ARP EtherType, sends
 three probes (`DefaultProbeCount`, `DefaultProbeInterval` apart) whose
 sender protocol address is `0.0.0.0`, and listens a second after each. A reply
-or request carrying the probed address from a foreign MAC is a
-`ConflictError` naming both hardware addresses.
+or request carrying the probed address from a foreign MAC, or another host's
+probe for the same address, is a `ConflictError` naming both hardware
+addresses. A probe for an address declared with `WithSharedAddress` is another
+member of the group and no conflict.
 
 ```go
 // ProbeTransport opens probe sessions; the production transport is the raw
@@ -277,7 +288,7 @@ Native OpenFlow 1.3 protocol implementation over Unix socket.
 - GetConfig / SetConfig (the handshake sets `miss_send_len` so packet-in works)
 - FlowMod (add/modify/delete), GroupMod, MeterMod
 - PacketIn / PacketOut
-- MultipartRequest/Reply (flow stats)
+- MultipartRequest/Reply (flow, group and meter statistics)
 - BarrierRequest/Reply
 - EchoRequest/Reply
 
@@ -285,7 +296,8 @@ Native OpenFlow 1.3 protocol implementation over Unix socket.
 - in_port, eth_dst, eth_src, eth_type, vlan_vid
 - ip_dst, ip_src (IPv4, optionally masked), ip_proto
 - tcp_dst, tcp_src, udp_dst, udp_src
-- ct_state, ct_zone, ct_mark, tunnel id and IPv4 destination, registers
+- ct_state, ct_zone, ct_mark, tunnel id and IPv4 source and destination,
+  registers
 
 **Actions:**
 - output, set_field (VLAN and others), push_vlan, pop_vlan, dec_ttl
@@ -341,9 +353,8 @@ type Operation struct {
 
 TAP device management using netlink protocol.
 
-- Create/delete TAP devices
+- Create/delete TAP devices, with an owner and group (UID/GID) set at creation
 - Set link state (up/down)
-- Set device owner (UID/GID)
 - MTU configuration
 
 ### pkg/sdn/policy
@@ -525,6 +536,7 @@ overrides) and the resolved zone set, and returns an immutable `Plan`:
 | The reserved, never-allocatable ranges | gateway HA sync `/31`, host services, every gateway address |
 | A port class's VLANs | the zones that are members of the class |
 | An overlay network's VNI | `E·100000+n` |
+| A tenant VRF's L3VNI, and the platform-services VRF's | `10000000+E·100000+t`, where _t_ is the tenant VRF number, 1 to 99999, and 0 for the platform-services VRF |
 | Whether a tenant's own subnet fits its VRF | CheckTenantSubnet: network prefix, IPv4 /30 or wider, IPv6 /64 or wider, unicast across the whole prefix, clear of every zone gateway in both families, the reserved ranges and the service VIP pool |
 
 `sdn.Config.Validate` resolves the zones, validates them and builds the plan;
@@ -535,6 +547,32 @@ plan fails with a typed error rather than guessing.
 
 The lifecycle flow templates per zone (provisioning, quarantine) are in
 [configuration.md](configuration.md#per-zone-openflow-templates).
+
+## Tenant VRFs (`pkg/sdn/vrf`)
+
+`vrf.Allocator` gives each tenant one IP-VRF of the network plan. `Attach` takes
+the lowest tenant VRF number _t_ that is free, derives the name (`vrf-t<t>`) and
+the L3VNI from it, and stores the record before it returns; a tenant that has a
+VRF keeps it. With all 99,999 numbers taken it returns `ErrVRFExhausted`.
+`Detach` removes the record, and the number is free again.
+
+The records (type `sdn_tenant_vrf`, keyed by the L3VNI) hold the tenant ID, the
+name, the number and the L3VNI. platformd keeps them in the system tenant's store
+through the quicbaas SDK, so they survive a restart. One allocator makes one
+change at a time; two daemons that attach over one store at the same moment are
+not coordinated and can choose the same number.
+
+The tenant manager is the only caller: it attaches a VRF when it creates a tenant
+and detaches it when it deletes the tenant
+([tenant architecture](../tenant/architecture.md)). platformd gives it an
+allocator when `sdn.enabled` is set and `sdn.environment` is configured. The
+tenant record shows the name and the L3VNI on every transport and in
+`platformctl tenant show` ([tenant API](../tenant/api.md)).
+
+**Nothing programs a tenant VRF yet.** The gateway, the overlay, the BGP speaker
+and the host bridges do not read these records, so a VRF separates no traffic
+today, and suspending a tenant does not change its VRF. `pkg/sdn/servicevip`, the
+service addresses inside a tenant VRF, is not wired into platformd.
 
 ## Performance Considerations
 
@@ -567,7 +605,7 @@ Every platform host has two OVS bridges, with separate jobs:
                 └────────────────────────────────────┘
                 ┌────────────────────────────────────┐
                 │ br-int                              │  compute / qemu bridge
-                │  vnetN (VMs), ctr-* (containers)    │  never carries the trunk
+                │  qemu-* (VMs), ctr-* (containers)   │  never carries the trunk
                 └────────────────────────────────────┘
 ```
 
@@ -582,3 +620,47 @@ Every platform host has two OVS bridges, with separate jobs:
 - **`br-int`** is the integration bridge for workload ports. Nothing patches
   it to `br-fabric`: workloads reach the network only through the overlay
   (EVPN/VXLAN), never on an underlay VLAN.
+
+## The topology of every host
+
+`GetNetworkTopology` answers for every host of the cluster, whichever host is
+asked. The host that is asked reads its own switch at the call. It reads every
+other host from the record that host keeps in the system tenant's store
+(`pkg/sdn/cluster/topology_dao.go`), one record for each host, replaced whole
+at each write and read by the host's cluster node id.
+
+- **When a host writes its record.** `pkg/sdn/topology/publish.go` reads the
+  switch every 5 seconds. It writes when a bridge, a port or a tunnel has
+  changed, and every 30 seconds with the packet, byte and flow counts. New
+  counts alone are not a change. A failed read of the switch writes nothing. A
+  failed write is logged and tried again at the next check. The publisher runs
+  only when the daemon has a switch and a store, and stops with the daemon.
+- **A host that does not answer.** A member of the cluster with no record, or
+  with one older than 90 seconds, is listed as `not_answering` with what it
+  last had. A host that was never read has no read time. The age is taken from
+  the read time in the record, so the clocks of the hosts must agree; a record
+  more than 90 seconds in the future counts as `not_answering` too.
+- **Links, tenants and pages.** The links are built over all hosts first, and
+  the answer is then cut to what the caller may see and to the page. A link
+  therefore names both ends when they are on different pages. A tenant sees no
+  more of another host than of the one it asks.
+- **When the store or the list of members cannot be read**, the call fails
+  with `Unavailable`. It never gives a part of the network as the whole.
+- **A host in no cluster** is the whole network: it answers from its own
+  switch, and writes no record.
+
+### Size and rate of the records
+
+| Figure | Value | From |
+|--------|-------|------|
+| A record of 4096 ports on 16 bridges and 1024 tunnels | 1.2 MiB | `TestTopologyDAO_SizeOfALargeHostsRecord` |
+| The largest value the store takes | 8 MiB, the size of one Raft log entry | `proto.MaxEntrySize` of go-quicraft, applied by go-qrdb as `guardedEntryCeiling` |
+| Writes of a quiet cluster of 150 hosts | 5 each second | one write for each host every 30 seconds (`publishInterval`) |
+
+The platform sets no limit on the ports of a host or on the hosts of a
+cluster, so 4096 ports and 150 hosts are stated numbers, not maximums. The
+quotas on bridges and ports (`pkg/tenant/quotas.go`) are optional and count
+for each tenant, not for each host. Changes add to the rate: a host whose
+switch changes all the time writes at most once every 5 seconds. A record
+too large for the store is a failed write: it is logged, and the other hosts
+list that host as `not_answering`.

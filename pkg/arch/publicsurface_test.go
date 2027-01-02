@@ -15,16 +15,17 @@
 // public-surface-stability, docs/plans/2993.md slice 1).
 //
 // docs/public-surface/surfaces.yaml lists every public surface with its
-// version, its level (preview or stable), the package that owns it and the
-// guard that fails the build on an incompatible change. These tests keep
-// that list true:
+// version, the package that owns it and the guard that fails the build on an
+// incompatible change. These tests keep that list true:
 //
-//   - every entry has a version, a level and a listed guard, and a version
-//     read from code (a constant, a module path, a proto package) equals the
-//     version the list states;
+//   - every entry has a version and a listed guard and states no level, and a
+//     version read from code (a constant, a module path, a proto package)
+//     equals the version the list states;
 //   - every guard test in the repository (a test whose doc comment carries
 //     the line "Public surface guard: <id>") is listed, and every guard the
 //     list says is built is such a test;
+//   - every built guard compares with the last release once the list says
+//     frozen: true, so rewriting a golden file accepts no break;
 //   - every format version constant in pkg/ and sdk/go/ is either the version
 //     of a listed surface or listed as internal with a reason, so a new
 //     public format cannot be added unseen.
@@ -68,9 +69,6 @@ const publicSurfaceGuardMarker = "Public surface guard:"
 // release itself (platformctl's commands and output).
 const versionRelease = "release"
 
-// publicSurfaceLevels are the two levels a surface may have.
-var publicSurfaceLevels = map[string]bool{"preview": true, "stable": true}
-
 // guardMarkerLine matches one doc-comment line naming a guard id.
 var guardMarkerLine = regexp.MustCompile(`^Public surface guard: ([a-z0-9][a-z0-9-]*)\.?$`)
 
@@ -93,7 +91,6 @@ type surfaceEntry struct {
 	Description   string `yaml:"description"`
 	Version       string `yaml:"version"`
 	VersionSource string `yaml:"version_source"`
-	Level         string `yaml:"level"`
 	Owner         string `yaml:"owner"`
 	Guard         string `yaml:"guard"`
 }
@@ -112,6 +109,9 @@ type internalEntry struct {
 
 // loadSurfaceList parses the list, refusing an unknown key.
 func loadSurfaceList(data []byte) (surfaceList, error) {
+	if err := refuseSurfaceLevels(data); err != nil {
+		return surfaceList{}, err
+	}
 	var list surfaceList
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
@@ -119,6 +119,27 @@ func loadSurfaceList(data []byte) (surfaceList, error) {
 		return surfaceList{}, fmt.Errorf("parse %s: %w", publicSurfaceListPath, err)
 	}
 	return list, nil
+}
+
+// refuseSurfaceLevels names each surface whose entry carries the key level.
+// Every public surface is stable, so an entry has no level to state.
+func refuseSurfaceLevels(data []byte) error {
+	var list struct {
+		Surfaces []struct {
+			Name string         `yaml:"name"`
+			Keys map[string]any `yaml:",inline"`
+		} `yaml:"surfaces"`
+	}
+	if err := yaml.Unmarshal(data, &list); err != nil {
+		return fmt.Errorf("parse %s: %w", publicSurfaceListPath, err)
+	}
+	var problems []error
+	for _, s := range list.Surfaces {
+		if _, ok := s.Keys["level"]; ok {
+			problems = append(problems, fmt.Errorf("%s: surface %q has the key level: every public surface is stable, so an entry states none", publicSurfaceListPath, s.Name))
+		}
+	}
+	return errors.Join(problems...)
 }
 
 func readSurfaceList(t *testing.T, root string) surfaceList {
@@ -637,9 +658,6 @@ func validateSurfaceList(root string, list surfaceList) []string {
 		if strings.TrimSpace(s.Description) == "" {
 			add("surface %q has no description", s.Name)
 		}
-		if !publicSurfaceLevels[s.Level] {
-			add("surface %q has level %q (preview or stable)", s.Name, s.Level)
-		}
 		if s.Owner == "" {
 			add("surface %q names no owner package", s.Name)
 		} else if info, err := os.Stat(filepath.Join(root, s.Owner)); err != nil || !info.IsDir() {
@@ -951,8 +969,12 @@ func findGuardMarkers(root string, ci ciTestFilter) (map[string][]string, []stri
 type ciTestFilter struct {
 	// module is the module path the excluded import paths start with.
 	module string
-	// skip is TEST_SKIP, nil when it is empty (go test -skip "" skips none).
-	skip *regexp.Regexp
+	// root is the module root, where nested modules are looked for; empty
+	// for a filter read from a Makefile's text alone, which finds none.
+	root string
+	// skip holds the top-level part of each alternative of TEST_SKIP, none
+	// when it is empty (go test -skip "" skips none).
+	skip []*regexp.Regexp
 	// exclude is TEST_EXCLUDE, which grep -v -E matches against each
 	// import path.
 	exclude *regexp.Regexp
@@ -992,7 +1014,12 @@ func loadCITestFilter(root string) (ciTestFilter, error) {
 	if err != nil {
 		return ciTestFilter{}, fmt.Errorf("read Makefile: %w", err)
 	}
-	return parseCITestFilter(module, makefile)
+	filter, err := parseCITestFilter(module, makefile)
+	if err != nil {
+		return ciTestFilter{}, err
+	}
+	filter.root = root
+	return filter, nil
 }
 
 // parseCITestFilter reads the filter from a Makefile's text. Each variable
@@ -1032,14 +1059,13 @@ func parseCITestFilter(module string, makefile []byte) (ciTestFilter, error) {
 	}
 	filter := ciTestFilter{module: module, unitPkgs: map[string]bool{}}
 	if skip := values["TEST_SKIP"]; skip != "" {
-		// go test applies the part of a -skip pattern before its first
-		// slash to the top-level test name.
-		top, _, _ := strings.Cut(skip, "/")
-		re, err := regexp.Compile(top)
-		if err != nil {
-			return ciTestFilter{}, &ErrMakefileTestFilter{Variable: "TEST_SKIP", Reason: err.Error()}
+		for _, top := range skipTopLevel(skip) {
+			re, err := regexp.Compile(top)
+			if err != nil {
+				return ciTestFilter{}, &ErrMakefileTestFilter{Variable: "TEST_SKIP", Reason: err.Error()}
+			}
+			filter.skip = append(filter.skip, re)
 		}
-		filter.skip = re
 	}
 	re, err := regexp.Compile(values["TEST_EXCLUDE"])
 	if err != nil {
@@ -1057,23 +1083,65 @@ func parseCITestFilter(module string, makefile []byte) (ciTestFilter, error) {
 	return filter, nil
 }
 
+// skipTopLevel returns the part of each alternative of a go test -skip
+// pattern that go test matches against the top-level test name: the text
+// before the alternative's first slash. Like go test it splits at a bar or a
+// slash only outside brackets and parentheses. go test runs a test when an
+// alternative skips only its subtests; the check counts that test as skipped
+// too, because part of its guard does not run.
+func skipTopLevel(pattern string) []string {
+	var tops []string
+	start, brackets, parens, inTop := 0, 0, 0, true
+	for i := 0; i < len(pattern); i++ {
+		switch c := pattern[i]; {
+		case c == '\\':
+			i++
+		case c == '[':
+			brackets++
+		case c == ']':
+			// An unmatched ] is legal.
+			brackets = max(brackets-1, 0)
+		case brackets > 0:
+		case c == '(':
+			parens++
+		case c == ')':
+			parens--
+		case parens != 0:
+		case c == '/' && inTop:
+			tops = append(tops, pattern[start:i])
+			inTop = false
+		case c == '|':
+			if inTop {
+				tops = append(tops, pattern[start:i])
+			}
+			start, inTop = i+1, true
+		}
+	}
+	if inTop {
+		tops = append(tops, pattern[start:])
+	}
+	return tops
+}
+
 // skipped says why `make test` or `make test-race` never runs test in the
 // package at rel (a slash-separated directory under the module root), or ""
 // when both run it. A package of the sdk/go module is in neither set: `make
 // test-sdk-go` runs that whole module, without the package filters.
 func (f ciTestFilter) skipped(rel, test string) string {
-	if f.skip != nil && f.skip.MatchString(test) {
-		return fmt.Sprintf("make test runs go test -skip \"$(TEST_SKIP)\", which matches %s", test)
+	for _, re := range f.skip {
+		if re.MatchString(test) {
+			return fmt.Sprintf("make test runs go test -skip \"$(TEST_SKIP)\", which matches %s", test)
+		}
 	}
 	if f.exclude == nil || f.unitPkgs[rel] {
 		return ""
 	}
-	if discovered(rel, "sdk/go") {
+	if f.discovered(rel, "sdk/go") {
 		return ""
 	}
 	importPath := f.module + "/" + rel
 	switch {
-	case !discovered(rel, "pkg") && !discovered(rel, "cmd") && !discovered(rel, "internal"):
+	case !f.discovered(rel, "pkg") && !f.discovered(rel, "cmd") && !f.discovered(rel, "internal"):
 		return fmt.Sprintf("make test does not run %s: it is outside go list ./pkg/... ./cmd/... ./internal/... and TEST_UNIT_PKGS does not list it", importPath)
 	case f.exclude.MatchString(importPath):
 		return fmt.Sprintf("make test drops %s: TEST_EXCLUDE matches it and TEST_UNIT_PKGS does not list it", importPath)
@@ -1096,17 +1164,45 @@ func TestCITestFilterCoversInternal(t *testing.T) {
 }
 
 // discovered reports whether the go package pattern ./<tree>/... finds a
-// package at rel: under tree, with no path element that ... leaves out.
-func discovered(rel, tree string) bool {
+// package at rel: under tree, with no path element that ... leaves out, not
+// vendored, and in the same module as tree. The sdk/go tree is a module of
+// its own.
+func (f ciTestFilter) discovered(rel, tree string) bool {
 	if rel != tree && !strings.HasPrefix(rel, tree+"/") {
 		return false
 	}
-	for _, e := range strings.Split(rel, "/") {
+	elems := strings.Split(rel, "/")
+	for i, e := range elems {
 		if e == "testdata" || strings.HasPrefix(e, "_") || strings.HasPrefix(e, ".") {
 			return false
 		}
+		// A directory named vendor may hold a package itself; the ones
+		// below it are vendored.
+		if e == "vendor" && i < len(elems)-1 {
+			return false
+		}
 	}
-	return true
+	return !f.inNestedModule(rel, tree)
+}
+
+// inNestedModule reports whether a go.mod between tree and rel puts the
+// package at rel in another module than the one ./<tree>/... is listed in.
+func (f ciTestFilter) inNestedModule(rel, tree string) bool {
+	if f.root == "" {
+		return false
+	}
+	for dir := rel; ; dir = path.Dir(dir) {
+		if dir == tree && tree == "sdk/go" {
+			return false
+		}
+		info, err := os.Stat(filepath.Join(f.root, filepath.FromSlash(dir), "go.mod"))
+		if err == nil && !info.IsDir() {
+			return true
+		}
+		if dir == tree {
+			return false
+		}
+	}
 }
 
 // checkGuardsListed compares the guard markers found in the tests with the
@@ -1224,13 +1320,15 @@ func reportProblems(t *testing.T, problems []string) {
 	}
 }
 
-func TestPublicSurface_EveryEntryHasVersionLevelGuard(t *testing.T) {
+func TestPublicSurface_EveryEntryHasVersionAndGuard(t *testing.T) {
+	t.Parallel()
 	root := moduleRoot(t)
 	list := readSurfaceList(t, root)
 	reportProblems(t, validateSurfaceList(root, list))
 }
 
 func TestPublicSurface_EveryGuardIsListed(t *testing.T) {
+	t.Parallel()
 	root := moduleRoot(t)
 	list := readSurfaceList(t, root)
 	ci, err := loadCITestFilter(root)
@@ -1247,7 +1345,179 @@ func TestPublicSurface_EveryGuardIsListed(t *testing.T) {
 	reportProblems(t, append(problems, checkGuardsListed(list, markers)...))
 }
 
+// freezeByOtherMeans are the guards that cannot call
+// testutil.CheckReleasedGolden, each with the function of its package its test
+// must reach, or the test beside it that CI must run.
+var freezeByOtherMeans = map[string]struct{ reaches, test string }{
+	// sdk/go is a module of its own and cannot import pkg/testutil.
+	"sdk-api-diff": {reaches: "releaseProblems"},
+	// scripts/check-proto-breaking.sh compares two trees and has no golden file.
+	"proto-breaking": {test: "TestProtoBreaking_RaisedVersionFailsWhenFrozen"},
+}
+
+// TestPublicSurface_FreezeCoversEveryGuard: every built guard of the list
+// reads the freeze switch and compares with the last release.
+func TestPublicSurface_FreezeCoversEveryGuard(t *testing.T) {
+	t.Parallel()
+	root := moduleRoot(t)
+	ci, err := loadCITestFilter(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reportProblems(t, checkFreezeCoverage(root, readSurfaceList(t, root), ci))
+}
+
+// checkFreezeCoverage names each built guard whose test does not reach, by
+// direct calls within its package, testutil.CheckReleasedGolden with the
+// guard's id written out, or what freezeByOtherMeans names in its place.
+func checkFreezeCoverage(root string, list surfaceList, ci ciTestFilter) []string {
+	bctx, err := ciBuildContext()
+	if err != nil {
+		return []string{fmt.Sprintf("freeze: %v", err)}
+	}
+	var problems []string
+	for _, g := range list.Guards {
+		if g.Status != "built" {
+			continue
+		}
+		dir, test, ok := splitSymbol(g.Test)
+		if !ok {
+			problems = append(problems, fmt.Sprintf("guard %s: %q does not name a test", g.ID, g.Test))
+			continue
+		}
+		other := freezeByOtherMeans[g.ID]
+		if other.test != "" {
+			declared, notRun, err := declaredTestFuncs(bctx, ci, root, dir)
+			switch {
+			case err != nil:
+				problems = append(problems, fmt.Sprintf("guard %s: %v", g.ID, err))
+			case !declared[other.test]:
+				problems = append(problems, fmt.Sprintf("guard %s: %s declares no %s that CI runs %s", g.ID, dir, other.test, notRun[other.test]))
+			}
+			continue
+		}
+		calls, compared, err := reachedFrom(bctx, root, dir, test)
+		switch {
+		case err != nil:
+			problems = append(problems, fmt.Sprintf("guard %s: %v", g.ID, err))
+		case other.reaches != "" && !calls[other.reaches]:
+			problems = append(problems, fmt.Sprintf("guard %s: %s does not call %s, so it accepts a break after the freeze", g.ID, g.Test, other.reaches))
+		case other.reaches == "" && !compared[g.ID]:
+			problems = append(problems, fmt.Sprintf("guard %s: %s does not call testutil.CheckReleasedGolden(t, %q, ...), so it accepts a break after the freeze", g.ID, g.Test, g.ID))
+		}
+	}
+	return problems
+}
+
+// reachedFrom follows the direct calls of the function name within the
+// package in dir. calls are the package's functions it reaches; compared are
+// the guard ids those pass as a literal to testutil.CheckReleasedGolden.
+func reachedFrom(bctx build.Context, root, dir, name string) (calls, compared map[string]bool, err error) {
+	abs := filepath.Join(root, filepath.FromSlash(dir))
+	entries, err := os.ReadDir(abs)
+	if err != nil {
+		return nil, nil, err
+	}
+	funcs := map[string]*ast.FuncDecl{}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") {
+			continue
+		}
+		built, err := bctx.MatchFile(abs, e.Name())
+		if err != nil {
+			return nil, nil, err
+		}
+		if !built {
+			continue
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(abs, e.Name()), nil, parser.SkipObjectResolution)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, d := range file.Decls {
+			if fn, ok := d.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Body != nil {
+				funcs[fn.Name.Name] = fn
+			}
+		}
+	}
+	if funcs[name] == nil {
+		return nil, nil, fmt.Errorf("%s declares no %s that CI builds", dir, name)
+	}
+	calls, compared = map[string]bool{name: true}, map[string]bool{}
+	for next := []string{name}; len(next) > 0; next = next[1:] {
+		ast.Inspect(funcs[next[0]].Body, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			switch fun := call.Fun.(type) {
+			case *ast.Ident:
+				if funcs[fun.Name] != nil && !calls[fun.Name] {
+					calls[fun.Name] = true
+					next = append(next, fun.Name)
+				}
+			case *ast.SelectorExpr:
+				pkg, ok := fun.X.(*ast.Ident)
+				if !ok || pkg.Name != "testutil" || fun.Sel.Name != "CheckReleasedGolden" || len(call.Args) < 2 {
+					break
+				}
+				if id, ok := call.Args[1].(*ast.BasicLit); ok && id.Kind == token.STRING {
+					if value, err := strconv.Unquote(id.Value); err == nil {
+						compared[value] = true
+					}
+				}
+			}
+			return true
+		})
+	}
+	return calls, compared, nil
+}
+
+// TestPublicSurface_FreezeCoverageRefusals shows which guards
+// checkFreezeCoverage refuses.
+func TestPublicSurface_FreezeCoverageRefusals(t *testing.T) {
+	const head = "package fake\n\nimport \"testing\"\n\n"
+	root := writeFixture(t, map[string]string{
+		"go.mod":   "module example.com/fake\n\ngo 1.22\n",
+		"Makefile": "TEST_SKIP := TestOther\nTEST_EXCLUDE := pkg/dropped$$\nRACE_EXCLUDE := pkg/raced$$\nTEST_UNIT_PKGS := ./pkg/a/\n",
+		"pkg/a/a_test.go": head +
+			"func TestDirect(t *testing.T) { testutil.CheckReleasedGolden(t, \"direct\", nil, \"a.golden\") }\n\n" +
+			"func TestHelper(t *testing.T) { compare(t) }\n\n" +
+			"func compare(t *testing.T) { testutil.CheckReleasedGolden(t, \"helper\", nil, \"a.golden\") }\n\n" +
+			"func TestNone(t *testing.T) {}\n\n" +
+			"func TestOtherID(t *testing.T) { testutil.CheckReleasedGolden(t, \"direct\", nil, \"a.golden\") }\n",
+	})
+	ci, err := loadCITestFilter(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard := func(id, test string) guardEntry { return guardEntry{ID: id, Status: "built", Test: "pkg/a." + test} }
+	problems := checkFreezeCoverage(root, surfaceList{Guards: []guardEntry{
+		guard("direct", "TestDirect"),
+		guard("helper", "TestHelper"),
+		guard("none", "TestNone"),
+		guard("other-id", "TestOtherID"),
+		guard("no-test", "TestAbsent"),
+		guard("sdk-api-diff", "TestNone"),
+		guard("proto-breaking", "TestNone"),
+		{ID: "later", Status: "planned", Plan: "slice 9"},
+	}}, ci)
+	for _, want := range []string{
+		`guard none: pkg/a.TestNone does not call testutil.CheckReleasedGolden(t, "none", ...)`,
+		`guard other-id: pkg/a.TestOtherID does not call testutil.CheckReleasedGolden(t, "other-id", ...)`,
+		"guard no-test: pkg/a declares no TestAbsent that CI builds",
+		"guard sdk-api-diff: pkg/a.TestNone does not call releaseProblems",
+		"guard proto-breaking: pkg/a declares no TestProtoBreaking_RaisedVersionFailsWhenFrozen that CI runs",
+	} {
+		requireProblem(t, problems, want)
+	}
+	if len(problems) != 5 {
+		t.Fatalf("want exactly the five problems, got %q", problems)
+	}
+}
+
 func TestPublicSurface_VersionedFormatsAreListed(t *testing.T) {
+	t.Parallel()
 	root := moduleRoot(t)
 	list := readSurfaceList(t, root)
 	found, problems, err := findFormatVersionConsts(root, formatScanRoots)
@@ -1328,10 +1598,10 @@ func fixtureList() surfaceList {
 	return surfaceList{
 		Frozen: &frozen,
 		Surfaces: []surfaceEntry{
-			{Name: "blob-store", Description: "d", Version: "3", VersionSource: "const:pkg/store.blobStoreVersion", Level: "stable", Owner: "pkg/store", Guard: "blob-golden"},
-			{Name: "sdk", Description: "d", Version: "v0", VersionSource: "module:sdk/go", Level: "stable", Owner: "sdk/go", Guard: "later"},
-			{Name: "api", Description: "d", Version: "v1", VersionSource: "proto-package:proto", Level: "preview", Owner: "proto", Guard: "later"},
-			{Name: "cli", Description: "d", Version: versionRelease, Level: "stable", Owner: "pkg/store", Guard: "later"},
+			{Name: "blob-store", Description: "d", Version: "3", VersionSource: "const:pkg/store.blobStoreVersion", Owner: "pkg/store", Guard: "blob-golden"},
+			{Name: "sdk", Description: "d", Version: "v0", VersionSource: "module:sdk/go", Owner: "sdk/go", Guard: "later"},
+			{Name: "api", Description: "d", Version: "v1", VersionSource: "proto-package:proto", Owner: "proto", Guard: "later"},
+			{Name: "cli", Description: "d", Version: versionRelease, Owner: "pkg/store", Guard: "later"},
 		},
 		Guards: []guardEntry{
 			{ID: "blob-golden", Status: "built", Test: "pkg/store.TestBlob_Golden"},
@@ -1379,6 +1649,33 @@ func TestPublicSurface_FixtureListIsClean(t *testing.T) {
 	}
 }
 
+// TestPublicSurface_LevelFieldRefused: every listed surface is stable, so an
+// entry that carries the key level is refused by the surface's name, whatever
+// the level is and however the entry comes by it.
+func TestPublicSurface_LevelFieldRefused(t *testing.T) {
+	const list = "frozen: false\nsurfaces:\n  - name: other\n    version: v1\n  - name: blob-store\n    version: \"3\"\n"
+	if _, err := loadSurfaceList([]byte(list)); err != nil {
+		t.Fatalf("a list with no level: %v", err)
+	}
+	for name, field := range map[string]string{
+		"stable":    "    level: stable\n",
+		"preview":   "    level: preview\n",
+		"unknown":   "    level: beta\n",
+		"empty":     "    level: \"\"\n",
+		"no value":  "    level:\n",
+		"a mapping": "    level: {after: v2}\n",
+		"merged":    "    <<: {level: preview}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := loadSurfaceList([]byte(list + field))
+			if err == nil {
+				t.Fatal("an entry with a level was accepted")
+			}
+			requireProblem(t, []string{err.Error()}, `surface "blob-store" has the key level`)
+		})
+	}
+}
+
 func TestPublicSurface_EntryRefusals(t *testing.T) {
 	root := fixtureTree(t)
 	cases := []struct {
@@ -1391,8 +1688,6 @@ func TestPublicSurface_EntryRefusals(t *testing.T) {
 		{"no guard", func(l *surfaceList) { l.Surfaces[0].Guard = "" }, "names no guard"},
 		{"unlisted guard", func(l *surfaceList) { l.Surfaces[0].Guard = "nope" }, "not in the guards list"},
 		{"no version", func(l *surfaceList) { l.Surfaces[0].Version = "" }, "has no version"},
-		{"bad level", func(l *surfaceList) { l.Surfaces[0].Level = "beta" }, "level \"beta\""},
-		{"no level", func(l *surfaceList) { l.Surfaces[0].Level = "" }, "level \"\""},
 		{"no description", func(l *surfaceList) { l.Surfaces[0].Description = "" }, "no description"},
 		{"missing owner", func(l *surfaceList) { l.Surfaces[0].Owner = "pkg/gone" }, "not a directory"},
 		{"duplicate name", func(l *surfaceList) { l.Surfaces[1].Name = "blob-store" }, "listed twice"},
@@ -1702,6 +1997,84 @@ func TestPublicSurface_GuardRefusals(t *testing.T) {
 			}
 			if why := ci.skipped("sdk/go/testdata/a", "TestA"); why == "" {
 				t.Fatal("no command runs a package under testdata")
+			}
+		})
+		t.Run("a go.mod between the discovery root and the guard", func(t *testing.T) {
+			for name, tc := range map[string]struct {
+				gomod string // the directory with the extra go.mod
+				dir   string // the directory with the guard
+				runs  bool
+			}{
+				"the package itself below pkg":    {gomod: "pkg/a", dir: "pkg/a"},
+				"a parent below pkg":              {gomod: "pkg/a", dir: "pkg/a/b/c"},
+				"pkg itself":                      {gomod: "pkg", dir: "pkg/a"},
+				"the package itself below cmd":    {gomod: "cmd/a", dir: "cmd/a"},
+				"a parent below cmd":              {gomod: "cmd/a", dir: "cmd/a/b"},
+				"the package itself below sdk/go": {gomod: "sdk/go/a", dir: "sdk/go/a"},
+				"a parent below sdk/go":           {gomod: "sdk/go/a", dir: "sdk/go/a/b"},
+				"the SDK module, its root":        {gomod: "sdk/go", dir: "sdk/go", runs: true},
+				"the SDK module, a package":       {gomod: "sdk/go", dir: "sdk/go/a/b", runs: true},
+				"a sibling of the package":        {gomod: "pkg/b", dir: "pkg/a", runs: true},
+			} {
+				t.Run(name, func(t *testing.T) {
+					files := map[string]string{
+						"go.mod":                gomod,
+						"Makefile":              "TEST_SKIP := TestOther\nTEST_EXCLUDE := test/integration\nRACE_EXCLUDE := ^$$\nTEST_UNIT_PKGS := ./pkg/unit/\n",
+						"sdk/go/go.mod":         "module example.com/x/sdk/go\n\ngo 1.22\n",
+						tc.dir + "/a.go":        "package a\n",
+						tc.dir + "/a_test.go":   guarded,
+						tc.gomod + "/go.mod":    "module example.com/nested\n\ngo 1.22\n",
+						tc.gomod + "/nested.go": "package a\n",
+					}
+					root := writeFixture(t, files)
+					ci, err := loadCITestFilter(root)
+					if err != nil {
+						t.Fatal(err)
+					}
+					markers, problems, err := findGuardMarkers(root, ci)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if tc.runs {
+						if len(problems) != 0 || strings.Join(markers["g"], ",") != tc.dir+".TestA_Golden" {
+							t.Fatalf("markers %v, problems %q", markers, problems)
+						}
+						return
+					}
+					if len(markers) != 0 {
+						t.Fatalf("a guard in a nested module was taken as a guard: %v", markers)
+					}
+					requireProblem(t, problems, "make test does not run example.com/x/"+tc.dir+": it is outside go list")
+				})
+			}
+		})
+		t.Run("TEST_SKIP with subtest patterns", func(t *testing.T) {
+			const format = "TestFormat_UnknownVersionIsTypedError"
+			for name, tc := range map[string]struct {
+				skip    string
+				test    string
+				skipped bool
+			}{
+				"alternative after a subtest pattern": {skip: "TestOther/subcase|" + format, test: format, skipped: true},
+				"alternative before one":              {skip: format + "|TestOther/subcase", test: format, skipped: true},
+				"subtest part is no top-level name":   {skip: "TestOther/" + format, test: format},
+				"second slash of an alternative":      {skip: "TestOther/a/" + format + "|TestLast", test: format},
+				"subtests of the test itself":         {skip: "TestOther|" + format + "/subcase", test: format, skipped: true},
+				"slash and bar in brackets":           {skip: "TestOther[/|]x|" + format, test: format, skipped: true},
+				"bar in parentheses":                  {skip: "Test(Other|Format)_Unknown", test: format, skipped: true},
+				"slash in parentheses":                {skip: "Test(Other/a|Format)_Unknown", test: format, skipped: true},
+				"escaped bracket":                     {skip: "TestOther\\[/a|" + format, test: format, skipped: true},
+				"no alternative matches":              {skip: "TestOther/subcase|TestLast", test: format},
+			} {
+				t.Run(name, func(t *testing.T) {
+					ci, err := parseCITestFilter("example.com/x", []byte("TEST_SKIP := "+tc.skip+"\nTEST_EXCLUDE := test/integration\nRACE_EXCLUDE := ^$$\nTEST_UNIT_PKGS := ./pkg/b/\n"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if why := ci.skipped("pkg/a", tc.test); (why != "") != tc.skipped {
+						t.Fatalf("TEST_SKIP %q: skipped(%s) = %q, want skipped %t", tc.skip, tc.test, why, tc.skipped)
+					}
+				})
 			}
 		})
 		t.Run("a Makefile filter the check cannot read", func(t *testing.T) {

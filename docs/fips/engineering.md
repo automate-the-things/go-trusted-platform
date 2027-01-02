@@ -1,6 +1,6 @@
 # FIPS Mode — Engineering
 
-> **Status: NORMATIVE** · Scope: the `fips` build tag, `GODEBUG=fips140=only`, `pkg/fips/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: the `fips` build tag, `GODEBUG=fips140=only`, `pkg/fips/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -74,22 +74,23 @@ refusal below comes earlier, with a typed error.
 |---|---|---|
 | IPMI password or KG key under 14 bytes (112 bits) | `rmcpValidateSessionSecret`, `minFIPSHMACKeyBytes` (`pkg/bmc/rmcp_fips_keys.go`) | `ErrFIPSKeyTooShort` at session open; Redfish is unaffected ([bmc engineering](../bmc/engineering.md)) |
 | DNSSEC `nsec-mode: nsec3` | `DNSSECConfig.Validate`, `validateForMode` (`pkg/dns/config.go`) | `ErrFIPSNSEC3Unsupported` before the server starts; NSEC is accepted ([dns engineering](../dns/engineering.md)) |
-| Passphrase change of a LUKS2 keyslot whose KDF or PBKDF2 hash is not approved, or cannot be read | `checkLUKSRotationKDF` (`pkg/app/backends/luks_fips.go`), called when `luksFIPSActive` is true: the kernel indicator or `fips140.Enabled()` | `ErrLUKSRotationKDFNotApproved`; a passphrase change keeps the slot's KDF, so it would write another such keyslot |
-| AES-GCM with a caller-supplied nonce | `AESGCM.Seal` (`pkg/crypto/aesgcm/aesgcm.go`), `encryptContent` (`pkg/registry/encryption.go`), `encryptedLayerEnvelope` (`pkg/registry/encryption_envelope.go`) | Not a refusal. These paths use random-nonce GCM so they run under `fips140=only` |
+| Passphrase change of a LUKS2 keyslot whose KDF or PBKDF2 hash is not approved, or cannot be read | `checkLUKSRotationKDF` (`pkg/app/backends/luks_fips.go`), called when the keyslot policy is active (`KeyslotPolicyActive`, §4) | `ErrLUKSRotationKDFNotApproved`; a passphrase change keeps the slot's KDF, so it would write another such keyslot |
+| AES-GCM with a caller-supplied nonce | `AESGCM.Seal` (`pkg/crypto/aesgcm/aesgcm.go`), `encryptContent` (`pkg/registry/encryption.go`), whose blob `encryptedLayerEnvelope` stores (`pkg/registry/encryption_envelope.go`), `LocalKMSClient.Encrypt` (`pkg/registry/local_kms.go`) | Not a refusal. These paths use random-nonce GCM so they run under `fips140=only` |
 
-## 4. `pkg/fips`: the kernel-indicator policy
+## 4. `pkg/fips`: the kernel indicator and the keyslot policy
 
 `pkg/fips` reads `/proc/sys/crypto/fips_enabled` through a package variable
 that nothing outside the package sets (tests replace it) and the environment
-cannot override (`fipsIndicatorPath` in `detect.go`). It never consults `GODEBUG`. One caller does:
-the daemon's LUKS backends (`resolveLUKSKeyslotPolicy` in
-`pkg/app/backends/luks_fips.go`) fill an unset KDF with `pbkdf2` when
-`fips140.Enabled()` is true, then apply this policy.
+cannot override (`fipsIndicatorPath` in `detect.go`). `IsEnabled` reports that
+indicator alone. The LUKS2 keyslot policy is active when `IsEnabled()` or
+`crypto/fips140.Enabled()` is true (`KeyslotPolicyActive`); "active" in the
+table below means that.
 
 | Symbol | Contract |
 |---|---|
 | `DetectActivation() (bool, error)` | absent → `false`; `1` → `true`; `0` → `false`; other content → `ErrFIPSIndicatorMalformed`; read error → `ErrFIPSIndicatorUnreadable` |
-| `IsEnabled() bool` | Fails **closed**: any detection error reports active |
+| `IsEnabled() bool` | The kernel indicator alone. Fails **closed**: any detection error reports active |
+| `KeyslotPolicyActive() bool` | `IsEnabled()`, or the Go module runs in FIPS 140-3 mode (`GODEBUG=fips140=on` or `only`) |
 | `GetKDF()`, `GetHash()` | `pbkdf2` when active, else `argon2id`; hash is always `sha256` |
 | `ValidateKDFForMode(kdf, active)` | `pbkdf2`, `pbkdf2-sha256/384/512` always pass. When active, `pbkdf2-sha1`, `argon2id` and `argon2i` give `ErrKDFNotApproved`. An unknown name gives `ErrUnknownKDF` in either mode |
 | `ValidateHashForMode(hash, active)` | `sha1` gives `ErrHashNotApproved` when active. An unknown name gives `ErrUnknownHash` |
@@ -120,7 +121,9 @@ The installer's format path ORs the indicator with its own `--fips`:
 - a SHA-1 hash is refused.
 
 The policy governs writing a keyslot, which includes changing its passphrase
-(§3). Opening an existing Argon2 keyslot is not refused
+(§3). The policy does not refuse to
+open an existing Argon2 keyslot; go-luks2 does, while the Go module is in FIPS
+140-3 mode
 ([luks engineering](../luks/engineering.md)).
 
 ## 5. The FIPS OS image
@@ -135,7 +138,7 @@ The policy governs writing a keyslot, which includes changing its passphrase
 | Phase 2, after signing: the OpenSSL FIPS provider, `openssl fipsinstall`, and an `openssl.cnf` with `default_properties = fips=yes` | `ConfigureOpenSSL` (`pkg/installer/alpine/fips.go`) |
 | `fips.so`, `fipsmodule.cnf` and `fips_sect` are checked present | `Verify` (`pkg/installer/alpine/fips.go`) |
 | ISO: x86_64 only (`FIPSUnsupportedArchitectureError`); builder containers `fips-kernel-builder` and `openssl-fips-provider-builder`; name suffix `-fips` | `pkg/iso/types.go` |
-| ISO: artifacts copied, `--fips` added to the install command, `fips=1` set; no stock kernel or `gatewayd` packages are prefetched | `CopyFIPSArtifacts` and `pkg/iso/customize.go`; `pkg/iso/prefetch.go` |
+| ISO: artifacts copied and `fips=1` set. The installer configuration file the ISO carries gets `os.fips: true`; when the installer has no configuration file it runs with `--fips`; no stock kernel or `gatewayd` packages are prefetched | `CopyFIPSArtifacts` and `pkg/iso/customize.go`; `pkg/iso/prefetch.go` |
 
 The kernel and provider builders are `build/docker/fips-kernel-builder/` and
 `build/docker/openssl-fips-provider/`.
@@ -148,7 +151,7 @@ The kernel and provider builders are `build/docker/fips-kernel-builder/` and
   - `pkg/bmc/rmcp_known_vectors_test.go` and `rmcp_legacy_algorithms_test.go` (`!fips`);
   - `pkg/sdn/gateway/tunnels_fips_test.go`.
 - **Untagged runtime-check tests**: `TestDNSSECConfigValidateForMode` and `TestNewDNSSECService_RefusesNSEC3UnderFIPS` (`pkg/dns/config_fips_test.go`) cover the NSEC3 refusal.
-- **The `fips` job of `.github/workflows/ci.yml`** runs `make test-fips` in four shards on every event except a pull request.
+- **The `fips` job of `.github/workflows/ci.yml`** runs `make test-fips` in four shards on every event except a pull request and a push to `main` that changes documentation only.
   - It is in `ci-gate`'s `needs`: a failed shard fails the gate. On a pull request its skip passes, so a pull request's own run does not show a FIPS regression.
   - `pkg/arch/citiers_test.go` fails `make test` if the job leaves the gate, if a job outside this tier needs it, or if its `if:` changes.
 - **`Nightly / FIPS`** is the `fips` job of `.github/workflows/nightly.yml`. It runs the same target in four shards on the nightly schedule and on `workflow_dispatch`, and publishes a status that is not a merge gate.

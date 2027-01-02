@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netlink"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
@@ -51,7 +52,7 @@ type SDNService struct {
 	// systemTenantID is the only tenant whose callers may write host port
 	// state (WithSDNSystemTenant).
 	systemTenantID string
-	netlinkManager *netlink.Manager
+	netlinkManager tapDevices
 	zoneSvc        gateway.ZoneService
 	mu             sync.RWMutex
 	// policyMu is held for the whole of ApplyPolicy and DeletePolicy, from
@@ -62,11 +63,14 @@ type SDNService struct {
 	policyMu sync.Mutex
 
 	// Track created resources for cleanup
-	bridges  map[string]*bridgeResource
-	ports    map[string]*portResource
-	taps     map[string]*tapResource
-	vlans    map[string]*vlanResource
-	policies map[string]*policyResource
+	bridges map[string]*bridgeResource
+	ports   map[string]*portResource
+	taps    map[string]*tapResource
+	// tapCleanups are the TAP devices to delete whose port is gone, or may
+	// be, by device name.
+	tapCleanups map[string]tapCleanup
+	vlans       map[string]*vlanResource
+	policies    map[string]*policyResource
 
 	// policyStorePath is the file the policy records persist to
 	// (WithSDNPolicyStore), so a restarted daemon still owns the flows
@@ -79,6 +83,10 @@ type SDNService struct {
 	// policyStoreErr is the last store write's failure, nil once a write
 	// succeeds: while set, the store on disk is behind the records.
 	policyStoreErr error
+
+	// topologySource is what GetNetworkTopology reads beside the switch;
+	// mu guards it.
+	topologySource topologySource
 }
 
 type bridgeResource struct {
@@ -87,6 +95,14 @@ type bridgeResource struct {
 	bridgeType platformv1.BridgeType
 	mtu        uint32
 	createdAt  time.Time
+}
+
+// tapDevices is what the service does to TAP devices; *netlink.Manager does it.
+type tapDevices interface {
+	CreateTAPWithIndex(config *netlink.TAPConfig) (int, error)
+	GetTAP(name string) (*netlink.TAPInfo, error)
+	SetTAPUp(name string) error
+	DeleteTAPByIndex(name string, index int) error
 }
 
 type portResource struct {
@@ -183,18 +199,38 @@ func WithSDNPolicyStore(path string) SDNServiceOption {
 }
 
 // requireSystemTenantCaller refuses an authenticated caller outside the
-// system tenant. A caller with no bound identity (the in-process CLI and
-// the local socket) is admitted, as before.
-func (s *SDNService) requireSystemTenantCaller(ctx context.Context) error {
+// system tenant. A caller with no bound identity is admitted only with the
+// Unix peer credentials of the local operator (the in-process CLI and the
+// local socket carry them, see admitUnboundCaller).
+//
+// scope is the permission of the request, like "sdn:delete". A QUIC token
+// whose validator names no principal is bound by the tenant that the IAM PEP
+// allowed this very scope in; a decision for another scope says nothing here.
+func (s *SDNService) requireSystemTenantCaller(ctx context.Context, scope string) error {
+	if _, isToken, known := tokenCaller(ctx); isToken && !known {
+		decided, ok := quic.PEPTenantForScope(ctx, scope)
+		if ok && tenant.IsSystemTenant(s.systemTenantID, decided) {
+			return nil
+		}
+		return status.Error(codes.PermissionDenied,
+			"host ports are managed by the system tenant only")
+	}
 	caller, bound := callerTenant(ctx)
 	if !bound {
-		return nil
+		return admitUnboundCaller(ctx)
 	}
 	if tenant.IsSystemTenant(s.systemTenantID, caller) {
 		return nil
 	}
 	return status.Error(codes.PermissionDenied,
-		"host port state is managed by the system tenant only")
+		"host ports are managed by the system tenant only")
+}
+
+// newZoneOnlySDNService returns the service of a node without a switch: the
+// zone RPCs work and a host port RPC answers Unavailable. It knows the system
+// tenant, so a caller outside it is refused as on a node with a switch.
+func newZoneOnlySDNService(systemTenantID string) *SDNService {
+	return &SDNService{systemTenantID: systemTenantID}
 }
 
 // NewSDNService creates a new SDN service
@@ -473,45 +509,30 @@ func (s *SDNService) AddPort(ctx context.Context, req *platformv1.AddPortRequest
 
 	client := s.getOVSClient()
 
-	// Create TAP device if port type is TAP (netlink ops are independent of OVS lock)
+	// Create TAP device if port type is TAP (netlink ops are independent of
+	// OVS lock). The switch keeps which device is this port's, so a delete
+	// after a restart removes the device too.
+	var externalIDs map[string]string
 	if config.GetType() == platformv1.PortType_PORT_TYPE_TAP {
-		tapConfig := &netlink.TAPConfig{
-			Name:       config.GetName(),
-			Owner:      0, // root
-			Group:      0, // root
-			MultiQueue: false,
-			Persist:    true,
-			MTU:        int(config.GetMtu()),
-		}
-		if err := s.netlinkManager.CreateTAP(tapConfig); err != nil {
+		index, err := s.createPortTAP(config)
+		if err != nil {
 			return nil, status.Error(codes.Internal, fmt.Sprintf("failed to create TAP device: %v", err))
 		}
-
-		// Track TAP device under write lock
-		s.mu.Lock()
-		s.taps[config.GetName()] = &tapResource{
-			name:      config.GetName(),
-			createdAt: time.Now(),
-		}
-		s.mu.Unlock()
-
-		// Bring TAP up
-		// Non-fatal: best-effort TAP interface activation
-		_ = s.netlinkManager.SetTAPUp(config.GetName())
+		externalIDs = map[string]string{tapIfindexKey: strconv.Itoa(index)}
 	}
 
 	// Add port to bridge via OVS without holding the lock, its interface
-	// typed in the same transaction
-	ovsPort, err := client.AddPortWithType(ctx, bridgeName, config.GetName(), portInterfaceTypes[config.GetType()])
+	// typed and its TAP device named in the same transaction
+	ovsPort, err := client.AddPortWithType(ctx, bridgeName, config.GetName(), portInterfaceTypes[config.GetType()], externalIDs)
 	if err != nil {
-		// Clean up TAP if we created it
-		if config.GetType() == platformv1.PortType_PORT_TYPE_TAP {
-			_ = s.netlinkManager.DeleteTAP(config.GetName())
-			s.mu.Lock()
-			delete(s.taps, config.GetName())
-			s.mu.Unlock()
+		if externalIDs != nil {
+			err = errors.Join(err, s.rollbackTAPPort(ctx, client, tapCleanup{
+				bridgeName: bridgeName,
+				bridgeID:   req.GetBridgeId(),
+				port:       &ovs.Port{Name: config.GetName(), ExternalIDs: externalIDs},
+			}))
 		}
-		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to add port: %v", err))
+		return nil, ovsCallError("failed to add port", err)
 	}
 
 	// Set VLAN if specified (best-effort, no lock needed for OVS call)
@@ -554,42 +575,96 @@ func (s *SDNService) DeletePort(ctx context.Context, req *platformv1.DeletePortR
 		return nil, status.Error(codes.InvalidArgument, "port_id is required")
 	}
 
-	bridgeName, found := s.findBridgeName(req.GetBridgeId())
-	if !found {
-		return nil, status.Error(codes.NotFound, "bridge not found")
-	}
-
-	portName, portType, portFound := s.findPortName(req.GetPortId())
-	if !portFound {
-		return nil, status.Error(codes.NotFound, "port not found")
+	// Ownership before OVS: no port is looked up for a tenant caller.
+	if err := s.requireSystemTenantCaller(ctx, "sdn:delete"); err != nil {
+		return nil, err
 	}
 
 	client := s.getOVSClient()
-
-	// Delete port from bridge via OVS without holding the lock
-	if err := client.DeletePort(ctx, bridgeName, portName); err != nil {
-		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to delete port: %v", err))
+	if client == nil {
+		return nil, errOVSUnavailable
 	}
-
-	// Delete TAP device if it was a TAP port (netlink ops are independent)
-	if portType == platformv1.PortType_PORT_TYPE_TAP {
-		_ = s.netlinkManager.DeleteTAP(portName)
-	}
-
-	// Remove from tracking under write lock
-	s.mu.Lock()
-	if portType == platformv1.PortType_PORT_TYPE_TAP {
-		delete(s.taps, portName)
-	}
-	delete(s.ports, portName)
-	s.mu.Unlock()
-
-	return &platformv1.DeletePortResponse{
+	deleted := &platformv1.DeletePortResponse{
 		Status: &platformv1.Status{
 			Success: true,
 			Message: "port deleted successfully",
 		},
-	}, nil
+	}
+	// absent answers for a port that is not there. An earlier call may have
+	// removed it and not its TAP device: this one finishes that delete.
+	absent := func(bridgeName string, notFound error) (*platformv1.DeletePortResponse, error) {
+		name, pending, err := s.pendingTAPCleanup(ctx, client, bridgeName, req)
+		if err != nil {
+			return nil, ovsCallError("failed to look for a TAP device the port left", err)
+		}
+		if !pending {
+			return nil, notFound
+		}
+		if err := s.finishTAPCleanup(ctx, client, name); err != nil {
+			return nil, ovsCallError("the port was deleted, but its TAP device was not", err)
+		}
+		return deleted, nil
+	}
+
+	bridgeName, found, err := s.lookupBridgeName(ctx, req.GetBridgeId())
+	if err != nil {
+		return nil, ovsCallError("failed to look up the bridge", err)
+	}
+	if !found {
+		return absent(req.GetBridgeId(), status.Error(codes.NotFound, "bridge not found"))
+	}
+
+	// The live bridge decides, as it does for GetPort: a port this process
+	// did not add is found too.
+	port, err := s.resolvePort(ctx, bridgeName, req.GetPortId())
+	if status.Code(err) == codes.NotFound {
+		return absent(bridgeName, err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if port == nil {
+		return absent(bridgeName, status.Error(codes.NotFound, "port not found"))
+	}
+	if port.Name == bridgeName {
+		return nil, status.Error(codes.FailedPrecondition,
+			"the port is the bridge's own interface: it is deleted with the bridge")
+	}
+
+	// The device's index goes with the port, so it is recorded first: whatever
+	// ends this call or this process, the next delete finishes it.
+	cleanup := tapCleanup{bridgeName: bridgeName, bridgeID: req.GetBridgeId(), port: port}
+	_, owned := port.ExternalIDs[tapIfindexKey]
+	if owned {
+		if err := storeTAPCleanup(ctx, client, &cleanup); err != nil {
+			return nil, ovsCallError("the port was not deleted: failed to record its TAP device", err)
+		}
+	}
+
+	// The port that was found is deleted, not one re-created under its name.
+	// A port that is not on the bridge has no side effect: it, and its TAP
+	// device, may be in use on another one. The record stays, and deletes
+	// the device only when no port has it.
+	err = client.DeletePortByUUID(ctx, bridgeName, port.UUID)
+	if errors.Is(err, ovs.ErrPortNotFound) {
+		return nil, status.Error(codes.NotFound, "port not found")
+	}
+	if errors.Is(err, ovs.ErrBridgeNotFound) {
+		return nil, status.Error(codes.NotFound, "bridge not found")
+	}
+	// The port is gone, or may be when the switch did not answer.
+	if owned {
+		s.keepTAPCleanup(cleanup)
+	}
+	if err != nil {
+		return nil, ovsCallError("failed to delete port", err)
+	}
+	s.untrackPort(port)
+
+	if err := s.finishTAPCleanup(ctx, client, port.Name); err != nil {
+		return nil, ovsCallError("the port was deleted, but its TAP device was not", err)
+	}
+	return deleted, nil
 }
 
 // GetPort retrieves port information
@@ -877,10 +952,8 @@ func (s *SDNService) CreateVLAN(ctx context.Context, req *platformv1.CreateVLANR
 	client := s.getOVSClient()
 
 	// Configure VLAN on the specified ports without holding the lock
-	for _, portName := range config.GetPorts() {
-		if err := client.SetPortVLAN(ctx, portName, int64(config.GetVlanId())); err != nil {
-			return nil, status.Error(codes.Internal, fmt.Sprintf("failed to set VLAN on port %s: %v", portName, err))
-		}
+	if err := setPortVLANs(ctx, client, config.GetPorts(), int64(config.GetVlanId())); err != nil {
+		return nil, err
 	}
 
 	// Track the VLAN under write lock
@@ -1183,23 +1256,16 @@ func (s *SDNService) StreamFlowLogs(req *platformv1.StreamFlowLogsRequest, strea
 		return status.Error(codes.InvalidArgument, "bridge_id is required")
 	}
 
-	s.mu.RLock()
-	// Find bridge name from ID
-	var bridgeName string
-	for name, res := range s.bridges {
-		if res.id == req.GetBridgeId() || name == req.GetBridgeId() {
-			bridgeName = name
-			break
-		}
+	ctx := stream.Context()
+	bridgeName, found, err := s.lookupBridgeName(ctx, req.GetBridgeId())
+	if err != nil {
+		return ovsCallError("failed to look up bridge", err)
 	}
-	s.mu.RUnlock()
-
-	if bridgeName == "" {
+	if !found {
 		return status.Error(codes.NotFound, "bridge not found")
 	}
 
 	client := s.getOVSClient()
-	ctx := stream.Context()
 
 	// Poll for flow updates periodically
 	ticker := time.NewTicker(1 * time.Second)
@@ -1212,8 +1278,11 @@ func (s *SDNService) StreamFlowLogs(req *platformv1.StreamFlowLogsRequest, strea
 		case <-ticker.C:
 			// Get current flows
 			flows, err := client.ListFlows(ctx, bridgeName)
+			if ctx.Err() != nil {
+				return nil
+			}
 			if err != nil {
-				continue
+				return ovsCallError("failed to list flows", err)
 			}
 
 			// Send flow log entries for each flow
@@ -1221,7 +1290,7 @@ func (s *SDNService) StreamFlowLogs(req *platformv1.StreamFlowLogsRequest, strea
 				entry := &platformv1.FlowLogEntry{
 					Timestamp: timestamppb.New(time.Now()),
 					BridgeId:  req.GetBridgeId(),
-					FlowId:    flow.Cookie,
+					FlowId:    ovs.FlowIDPrefix + flow.Cookie,
 					Action:    flow.Actions,
 					Bytes:     uint64(flow.ByteCount),
 				}
@@ -1252,7 +1321,7 @@ func (s *SDNService) SetPortState(ctx context.Context, req *platformv1.SetPortSt
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 	// Ownership before OVS: no port is looked up for a tenant caller.
-	if err := s.requireSystemTenantCaller(ctx); err != nil {
+	if err := s.requireSystemTenantCaller(ctx, "sdn:write"); err != nil {
 		return nil, err
 	}
 
@@ -1277,45 +1346,48 @@ func (s *SDNService) SetPortState(ctx context.Context, req *platformv1.SetPortSt
 
 	client := s.getOVSClient()
 
-	// Set port state via OVS without holding the lock
-	if err := client.SetPortState(ctx, portName, portState); err != nil {
-		if errors.Is(err, ovs.ErrInterfaceNotFound) {
-			// A bond has no interface of its own name: nothing was updated.
-			return nil, status.Error(codes.FailedPrecondition, fmt.Sprintf(
-				"port %s has no interface of its own name (a bond?); admin state was not set", portName))
-		}
-		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to set port state: %v", err))
+	// The switch is changed without holding the lock. The state and the rates
+	// cannot be written as one step, so a port is never up without the rates
+	// asked for: they are set before it comes up and after it goes down.
+	rates := ovs.PortRates{
+		IngressRate: req.GetIngressRate(), IngressBurst: req.GetIngressBurst(),
+		EgressRate: req.GetEgressRate(), EgressBurst: req.GetEgressBurst(),
 	}
-
-	// A zero ingress rate leaves the port's policing as it is.
-	if req.GetIngressRate() > 0 {
-		err := client.SetIngressPolicing(ctx, portName, req.GetIngressRate(), req.GetIngressBurst())
-		if errors.Is(err, ovs.ErrInterfaceNotFound) {
-			return nil, status.Error(codes.NotFound, "port interface not found")
+	hasRates := rates.IngressRate > 0 || rates.EgressRate > 0
+	if portState == ovs.PortStateUp {
+		applied := ""
+		if hasRates {
+			if err := setPortRates(ctx, client, portName, rates, "the port was not brought up: "); err != nil {
+				return nil, err
+			}
+			applied = "the port rates were set, but the port was not brought up: "
 		}
-		if err != nil {
-			return nil, status.Error(codes.Internal, fmt.Sprintf("failed to set ingress policing: %v", err))
+		if err := setPortAdminState(ctx, client, portName, portState, applied); err != nil {
+			return nil, err
 		}
-	}
-
-	// A zero egress rate leaves the port's shaping as it is.
-	if req.GetEgressRate() > 0 {
-		err := client.SetEgressShaping(ctx, portName, req.GetEgressRate(), req.GetEgressBurst())
-		if errors.Is(err, ovs.ErrPortNotFound) {
-			return nil, status.Error(codes.NotFound, "port not found")
+	} else {
+		notApplied := ""
+		if hasRates {
+			notApplied = "the port rates were not set: "
 		}
-		if err != nil {
-			return nil, status.Error(codes.Internal, fmt.Sprintf("failed to set egress shaping: %v", err))
+		if err := setPortAdminState(ctx, client, portName, portState, notApplied); err != nil {
+			return nil, err
+		}
+		if hasRates {
+			if err := setPortRates(ctx, client, portName, rates, "the port was taken down, but its rates were not set: "); err != nil {
+				return nil, err
+			}
 		}
 	}
 
 	// Retrieve updated port information
 	ovsPort, err := client.GetPort(ctx, portName)
 	if err != nil {
-		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to get updated port: %v", err))
+		return nil, status.Error(codes.Internal, fmt.Sprintf(
+			"the change to the port was applied, but the port was not read back: failed to get updated port: %v", err))
 	}
 
-	// The port reports the state the transaction above committed.
+	// The port reports the state the switch confirmed above.
 	portStatus := platformv1.PortStatus_PORT_STATUS_DOWN
 	if portState == ovs.PortStateUp {
 		portStatus = platformv1.PortStatus_PORT_STATUS_UP
@@ -1329,6 +1401,39 @@ func (s *SDNService) SetPortState(ctx context.Context, req *platformv1.SetPortSt
 		},
 		Port: port,
 	}, nil
+}
+
+// setPortAdminState sets the admin state of a port. A failure is the status
+// SetPortState answers; its message starts with outcome, which says what was
+// and was not applied.
+func setPortAdminState(ctx context.Context, client ovs.ClientInterface, portName string, state ovs.PortState, outcome string) error {
+	err := client.SetPortState(ctx, portName, state)
+	if errors.Is(err, ovs.ErrInterfaceNotFound) {
+		// A bond has no interface of its own name: nothing was updated.
+		return status.Error(codes.FailedPrecondition, fmt.Sprintf(
+			"%sport %s has no interface of its own name (a bond?); admin state was not set", outcome, portName))
+	}
+	if err != nil {
+		return status.Error(codes.Internal, fmt.Sprintf("%sfailed to set port state: %v", outcome, err))
+	}
+	return nil
+}
+
+// setPortRates sets the rates of a port, both or neither; a zero rate leaves
+// that limit as it is. A failure is the status SetPortState answers; its
+// message starts with outcome, which says what was and was not applied.
+func setPortRates(ctx context.Context, client ovs.ClientInterface, portName string, rates ovs.PortRates, outcome string) error {
+	err := client.SetPortRates(ctx, portName, rates)
+	if errors.Is(err, ovs.ErrInterfaceNotFound) {
+		return status.Error(codes.NotFound, outcome+"port interface not found")
+	}
+	if errors.Is(err, ovs.ErrPortNotFound) {
+		return status.Error(codes.NotFound, outcome+"port not found")
+	}
+	if err != nil {
+		return status.Error(codes.Internal, fmt.Sprintf("%sfailed to set port rates: %v", outcome, err))
+	}
+	return nil
 }
 
 // ApplyPolicy applies a network policy by translating it into OpenFlow rules
@@ -2986,24 +3091,274 @@ func (s *SDNService) lookupBridgeName(ctx context.Context, id string) (string, b
 	return "", false, nil
 }
 
-// findPortName looks up a port name from a port ID or name under a read lock.
-// Returns the port name, port type, and true if found.
-func (s *SDNService) findPortName(id string) (string, platformv1.PortType, bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	for name, res := range s.ports {
-		if res.id == id || name == id {
-			return name, res.portType, true
-		}
+// untrackPort forgets a deleted port. An entry for a port re-created under the
+// same name stays.
+func (s *SDNService) untrackPort(port *ovs.Port) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if res := s.ports[port.Name]; res != nil && res.id == port.UUID {
+		delete(s.ports, port.Name)
+		delete(s.taps, port.Name)
 	}
-	return "", platformv1.PortType_PORT_TYPE_UNSPECIFIED, false
 }
 
-// resolvePortName finds a port on the given bridge by UUID or name. Ports
-// this process added are found in memory; ports created before this process
-// started, or outside it, are known only to OVS, so on a miss the bridge's
-// ports are listed from OVS.
+// tapIfindexKey is the external_ids key of a port whose TAP device this
+// platform created. Its value is the device's interface index, which tells it
+// from a later device of the same name.
+const tapIfindexKey = "tp-tap-ifindex"
+
+// createPortTAP creates the TAP device of a new port, brings it up and returns
+// its interface index.
+func (s *SDNService) createPortTAP(config *platformv1.PortConfig) (int, error) {
+	name := config.GetName()
+	// The index comes with the creation: a later look-up by name may find
+	// a device that took the name since.
+	index, err := s.netlinkManager.CreateTAPWithIndex(&netlink.TAPConfig{
+		Name:       name,
+		Owner:      0, // root
+		Group:      0, // root
+		MultiQueue: false,
+		Persist:    true,
+		MTU:        int(config.GetMtu()),
+	})
+	if err != nil {
+		return 0, err
+	}
+
+	// Track TAP device under write lock
+	s.mu.Lock()
+	s.taps[name] = &tapResource{name: name, createdAt: time.Now()}
+	s.mu.Unlock()
+
+	// Non-fatal: best-effort TAP interface activation
+	_ = s.netlinkManager.SetTAPUp(name)
+	return index, nil
+}
+
+// tapCleanup is a TAP device this platform created that outlived, or may have
+// outlived, its port. The port names the device and its interface index.
+type tapCleanup struct {
+	bridgeName string
+	// bridgeID is how the request named the bridge.
+	bridgeID string
+	port     *ovs.Port
+	// stored is the record as the switch keeps it; empty when it does not.
+	stored string
+}
+
+// keepTAPCleanup records a device that is still to be deleted.
+func (s *SDNService) keepTAPCleanup(cleanup tapCleanup) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.tapCleanups == nil {
+		s.tapCleanups = make(map[string]tapCleanup)
+	}
+	s.tapCleanups[cleanup.port.Name] = cleanup
+}
+
+// tapCleanupKeyPrefix and the name of a port are the other_config key of the
+// switch that keeps the clean-up record of that port's TAP device. The record
+// is on the switch and not on the bridge, so it outlives the bridge as well.
+const tapCleanupKeyPrefix = "tp-tap-cleanup-"
+
+// storedTAPCleanup is a tapCleanup as the switch keeps it.
+type storedTAPCleanup struct {
+	Bridge   string `json:"bridge"`
+	BridgeID string `json:"bridge_id"`
+	Port     string `json:"port"`
+	Ifindex  string `json:"ifindex"`
+	// Boot is the boot of the kernel that gave the index. The switch keeps
+	// the record over a reboot, and the next kernel counts anew.
+	Boot string `json:"boot"`
+}
+
+// storeTAPCleanup records on the switch a device that is to be deleted, so
+// that a DeletePort after a restart of this process still finds it.
+func storeTAPCleanup(ctx context.Context, client ovs.ClientInterface, cleanup *tapCleanup) error {
+	value, err := json.Marshal(storedTAPCleanup{
+		Bridge:   cleanup.bridgeName,
+		BridgeID: cleanup.bridgeID,
+		Port:     cleanup.port.UUID,
+		Ifindex:  cleanup.port.ExternalIDs[tapIfindexKey],
+		Boot:     kernelBootID(),
+	})
+	if err != nil {
+		return err
+	}
+	cleanup.stored = string(value)
+	return client.SetOVSOtherConfig(ctx, map[string]string{tapCleanupKeyPrefix + cleanup.port.Name: cleanup.stored})
+}
+
+// clearTAPCleanup removes the record of a device that is gone from the switch,
+// unless a later record has its place. A record that stays does no harm: it
+// names a device that is not there, and the next delete clears it.
+func clearTAPCleanup(ctx context.Context, client ovs.ClientInterface, cleanup tapCleanup) {
+	if cleanup.stored == "" {
+		return
+	}
+	key := tapCleanupKeyPrefix + cleanup.port.Name
+	if config, err := client.GetOVSOtherConfig(ctx); err == nil && config[key] == cleanup.stored {
+		_ = client.DeleteOVSOtherConfig(ctx, []string{key})
+	}
+}
+
+// kernelBootID identifies the running kernel; it is empty when the kernel does
+// not tell.
+func kernelBootID() string {
+	id, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(id))
+}
+
+// names reports whether a request for a port of this bridge is for the port of
+// the record.
+func (c tapCleanup) names(bridgeName string, req *platformv1.DeletePortRequest) bool {
+	onBridge := c.bridgeName == bridgeName || c.bridgeID == req.GetBridgeId()
+	return onBridge && (c.port.Name == req.GetPortId() || c.port.UUID == req.GetPortId())
+}
+
+// pendingTAPCleanup finds the recorded device of the port a request names: in
+// this process, or on the switch when an earlier process recorded it.
+func (s *SDNService) pendingTAPCleanup(ctx context.Context, client ovs.ClientInterface, bridgeName string, req *platformv1.DeletePortRequest) (string, bool, error) {
+	s.mu.RLock()
+	for name, cleanup := range s.tapCleanups {
+		if cleanup.names(bridgeName, req) {
+			s.mu.RUnlock()
+			return name, true, nil
+		}
+	}
+	s.mu.RUnlock()
+
+	config, err := client.GetOVSOtherConfig(ctx)
+	if errors.Is(err, ovs.ErrNoOpenVSwitchRow) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	for key, value := range config {
+		name, isCleanup := strings.CutPrefix(key, tapCleanupKeyPrefix)
+		if !isCleanup {
+			continue
+		}
+		var stored storedTAPCleanup
+		if json.Unmarshal([]byte(value), &stored) != nil {
+			continue // not written by this platform
+		}
+		cleanup := tapCleanup{bridgeName: stored.Bridge, bridgeID: stored.BridgeID, stored: value, port: &ovs.Port{
+			UUID: stored.Port, Name: name, ExternalIDs: map[string]string{tapIfindexKey: stored.Ifindex}}}
+		if stored.Boot != kernelBootID() {
+			// That device ended with its kernel: no index is its own now.
+			delete(cleanup.port.ExternalIDs, tapIfindexKey)
+		}
+		if !cleanup.names(bridgeName, req) {
+			continue
+		}
+		s.mu.RLock()
+		_, later := s.tapCleanups[name]
+		s.mu.RUnlock()
+		if later {
+			continue // this process created a device of the name since
+		}
+		s.keepTAPCleanup(cleanup)
+		return name, true, nil
+	}
+	return "", false, nil
+}
+
+// finishTAPCleanup deletes the recorded device of this name, if there is one.
+// The record goes with the device: after an error, or while a port has the
+// device, it stays.
+func (s *SDNService) finishTAPCleanup(ctx context.Context, client ovs.ClientInterface, name string) error {
+	s.mu.RLock()
+	cleanup, pending := s.tapCleanups[name]
+	s.mu.RUnlock()
+	if !pending {
+		return nil
+	}
+	gone, err := s.removeDetachedTAP(ctx, client, cleanup.port)
+	if err != nil || !gone {
+		return err
+	}
+	s.mu.Lock()
+	if s.tapCleanups[name].port == cleanup.port {
+		delete(s.tapCleanups, name)
+		delete(s.taps, name)
+	}
+	s.mu.Unlock()
+	clearTAPCleanup(ctx, client, cleanup)
+	return nil
+}
+
+// tapRollbackTimeout bounds the switch calls that undo a failed AddPort.
+const tapRollbackTimeout = 10 * time.Second
+
+// rollbackTAPPort undoes an AddPort of a TAP port that did not succeed. The
+// switch may have committed the port all the same, so the device goes only
+// after the switch confirmed that the port is not there. Until then the
+// device stays recorded, and DeletePort finishes the rollback.
+func (s *SDNService) rollbackTAPPort(ctx context.Context, client ovs.ClientInterface, cleanup tapCleanup) error {
+	// The request's end may be what failed the add.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tapRollbackTimeout)
+	defer cancel()
+
+	s.keepTAPCleanup(cleanup)
+	name := cleanup.port.Name
+	port, err := client.GetPort(ctx, name)
+	if err == nil && port.ExternalIDs[tapIfindexKey] == cleanup.port.ExternalIDs[tapIfindexKey] {
+		err = client.DeletePortByUUID(ctx, cleanup.bridgeName, port.UUID)
+	}
+	if err != nil && !errors.Is(err, ovs.ErrPortNotFound) && !errors.Is(err, ovs.ErrBridgeNotFound) {
+		return fmt.Errorf("the TAP device stays until the port is deleted: %w", err)
+	}
+	// Another port may have the name, and with it the device: the device and
+	// its record stay until that port is gone.
+	return s.finishTAPCleanup(ctx, client, name)
+}
+
+// removeDetachedTAP is removeTAP for a device that may carry a new port: such
+// a device stays.
+func (s *SDNService) removeDetachedTAP(ctx context.Context, client ovs.ClientInterface, port *ovs.Port) (bool, error) {
+	if _, err := client.GetPort(ctx, port.Name); err == nil {
+		return false, nil
+	} else if !errors.Is(err, ovs.ErrPortNotFound) {
+		return false, err
+	}
+	return s.removeTAP(port)
+}
+
+// removeTAP deletes the TAP device this platform created for a port, and
+// reports whether that device is gone. A device that replaced it stays.
+func (s *SDNService) removeTAP(port *ovs.Port) (bool, error) {
+	tap, err := s.netlinkManager.GetTAP(port.Name)
+	if isLinkNotFound(err) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if strconv.Itoa(tap.Index) != port.ExternalIDs[tapIfindexKey] {
+		return true, nil
+	}
+	if err := s.netlinkManager.DeleteTAPByIndex(port.Name, tap.Index); err != nil && !isLinkNotFound(err) {
+		return false, err
+	}
+	return true, nil
+}
+
+// isLinkNotFound reports whether netlink answered that a device does not exist.
+func isLinkNotFound(err error) bool {
+	var netlinkErr *netlink.NetlinkError
+	return errors.As(err, &netlinkErr) && netlinkErr.Type == netlink.ErrorTypeNotFound
+}
+
+// resolvePortName finds the name of a port on the given bridge by UUID or name.
 func (s *SDNService) resolvePortName(ctx context.Context, bridgeID, portID string) (string, bool, error) {
+	if s.getOVSClient() == nil {
+		return "", false, errOVSUnavailable
+	}
 	bridgeName, found, err := s.lookupBridgeName(ctx, bridgeID)
 	if err != nil {
 		return "", false, ovsCallError("failed to look up the bridge", err)
@@ -3011,17 +3366,28 @@ func (s *SDNService) resolvePortName(ctx context.Context, bridgeID, portID strin
 	if !found {
 		return "", false, nil
 	}
-	// The port cache never answers on its own: a port removed or re-created
-	// outside this process would still be there. The live bridge decides,
-	// by the port's UUID or its name.
+	port, err := s.resolvePort(ctx, bridgeName, portID)
+	if err != nil || port == nil {
+		return "", false, err
+	}
+	return port.Name, true, nil
+}
+
+// resolvePort finds a port on the named bridge by UUID or name; nil when the
+// bridge does not have it. The port cache never answers: a port removed or
+// re-created outside this process would still be there. The live bridge decides.
+func (s *SDNService) resolvePort(ctx context.Context, bridgeName, portID string) (*ovs.Port, error) {
 	client := s.getOVSClient()
 	if client == nil {
-		return "", false, errOVSUnavailable
+		return nil, errOVSUnavailable
 	}
 	ovsPorts, err := client.ListPorts(ctx, bridgeName)
+	if errors.Is(err, ovs.ErrBridgeNotFound) {
+		return nil, nil // the bridge is gone, and its ports with it
+	}
 	if err != nil {
 		// A failed lookup is not absence: never answer NotFound for it.
-		return "", false, ovsCallError("failed to list the bridge's ports", err)
+		return nil, ovsCallError("failed to list the bridge's ports", err)
 	}
 	listed := make(map[string]bool, len(ovsPorts))
 	for _, p := range ovsPorts {
@@ -3029,7 +3395,7 @@ func (s *SDNService) resolvePortName(ctx context.Context, bridgeID, portID strin
 			continue
 		}
 		if p.UUID == portID || p.Name == portID {
-			return p.Name, true, nil
+			return p, nil
 		}
 		listed[p.UUID] = true
 	}
@@ -3037,19 +3403,22 @@ func (s *SDNService) resolvePortName(ctx context.Context, bridgeID, portID strin
 	// with a nil error. Absence is only proven when every port the bridge
 	// carries was read.
 	ovsBridge, err := client.GetBridge(ctx, bridgeName)
+	if errors.Is(err, ovs.ErrBridgeNotFound) {
+		return nil, nil
+	}
 	if err != nil {
-		return "", false, ovsCallError("failed to look up the bridge's ports", err)
+		return nil, ovsCallError("failed to look up the bridge's ports", err)
 	}
 	if ovsBridge == nil {
-		return "", false, nil
+		return nil, nil
 	}
 	for _, uuid := range ovsBridge.Ports {
 		if !listed[uuid] {
-			return "", false, ovsCallError("failed to read every port on the bridge",
+			return nil, ovsCallError("failed to read every port on the bridge",
 				fmt.Errorf("port %s on bridge %s could not be read", uuid, bridgeName))
 		}
 	}
-	return "", false, nil
+	return nil, nil
 }
 
 // FindPortBridge looks up the bridge ID associated with a port by port ID or name.
@@ -3082,10 +3451,56 @@ var errOVSUnavailable = status.Error(codes.Unavailable, "sdn: Open vSwitch is no
 // ovsCallError maps an OVS call failure to a gRPC status: a failed connect
 // (no socket, connection refused) is Unavailable, anything else Internal.
 func ovsCallError(msg string, err error) error {
-	if errors.Is(err, ovs.ErrConnectionFailed) {
+	if errors.Is(err, ovs.ErrConnectionFailed) || errors.Is(err, ovs.ErrConnectionClosed) {
 		return status.Errorf(codes.Unavailable, "%s: %v", msg, err)
 	}
 	return status.Errorf(codes.Internal, "%s: %v", msg, err)
+}
+
+// vlanRollbackTimeout bounds the switch calls that undo a failed CreateVLAN.
+const vlanRollbackTimeout = 10 * time.Second
+
+// setPortVLANs gives every port the VLAN tag. When one port fails, the ports
+// before it get back the tag they had, and the error names each port that
+// could not be put back.
+func setPortVLANs(ctx context.Context, client ovs.ClientInterface, ports []string, tag int64) error {
+	previous := make([]int64, 0, len(ports))
+	for _, portName := range ports {
+		var before int64
+		port, err := client.GetPort(ctx, portName)
+		if err == nil {
+			before = port.Tag
+			err = client.SetPortVLAN(ctx, portName, tag)
+		}
+		if err != nil {
+			msg := "failed to set VLAN on port " + portName
+			if kept := restorePortVLANs(ctx, client, ports[:len(previous)], previous); len(kept) > 0 {
+				msg += fmt.Sprintf(" (VLAN %d is still set on %s)", tag, strings.Join(kept, ", "))
+			}
+			if errors.Is(err, ovs.ErrPortNotFound) {
+				return status.Errorf(codes.NotFound, "%s: %v", msg, err)
+			}
+			return ovsCallError(msg, err)
+		}
+		previous = append(previous, before)
+	}
+	return nil
+}
+
+// restorePortVLANs sets each port back to its previous tag, last port first,
+// and returns the ports it could not set back.
+func restorePortVLANs(ctx context.Context, client ovs.ClientInterface, ports []string, previous []int64) []string {
+	// The request's end may be what failed the call.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), vlanRollbackTimeout)
+	defer cancel()
+
+	var kept []string
+	for i := len(ports) - 1; i >= 0; i-- {
+		if err := client.SetPortVLAN(ctx, ports[i], previous[i]); err != nil {
+			kept = append(kept, ports[i])
+		}
+	}
+	return kept
 }
 
 // Helper conversion functions
@@ -3226,6 +3641,9 @@ func (s *SDNService) CreateNetworkZone(
 	if req.GetConfig() == nil {
 		return nil, status.Error(codes.InvalidArgument, "zone config is required")
 	}
+	if err := sdnCheckZoneOffset(req.GetConfig()); err != nil {
+		return nil, err
+	}
 	cfg := sdnProtoToZoneConfig(req.GetConfig())
 	rec, restartRequired, err := s.zoneSvc.Create(ctx, cfg)
 	if err != nil {
@@ -3248,6 +3666,9 @@ func (s *SDNService) UpdateNetworkZone(
 	}
 	if req.GetName() == "" {
 		return nil, status.Error(codes.InvalidArgument, "zone name is required")
+	}
+	if err := sdnCheckZoneOffset(req.GetConfig()); err != nil {
+		return nil, err
 	}
 	var cfg zone.ZoneConfig
 	if req.GetConfig() != nil {
@@ -3310,7 +3731,17 @@ func (s *SDNService) ListNetworkZones(
 // Zone proto helpers (daemon-local copies; mirrors grpc.SDNGRPCService helpers)
 // =============================================================================
 
+// sdnCheckZoneOffset answers an offset above an environment block with
+// InvalidArgument and the offset as given.
+func sdnCheckZoneOffset(p *platformv1.NetworkZoneConfig) error {
+	if err := checkZoneOffset(uint64(p.GetOffset())); err != nil {
+		return status.Error(codes.InvalidArgument, err.Error())
+	}
+	return nil
+}
+
 // sdnProtoToZoneConfig converts a protobuf NetworkZoneConfig to a zone.ZoneConfig.
+// The caller has checked the offset with sdnCheckZoneOffset.
 func sdnProtoToZoneConfig(p *platformv1.NetworkZoneConfig) zone.ZoneConfig {
 	cfg := zone.ZoneConfig{
 		Name:            zone.Zone(p.GetName()),

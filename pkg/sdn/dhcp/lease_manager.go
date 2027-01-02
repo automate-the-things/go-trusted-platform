@@ -281,7 +281,11 @@ func (m *LeaseStore) Clear() {
 	if m.closed.Load() {
 		return
 	}
+	m.removeAll()
+}
 
+// removeAll drops every lease, whether or not the store is closed.
+func (m *LeaseStore) removeAll() {
 	m.leasesByIP.Range(func(key, value any) bool {
 		m.leasesByIP.Delete(key)
 		return true
@@ -295,8 +299,16 @@ func (m *LeaseStore) Clear() {
 // Close closes the lease store.
 func (m *LeaseStore) Close() error {
 	if m.closed.CompareAndSwap(false, true) {
-		m.Clear()
+		m.removeAll()
 		return nil
 	}
 	return ErrPluginClosed
+}
+
+// reopen lets a closed store take leases again. It starts empty.
+func (m *LeaseStore) reopen() {
+	if m.closed.Load() {
+		m.removeAll()
+		m.closed.Store(false)
+	}
 }

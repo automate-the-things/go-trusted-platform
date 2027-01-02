@@ -1,6 +1,6 @@
 # Zero-Touch Provisioning — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl provision`, `install`, `iso`, `pxe` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `platformctl provision`, `install`, `iso`, `pxe` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ---
@@ -62,6 +62,7 @@ current context.
 | `--server-url` | string | `""` | **yes** | Provisioning server URL |
 | `--ek-serial` | string | `""` | **yes** | Device EK serial number |
 | `--mac` | string | `""` | **yes** | Device MAC address |
+| `--ek-cert` | string | `""` | | File with the device's TPM EK certificate, PEM or DER |
 | `--eab-kid` | string | `""` | **yes** | EAB key ID |
 | `--eab-hmac` | string | `""` | **yes** | EAB HMAC key, unpadded base64url |
 | `--output` | string | `""` | **yes** | Path the config is written to, mode `0600` |
@@ -89,18 +90,33 @@ platformctl provision interactive \
 | `1` | Error |
 | `2` | The server answered `pending`: run `provision interactive` |
 
-`interactive` prints the session URL as text, not as a QR image, and polls every
-5 seconds until the session is fulfilled or `--timeout` passes.
+When the server opens a session, `interactive` prints, in this order:
+
+1. The session's URL as a QR code of block characters. The code holds the URL
+   and nothing else. It is left out on a terminal too narrow for it, about 45
+   columns for a usual URL.
+2. The URL as text. When the server has no public address configured, the URL
+   is on the host of `--server-url`.
+3. The EK serial and MAC address of the device, to compare with the session.
+
+It then polls `/api/v1/provisioning/sessions/<session-id>/poll` every 5 seconds
+until an operator fulfils the session or `--timeout` passes, and writes the
+configuration to `--output`. A failed poll is printed and repeated. An answer
+without a configuration is an error, and no file is written.
+
+The URL names the session on the REST API; it is not a web page. An operator
+fulfils the session with `platformctl provision session fulfill`
+([below](#provision-session)).
 
 **`--eab-hmac` is a credential on the command line.** It lands in shell history
 and in the process table. Expand it from a protected file or variable.
 
-**Limits of both commands.** They send no EK certificate, so a server with
-`provisioning.require-ek` on (the default) refuses them. They also read the
-answer without the REST envelope (`fetchNonce`, `sendConfigRequest`,
-`pkg/cli/commands/provision/helpers.go`), which the platform's REST routes add.
-A client of those routes must send `ek_cert` and read `payload`; the bodies are
-in [config-delivery.md](config-delivery.md#api-endpoints-rest).
+**A default server needs `--ek-cert`.** With `provisioning.require-ek` on (the
+default), a matched profile is delivered only to a device that presents its EK
+certificate. With it off, a profile that holds an EK certificate still needs it
+([config-delivery.md](config-delivery.md#ek-certificate-binding)). Without the
+flag the server answers these with 403. A file that holds no certificate is
+refused before the server is asked.
 
 ### `provision session`
 
@@ -133,11 +149,13 @@ Every flag, with type, default and meaning, is in
 | Verb | Purpose | Flags |
 |---|---|---|
 | `system` | Install a complete operating system | [§2.1](../installer/cli.md#21-platformctl-install-system) |
+| `configured-disk` | Print the target disk an installer configuration names; installs nothing | [§2.4](../installer/cli.md#24-platformctl-install-configured-disk) |
 | `uki` | Build a Unified Kernel Image | [§2.2](../installer/cli.md#22-platformctl-install-uki) |
 | `uki-rebuild` | Rebuild and re-sign the UKI after a kernel update | [§2.3](../installer/cli.md#23-platformctl-install-uki-rebuild) |
 
 ```bash
 platformctl install system --config /etc/platformd/install.yaml
+platformctl install configured-disk --config /etc/platformd/install.yaml
 platformctl install uki --kernel /boot/vmlinuz-lts --initramfs /boot/initramfs-lts \
     --cmdline "root=/dev/mapper/vg0-root ro" --output /boot/efi/EFI/BOOT/BOOTX64.EFI
 platformctl install uki-rebuild

@@ -42,5 +42,6 @@ export async function getClient(
     const { WailsPlatformClient: WailsClient } = await import('./wails-client.js');
     return new WailsClient();
   }
-  return new PlatformClient({ baseUrl: config?.baseUrl ?? '' });
+  // An unset baseUrl is left to the SDK's default: an empty one is refused.
+  return config?.baseUrl === undefined ? new PlatformClient() : new PlatformClient({ baseUrl: config.baseUrl });
 }

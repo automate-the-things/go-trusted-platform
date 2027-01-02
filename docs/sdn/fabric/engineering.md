@@ -1,6 +1,6 @@
 # Switch fabric — Engineering
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > The Go interface of the fabric manager and how to add a switch driver.
 
 ## Go interface
@@ -8,7 +8,7 @@
 The Go API of `pkg/sdn/fabric`.
 
 Package `github.com/jeremyhahn/go-trusted-platform/pkg/sdn/fabric`. A Go library: there is no network
-API for the fabric manager (see [README](architecture.md#status)).
+API for the fabric manager (see [Status](architecture.md#status)).
 
 ### Manager
 
@@ -148,14 +148,23 @@ Cisco Nexus driver, `pkg/sdn/fabric/nexus`, is the one to copy from.
 
 | File | Holds |
 |------|-------|
-| `driver.go` | Registration, the SSH connection and the `Driver` methods |
+| `driver.go` | Registration, the session over the transport and the `Driver` methods |
 | `commands.go` | Functions that return the NX-OS commands for one operation |
 | `parser.go` | Parsing of `show` output, so that a converged port is left alone |
 | `errors.go` | The driver's typed errors |
 
-It authenticates with the SSH key at `ssh-key-path` and accepts only a host
-key that is already pinned. Commands go through its `Executor` interface
+It opens no connection of its own: `Connect` gets a session from a transport
+of `pkg/switch/transport`, which both driver families share
+([switch/engineering.md](../../switch/engineering.md)). SSH authenticates with
+the key at `ssh-key-path` and accepts only a host key that is already pinned
+under the switch's `id`; a switch without a pin is not dialed. Commands go through its `Executor` interface
 (`Execute`, `ExecuteBatch`), which tests replace with `NewDriverWithExecutor`.
+
+`NewDriver` looks the switch's `transport` up and refuses an unknown name with
+`transport.ErrUnknownTransport`, as the fabric refuses an unknown vendor.
+`FabricConfig.Validate` does not look the name up: `gatewayd` reads the
+fabric's configuration too, and a lookup there would link an SSH client into
+it. Keep `pkg/sdn/fabric` free of an import of `pkg/switch/transport`.
 
 ### Step 1: Implement the interface
 
@@ -196,8 +205,8 @@ func (d *driver) DisablePort(ctx context.Context, port fabric.PortRef) error {
 
 | Method | What it must do |
 |--------|-----------------|
-| `Connect(ctx)` | Open the connection to `config.MgmtIP` |
-| `Close()` | Release it |
+| `Connect(ctx)` | Open a session to `config.MgmtIP` over a transport of `pkg/switch/transport`, with `config.ID` as `PinOwner`. A driver opens no connection of its own: `pkg/arch` `TestSwitchDrivers_OpenNoConnectionThemselves` refuses one |
+| `Close()` | Close the session |
 | `Ping(ctx)` | Report whether the connection is alive |
 | `EnsureVLAN(ctx, vlan, name)` | Create the VLAN if it does not exist |
 | `EnsureLAG(ctx, lag)` | Configure the link aggregation group with the members on this switch |
@@ -224,7 +233,7 @@ import _ "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/fabric/nexus"
 ```
 
 No binary in this repository does this today (see
-[README](architecture.md#status)). A vendor without a registered driver is
+[Status](architecture.md#status)). A vendor without a registered driver is
 `fabric.ErrDriverNotFound`.
 
 The registered name is the value of `vendor` in the configuration:

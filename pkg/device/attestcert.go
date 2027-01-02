@@ -435,7 +435,9 @@ func (r *AttestCertRecorder) commit(ctx context.Context, dev *entities.Device, r
 		return clearer.ClearAttestCert(ctx, dev.ID, dev.AttestCert)
 	}
 	dev.AttestCert = rec.CertificatePEM
-	return r.devices.Update(ctx, dev)
+	// Only the certificate is handed over, so whatever else changed since dev
+	// was read stays as it is.
+	return updateEnrolledDevice(ctx, r.devices, &entities.Device{ID: dev.ID, AttestCert: dev.AttestCert})
 }
 
 // auditAttempt emits the audit event for the attempt. An audit failure is

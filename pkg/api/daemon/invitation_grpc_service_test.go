@@ -152,10 +152,9 @@ func TestInvitationGRPCService_NilReturns(t *testing.T) {
 // =============================================================================
 
 func TestInvitationGRPCService_WithService_Create(t *testing.T) {
-	logger := logging.DefaultLogger()
 	inv := newTestInvitation()
 	fake := &fakeInvitationServicer{createResult: inv}
-	svc := NewInvitationGRPCService(logger, fake)
+	svc := newTestInvitationService(fake)
 
 	resp, err := svc.CreateInvitation(operatorContext(), &platformv1.CreateInvitationRequest{
 		TenantId:         "tenant-1",
@@ -182,9 +181,8 @@ func TestInvitationGRPCService_WithService_Create(t *testing.T) {
 }
 
 func TestInvitationGRPCService_WithService_NilRequestRejected(t *testing.T) {
-	logger := logging.DefaultLogger()
 	fake := &fakeInvitationServicer{}
-	svc := NewInvitationGRPCService(logger, fake)
+	svc := newTestInvitationService(fake)
 	ctx := operatorContext()
 
 	calls := []func() error{
@@ -211,7 +209,7 @@ func TestInvitationGRPCService_WithService_NilRequestRejected(t *testing.T) {
 
 func TestInvitationGRPCService_WithService_GetByID(t *testing.T) {
 	fake := &fakeInvitationServicer{getByIDResult: newTestInvitation()}
-	svc := NewInvitationGRPCService(logging.DefaultLogger(), fake)
+	svc := newTestInvitationService(fake)
 
 	resp, err := svc.GetInvitation(operatorContext(), &platformv1.GetInvitationRequest{InvitationId: 42})
 	if err != nil {
@@ -225,7 +223,7 @@ func TestInvitationGRPCService_WithService_GetByID(t *testing.T) {
 func TestInvitationGRPCService_WithService_GetByID_Error(t *testing.T) {
 	sentinel := errors.New("nope")
 	fake := &fakeInvitationServicer{getByIDErr: sentinel}
-	svc := NewInvitationGRPCService(logging.DefaultLogger(), fake)
+	svc := newTestInvitationService(fake)
 
 	_, err := svc.GetInvitation(operatorContext(), &platformv1.GetInvitationRequest{InvitationId: 1})
 	assertInvitationStatus(t, err, codes.Internal, sentinel.Error())
@@ -233,11 +231,12 @@ func TestInvitationGRPCService_WithService_GetByID_Error(t *testing.T) {
 
 // TestInvitationGRPCService_GetInvitation_CallerTenantEnforced pins the
 // own-tenant rule on GetInvitation by id (#2056): a caller bound to another
-// tenant is refused, a same-tenant or operator caller is served, and an
+// tenant is refused, a same-tenant caller and the operator of the system tenant
+// are served, and an
 // unbound caller without peer credentials is refused (#2536).
 func TestInvitationGRPCService_GetInvitation_CallerTenantEnforced(t *testing.T) {
 	fake := &fakeInvitationServicer{getByIDResult: newTestInvitation()}
-	svc := NewInvitationGRPCService(logging.DefaultLogger(), fake)
+	svc := newTestInvitationService(fake)
 	req := &platformv1.GetInvitationRequest{InvitationId: 42}
 
 	resp, err := svc.GetInvitation(tokenCallerContext("tenant-a"), req)
@@ -296,7 +295,7 @@ func TestInvitationGRPCService_ReadsOmitToken(t *testing.T) {
 		listResult:    []*entities.Invitation{owner, member, admin},
 		createResult:  newTestInvitation(),
 	}
-	svc := NewInvitationGRPCService(logging.DefaultLogger(), fake)
+	svc := newTestInvitationService(fake)
 	reader := tokenCallerContext("tenant-1")
 
 	got, err := svc.GetInvitation(reader, &platformv1.GetInvitationRequest{InvitationId: owner.ID})
@@ -328,7 +327,7 @@ func TestInvitationGRPCService_ReadsOmitToken(t *testing.T) {
 
 func TestInvitationGRPCService_WithService_GetByToken(t *testing.T) {
 	fake := &fakeInvitationServicer{getByTokenResult: newTestInvitation()}
-	svc := NewInvitationGRPCService(logging.DefaultLogger(), fake)
+	svc := newTestInvitationService(fake)
 
 	resp, err := svc.GetInvitationByToken(operatorContext(), &platformv1.GetInvitationByTokenRequest{Token: "tok-1"})
 	if err != nil {
@@ -342,7 +341,7 @@ func TestInvitationGRPCService_WithService_GetByToken(t *testing.T) {
 func TestInvitationGRPCService_WithService_GetByToken_Error(t *testing.T) {
 	sentinel := errors.New("nope")
 	fake := &fakeInvitationServicer{getByTokenErr: sentinel}
-	svc := NewInvitationGRPCService(logging.DefaultLogger(), fake)
+	svc := newTestInvitationService(fake)
 
 	_, err := svc.GetInvitationByToken(operatorContext(), &platformv1.GetInvitationByTokenRequest{Token: "x"})
 	assertInvitationStatus(t, err, codes.Internal, sentinel.Error())
@@ -355,7 +354,7 @@ func TestInvitationGRPCService_WithService_List(t *testing.T) {
 	accepted.Email = "bob@example.com"
 	accepted.Status = entities.InvitationStatusAccepted
 	fake := &fakeInvitationServicer{listResult: []*entities.Invitation{pending, accepted}}
-	svc := NewInvitationGRPCService(logging.DefaultLogger(), fake)
+	svc := newTestInvitationService(fake)
 	ctx := operatorContext()
 
 	// All
@@ -412,7 +411,7 @@ func TestInvitationGRPCService_CallerTenantEnforced(t *testing.T) {
 		createResult: newTestInvitation(),
 		listResult:   []*entities.Invitation{newTestInvitation()},
 	}
-	svc := NewInvitationGRPCService(logging.DefaultLogger(), fake)
+	svc := newTestInvitationService(fake)
 	tenantA := tokenCallerContext("tenant-a")
 
 	_, err := svc.CreateInvitation(tenantA, &platformv1.CreateInvitationRequest{
@@ -450,15 +449,15 @@ func TestInvitationGRPCService_CallerTenantEnforced(t *testing.T) {
 func TestInvitationGRPCService_WithService_List_Error(t *testing.T) {
 	sentinel := errors.New("db gone")
 	fake := &fakeInvitationServicer{listErr: sentinel}
-	svc := NewInvitationGRPCService(logging.DefaultLogger(), fake)
+	svc := newTestInvitationService(fake)
 
-	_, err := svc.ListInvitations(operatorContext(), &platformv1.ListInvitationsRequest{TenantId: "t"})
+	_, err := svc.ListInvitations(operatorContext(), &platformv1.ListInvitationsRequest{TenantId: "tenant-1"})
 	assertInvitationStatus(t, err, codes.Internal, sentinel.Error())
 }
 
 func TestInvitationGRPCService_WithService_Revoke(t *testing.T) {
 	fake := &fakeInvitationServicer{}
-	svc := NewInvitationGRPCService(logging.DefaultLogger(), fake)
+	svc := newTestInvitationService(fake)
 
 	resp, err := svc.RevokeInvitation(operatorContext(), &platformv1.RevokeInvitationRequest{InvitationId: 42, RevokerId: 99})
 	if err != nil {
@@ -475,7 +474,7 @@ func TestInvitationGRPCService_WithService_Revoke(t *testing.T) {
 func TestInvitationGRPCService_WithService_Revoke_Error(t *testing.T) {
 	sentinel := errors.New("nope")
 	fake := &fakeInvitationServicer{revokeReturned: sentinel}
-	svc := NewInvitationGRPCService(logging.DefaultLogger(), fake)
+	svc := newTestInvitationService(fake)
 
 	_, err := svc.RevokeInvitation(operatorContext(), &platformv1.RevokeInvitationRequest{InvitationId: 1, RevokerId: 2})
 	assertInvitationStatus(t, err, codes.Internal, sentinel.Error())
@@ -487,7 +486,7 @@ func TestInvitationGRPCService_WithService_Accept(t *testing.T) {
 	inv.Status = entities.InvitationStatusAccepted
 	inv.AcceptedAt = &now
 	fake := &fakeInvitationServicer{getByTokenResult: inv}
-	svc := NewInvitationGRPCService(logging.DefaultLogger(), fake)
+	svc := newTestInvitationService(fake)
 
 	resp, err := svc.AcceptInvitation(operatorContext(), &platformv1.AcceptInvitationRequest{Token: "tok-1", UserId: 7})
 	if err != nil {
@@ -504,7 +503,7 @@ func TestInvitationGRPCService_WithService_Accept(t *testing.T) {
 func TestInvitationGRPCService_WithService_Accept_Error(t *testing.T) {
 	sentinel := errors.New("expired")
 	fake := &fakeInvitationServicer{acceptReturned: sentinel}
-	svc := NewInvitationGRPCService(logging.DefaultLogger(), fake)
+	svc := newTestInvitationService(fake)
 
 	_, err := svc.AcceptInvitation(operatorContext(), &platformv1.AcceptInvitationRequest{Token: "t", UserId: 1})
 	assertInvitationStatus(t, err, codes.Internal, sentinel.Error())
@@ -512,7 +511,7 @@ func TestInvitationGRPCService_WithService_Accept_Error(t *testing.T) {
 
 func TestInvitationGRPCService_WithService_Accept_ReadbackFailure(t *testing.T) {
 	fake := &fakeInvitationServicer{getByTokenErr: errors.New("disk")}
-	svc := NewInvitationGRPCService(logging.DefaultLogger(), fake)
+	svc := newTestInvitationService(fake)
 
 	resp, err := svc.AcceptInvitation(operatorContext(), &platformv1.AcceptInvitationRequest{Token: "tok-1", UserId: 7})
 	if err != nil {
@@ -528,7 +527,7 @@ func TestInvitationGRPCService_WithService_Accept_ReadbackFailure(t *testing.T) 
 
 func TestInvitationGRPCService_WithService_Delete(t *testing.T) {
 	fake := &fakeInvitationServicer{}
-	svc := NewInvitationGRPCService(logging.DefaultLogger(), fake)
+	svc := newTestInvitationService(fake)
 
 	resp, err := svc.DeleteInvitation(operatorContext(), &platformv1.DeleteInvitationRequest{InvitationId: 42})
 	if err != nil {
@@ -545,7 +544,7 @@ func TestInvitationGRPCService_WithService_Delete(t *testing.T) {
 func TestInvitationGRPCService_WithService_Delete_Error(t *testing.T) {
 	sentinel := errors.New("nope")
 	fake := &fakeInvitationServicer{deleteReturned: sentinel}
-	svc := NewInvitationGRPCService(logging.DefaultLogger(), fake)
+	svc := newTestInvitationService(fake)
 
 	_, err := svc.DeleteInvitation(operatorContext(), &platformv1.DeleteInvitationRequest{InvitationId: 1})
 	assertInvitationStatus(t, err, codes.Internal, sentinel.Error())
@@ -641,7 +640,7 @@ func TestInvitationGRPCService_ServiceErrorsKeepTheirClass(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			fake := &fakeInvitationServicer{getByIDErr: c.err}
-			svc := NewInvitationGRPCService(logging.DefaultLogger(), fake)
+			svc := newTestInvitationService(fake)
 
 			_, err := svc.GetInvitation(operatorContext(), &platformv1.GetInvitationRequest{InvitationId: 7})
 			assertInvitationStatus(t, err, c.want, c.err.Error())

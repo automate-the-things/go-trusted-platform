@@ -72,7 +72,7 @@ func TestWebserviceDeviceAttest_Challenge_RoundTrip(t *testing.T) {
 
 	issueFor := func(t *testing.T, ctx context.Context, id string) wsdevice.AttestChallengeResponse {
 		t.Helper()
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/"+id+"/attest/challenge", nil)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices/"+id+"/attest/challenge", nil)
 		req = mux.SetURLVars(req.WithContext(ctx), map[string]string{"id": id})
 		w := httptest.NewRecorder()
 		ch.HandleIssueAttestationChallenge(w, req)
@@ -94,7 +94,7 @@ func TestWebserviceDeviceAttest_Challenge_RoundTrip(t *testing.T) {
 		t.Helper()
 		raw, err := json.Marshal(body)
 		require.NoError(t, err)
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/"+deviceID+"/attest",
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices/"+deviceID+"/attest",
 			strings.NewReader(string(raw)))
 		req.Header.Set("Content-Type", "application/json")
 		req = mux.SetURLVars(req.WithContext(ctx), map[string]string{"id": deviceID})
@@ -164,7 +164,7 @@ func TestWebserviceDeviceAttest_Challenge_RoundTrip(t *testing.T) {
 
 	t.Run("an unknown device is 404 and gets no challenge", func(t *testing.T) {
 		unknown := itoa(f.device.ID + 1000)
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/"+unknown+"/attest/challenge", nil)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices/"+unknown+"/attest/challenge", nil)
 		req = mux.SetURLVars(req.WithContext(tenantA), map[string]string{"id": unknown})
 		w := httptest.NewRecorder()
 		ch.HandleIssueAttestationChallenge(w, req)

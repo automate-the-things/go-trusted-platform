@@ -21,6 +21,8 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestValidateBinary(t *testing.T) {
@@ -277,4 +279,27 @@ func containsSubstring(s, substr string) bool {
 		}
 	}
 	return false
+}
+
+func TestValidateBinary_NotFound(t *testing.T) {
+	err := validateBinary("/nonexistent/binary", elf.EM_X86_64)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "binary not found")
+}
+
+func TestValidateBinary_NotRegularFile(t *testing.T) {
+	tmpDir := t.TempDir()
+	err := validateBinary(tmpDir, elf.EM_X86_64)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not a regular file")
+}
+
+func TestValidateBinary_NotELF(t *testing.T) {
+	tmpDir := t.TempDir()
+	fakeBinary := filepath.Join(tmpDir, "not-elf")
+	require.NoError(t, os.WriteFile(fakeBinary, []byte("this is not an ELF binary"), 0755))
+
+	err := validateBinary(fakeBinary, elf.EM_X86_64)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not a valid ELF binary")
 }

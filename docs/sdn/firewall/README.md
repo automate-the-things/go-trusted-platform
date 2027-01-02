@@ -1,6 +1,6 @@
 # Stateful Firewall
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > The OVS-native stateful firewall and NAT of the SDN gateway.
 
 OVS-native stateful firewall and NAT for the trusted-platform SDN gateway.
