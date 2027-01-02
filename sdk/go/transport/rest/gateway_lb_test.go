@@ -107,6 +107,39 @@ func TestLBVIPRoutes_ResolveToTheServedDaemonRoutes(t *testing.T) {
 	}
 }
 
+func TestLBVIPItemRoute_IPv6(t *testing.T) {
+	const item = "/api/v1/sdn/gateway/lb/vips/tcp/2001:db8::10/443"
+	cases := []struct {
+		name       string
+		method     string
+		req, reply proto.Message
+		wantMethod string
+		wantPath   string
+	}{
+		{"GetVIP", platformv1.GatewayService_GetVIP_FullMethodName,
+			&platformv1.GetVIPRequest{Protocol: "tcp", Address: "2001:db8::10", Port: 443},
+			&platformv1.GetVIPResponse{}, http.MethodGet, item},
+		{"RemoveVIP", platformv1.GatewayService_RemoveVIP_FullMethodName,
+			&platformv1.RemoveVIPRequest{Protocol: "tcp", Address: "2001:db8::10", Port: 443},
+			&platformv1.RemoveVIPResponse{}, http.MethodDelete, item},
+		{"SetVIPBackends", platformv1.GatewayService_SetVIPBackends_FullMethodName,
+			&platformv1.SetVIPBackendsRequest{Protocol: "tcp", Address: "2001:db8::10", Port: 443,
+				Backends: []*platformv1.VIPBackend{{Address: "2001:db8:2::5", Port: 8443}}},
+			&platformv1.SetVIPBackendsResponse{}, http.MethodPut, item + "/backends"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a, seen := lbServer(t)
+			if err := a.Connection().Invoke(context.Background(), tc.method, tc.req, tc.reply); err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			if seen.method != tc.wantMethod || seen.path != tc.wantPath {
+				t.Errorf("%s sent %s %s, want %s %s", tc.name, seen.method, seen.path, tc.wantMethod, tc.wantPath)
+			}
+		})
+	}
+}
+
 func TestAddVIP_SendsTheFlatVIPDocument(t *testing.T) {
 	a, seen := lbServer(t)
 	req := &platformv1.AddVIPRequest{Vip: &platformv1.VIPConfig{

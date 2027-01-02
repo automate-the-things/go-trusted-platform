@@ -18,7 +18,11 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	regsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/registry"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 // TestConvertInspectDomainResponse_OSAndArchitecture checks that inspect's
@@ -445,4 +449,70 @@ func TestPrintInspectTable_EncryptionWithPartialInfo(t *testing.T) {
 	if err != nil {
 		t.Errorf("unexpected error: %v", err)
 	}
+}
+
+func TestRunInspect_ConvertsTheArtifactDetail(t *testing.T) {
+	srv := &fakeRegistryServer{inspectResp: &platformv1.InspectArtifactResponse{
+		Detail: &platformv1.ArtifactDetail{
+			Artifact: &platformv1.Artifact{
+				Digest: "sha256:insp", Os: "linux", Architecture: "riscv64",
+				Manifest: &platformv1.ArtifactManifest{
+					MediaType:    "application/vnd.oci.image.manifest.v1+json",
+					ConfigDigest: "sha256:cfg",
+					Size:         512,
+					Layers:       []*platformv1.ArtifactLayer{{Digest: "sha256:l1", Size: 100, MediaType: "layer"}},
+				},
+			},
+			Signatures: []*platformv1.ArtifactSignature{{
+				Signer: "release-bot", KeyId: "sig-key", Algorithm: "ecdsa-p256",
+				SignedAt: timestamppb.New(timestamppb.Now().AsTime()),
+			}},
+		},
+	}}
+	newFlags := startRegistryServer(t, srv)
+	digest := "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+	var err error
+	out := captureRegistryStdout(t, func() {
+		err = runInspect(newFlags(cli.OutputFormatJSON), "app@"+digest, true, true, false, false)
+	})
+	require.NoError(t, err)
+
+	req := srv.received().inspectReq
+	require.NotNil(t, req)
+	assert.Equal(t, digest, req.GetDigest())
+	assert.Empty(t, req.GetReference())
+	assert.True(t, req.GetIncludeSignatures())
+
+	manifest, ok := decodeRegistryJSON(t, out)["manifest"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "sha256:insp", manifest["digest"])
+	assert.Equal(t, "riscv64", manifest["architecture"])
+	assert.Equal(t, "application/vnd.oci.image.manifest.v1+json", manifest["media_type"])
+	config := manifest["config"].(map[string]any)
+	assert.Equal(t, "sha256:cfg", config["digest"])
+	layers := manifest["layers"].([]any)
+	require.Len(t, layers, 1)
+	assert.Equal(t, "sha256:l1", layers[0].(map[string]any)["digest"])
+	signature := manifest["signature"].(map[string]any)
+	assert.Equal(t, "release-bot", signature["signed_by"])
+	assert.Equal(t, "sig-key", signature["key_id"])
+	assert.Equal(t, true, signature["valid"])
+}
+
+func TestRunInspect_TableOutput(t *testing.T) {
+	srv := &fakeRegistryServer{inspectResp: &platformv1.InspectArtifactResponse{
+		Detail: &platformv1.ArtifactDetail{Artifact: &platformv1.Artifact{Digest: "sha256:tableinspect"}},
+	}}
+	newFlags := startRegistryServer(t, srv)
+
+	var err error
+	out := captureRegistryStdout(t, func() {
+		err = runInspect(newFlags(cli.OutputFormatTable), "team/app:v1", false, false, false, false)
+	})
+	require.NoError(t, err)
+	assert.Contains(t, out, "sha256:tableinspect")
+	req := srv.received().inspectReq
+	assert.Equal(t, "team/app", req.GetRepository())
+	assert.Equal(t, "v1", req.GetReference())
 }

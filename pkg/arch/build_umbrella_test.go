@@ -11,9 +11,8 @@ import (
 )
 
 // The cloud umbrellas WITH_AWS, WITH_GCP and WITH_AZURE follow the handbook
-// convention software/conventions/build-tags.md (owner ruling 683 (1)):
-// unset by default, 1 turns every service toggle of the provider on, 0 forces
-// every one off over the individual toggles, and left unset the individual
+// convention software/conventions/build-tags.md: unset by default, 1 turns
+// every service toggle of the provider on, 0 forces every one off over the individual toggles, and left unset the individual
 // toggles decide.
 
 // cloudUmbrella names a provider umbrella, its service toggles and the build
@@ -85,7 +84,7 @@ func TestBuildUmbrellaCloudProviders(t *testing.T) {
 	}
 
 	defaults := printBuildTags(t)
-	for _, base := range []string{"iam", "rest", "quic", "mcp", "cluster", "gms_pure_go", "opa"} {
+	for _, base := range []string{"iam", "rest", "quic", "mcp", "gms_pure_go", "opa"} {
 		require.Contains(t, defaults, base, "default build")
 	}
 	for _, p := range cloudUmbrellas {
@@ -157,9 +156,10 @@ func TestBuildUmbrellaCloudProviders(t *testing.T) {
 
 // TestBuildTagsStorageBackends drives each storage toggle alone: it adds its
 // own tag and objstore, and with every backend off neither is there.
-// WITH_OBJSTORE_MINIO is gone (company ruling 2209), so setting it adds no
-// tag and does not turn objstore on.
+// WITH_OBJSTORE_MINIO is gone, so setting it adds no tag and does not turn
+// objstore on.
 func TestBuildTagsStorageBackends(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("make"); err != nil {
 		t.Skip("make is not on PATH")
 	}

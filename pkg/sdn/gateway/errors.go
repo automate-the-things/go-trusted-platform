@@ -339,6 +339,42 @@ type ErrBGPOperationFailed struct {
 	Cause     error
 }
 
+// ErrBGPNotConfigured is returned by the BGP verbs of a gateway whose
+// configuration has no bgp: section. No retry helps until one is added.
+type ErrBGPNotConfigured struct{}
+
+func (e *ErrBGPNotConfigured) Error() string {
+	return "BGP is not configured on this gateway"
+}
+
+// ErrBGPSpeakerStopped is returned by the BGP verbs of a gateway that has a
+// bgp: section and whose speaker is not running.
+type ErrBGPSpeakerStopped struct {
+	// Reason is why the speaker is down, when the transit service knows.
+	Reason string
+}
+
+func (e *ErrBGPSpeakerStopped) Error() string {
+	if e.Reason != "" {
+		return "the configured BGP speaker is not running: " + e.Reason
+	}
+	return "the configured BGP speaker is not running"
+}
+
+// ErrBGPPrefixReserved refuses a BGP verb on a prefix the anycast service
+// owns: only its originator, gated on attestation and permit, may announce or
+// withdraw it.
+type ErrBGPPrefixReserved struct {
+	// Prefix is the prefix the caller named.
+	Prefix string
+	// Anycast is the configured anycast prefix it conflicts with.
+	Anycast string
+}
+
+func (e *ErrBGPPrefixReserved) Error() string {
+	return "prefix " + e.Prefix + " is reserved: the anycast service owns " + e.Anycast
+}
+
 func (e *ErrBGPOperationFailed) Error() string {
 	if e.Cause != nil {
 		return fmt.Sprintf("BGP operation %q failed: %v", e.Operation, e.Cause)

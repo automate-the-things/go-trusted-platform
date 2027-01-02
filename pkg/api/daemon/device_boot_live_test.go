@@ -69,7 +69,7 @@ var errBindingCaptured = errors.New("binding captured")
 // verifier does once its quote verifies.
 type liveBootAttestor struct{}
 
-func (liveBootAttestor) AttestDevice(context.Context, *platformv1.AttestDeviceRequest) (*platformv1.AttestDeviceResponse, error) {
+func (liveBootAttestor) AttestBootDevice(context.Context, *platformv1.AttestDeviceRequest, []byte) (*platformv1.AttestDeviceResponse, error) {
 	return &platformv1.AttestDeviceResponse{DeviceId: liveBootDeviceID, Verified: true}, nil
 }
 
@@ -215,7 +215,7 @@ func assertLiveBoot(t *testing.T, pki gatePKI, dial liveDial) {
 		})
 		assert.Equal(t, codes.PermissionDenied, status.Code(err), "err = %v", err)
 	})
-	// Owner ruling 369 d: at most one boot delivery per TLS connection.
+	// At most one boot delivery per TLS connection.
 	t.Run("a second delivery on one connection is refused", func(t *testing.T) {
 		client := dial(t)
 		_, err := client.BootDelivery(context.Background(), quoteLive)

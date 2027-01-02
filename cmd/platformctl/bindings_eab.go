@@ -16,8 +16,10 @@ package main
 import (
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strconv"
+	"strings"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
@@ -34,50 +36,42 @@ func NewEABBinding(logger *slog.Logger, conn *ConnectionBinding) *EABBinding {
 	return &EABBinding{logger: logger, conn: conn}
 }
 
-// EABCapability says whether the desktop view enables one EAB operation and,
-// when it does not, why. Enabled follows whether the connection and its EAB
-// client exist; the desktop has no capabilities client, so the server's
-// per-operation answer (not-configured, blocked) is not read here and a
-// server-side refusal appears when the call is made. Op carries the
-// operation names the web page's capability gate uses.
+// EABCapability is one EAB operation the connected server lists, as the
+// desktop view shows it: Enabled when the server serves it, else Reason says
+// why not. Op is the operation's name in the server's list,
+// "METHOD /path/template".
 type EABCapability struct {
 	Op      string `json:"op"`
 	Enabled bool   `json:"enabled"`
 	Reason  string `json:"reason,omitempty"`
 }
 
-// eabOps are the EAB operations the desktop view offers, by capability name.
-var eabOps = []string{
-	"GET /api/v1/eab/credentials",
-	"POST /api/v1/eab/credentials",
-	"GET /api/v1/eab/credentials/{id:[0-9]+}",
-	"POST /api/v1/eab/credentials/{id:[0-9]+}/revoke",
-	"DELETE /api/v1/eab/credentials/{id:[0-9]+}",
-	"GET /api/v1/eab/credentials/key/{key}",
-	"POST /api/v1/eab/credentials/validate",
-	"GET /api/v1/eab/credentials/{id:[0-9]+}/qrcode",
-	"GET /api/v1/eab/credentials/{id:[0-9]+}/url",
-	"POST /api/v1/eab/credentials/{id:[0-9]+}/used",
-	"POST /api/v1/eab/credentials/cleanup",
-}
+// eabRoutePrefix starts the path of every EAB operation in the server's list.
+const eabRoutePrefix = "/api/v1/eab/"
 
-// Capabilities reports, per EAB operation, the connection-level gate: every
-// operation is enabled when the connection and its EAB client exist, and
-// refused with that error (no connection, or no EAB service on it) when
-// they do not. The desktop has no capabilities client, so the server's
-// per-operation answer (not-configured, blocked) is not read here; a
-// server-side refusal appears when the call is made.
-func (b *EABBinding) Capabilities() []EABCapability {
-	_, err := b.eabClient()
-	caps := make([]EABCapability, 0, len(eabOps))
-	for _, op := range eabOps {
-		c := EABCapability{Op: op, Enabled: err == nil}
-		if err != nil {
-			c.Reason = err.Error()
-		}
-		caps = append(caps, c)
+// Capabilities returns the EAB operations the connected server lists, each
+// with whether it is enabled and the server's reason when it is not. An
+// operation the server does not list is absent, and the view does not offer
+// it. An error means the list could not be read, so the view offers nothing:
+// there is no connection, the server refused, or the connection is not REST,
+// the one transport that carries the list.
+func (b *EABBinding) Capabilities() ([]EABCapability, error) {
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		return nil, err
 	}
-	return caps
+	listed, err := (*cl).Capabilities(b.conn.ctx)
+	if err != nil {
+		return nil, fmt.Errorf("platformctl: list the EAB operations: %w", err)
+	}
+	caps := []EABCapability{}
+	for _, c := range listed {
+		if _, path, ok := strings.Cut(c.Op, " "); !ok || !strings.HasPrefix(path, eabRoutePrefix) {
+			continue
+		}
+		caps = append(caps, EABCapability{Op: c.Op, Enabled: c.Enabled, Reason: c.Reason})
+	}
+	return caps, nil
 }
 
 // eabClient returns the connection's EAB service client, or an error when

@@ -64,7 +64,7 @@ func (f *fakeUplinkManager) EnsureUplink(_ context.Context, cfg tunnel.UplinkCon
 	return nil
 }
 
-func (f *fakeUplinkManager) Close() error {
+func (f *fakeUplinkManager) Close(context.Context) error {
 	f.closed++
 	f.log.add("uplinks-closed")
 	return nil

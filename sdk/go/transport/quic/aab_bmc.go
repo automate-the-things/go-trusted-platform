@@ -44,6 +44,7 @@ var bmcSubOpcodes = map[string]byte{
 	platformv1.BMCService_VirtualMediaStatus_FullMethodName:    quicwire.BMCSubVirtualMediaStatus,
 	platformv1.BMCService_GetSensors_FullMethodName:            quicwire.BMCSubGetSensors,
 	platformv1.BMCService_GetSystemInfo_FullMethodName:         quicwire.BMCSubGetSystemInfo,
+	platformv1.BMCService_DiscoverMACs_FullMethodName:          quicwire.BMCSubDiscoverMACs,
 	platformv1.BMCService_Provision_FullMethodName:             quicwire.BMCSubProvision,
 	platformv1.BMCService_ProvisionStatus_FullMethodName:       quicwire.BMCSubProvisionStatus,
 	platformv1.BMCService_GetWebCertificate_FullMethodName:     quicwire.BMCSubGetWebCertificate,

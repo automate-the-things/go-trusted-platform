@@ -27,6 +27,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil/publicnames"
 )
 
 // initOnlyRouteGoldenPath records every route the platform serves before it
@@ -68,11 +70,15 @@ var initOnlyProbes = map[string]initOnlyProbe{
 // its Unix socket, answer 200 to every listed method and path from the right
 // handler (seen by the service it calls and its read of the platform state), answer 405 to a method a path does
 // not list, and answer 404 to an unlisted path.
-// Edit the golden by hand; there is no -update flag.
+// make update-public-surface rewrites the golden; review the diff. After the
+// freeze it is also compared with the golden of the last release.
 //
 // Public surface guard: rest-init-route-golden.
 func TestInitOnlyServer_EveryRouteStillExists(t *testing.T) {
 	built := rest.InitRouteLines()
+	if publicnames.Updating() {
+		require.NoError(t, os.WriteFile(initOnlyRouteGoldenPath, testutil.RenderLines(built), 0o600))
+	}
 	added, removed := diffInitOnlyRouteGolden(t, built)
 	if len(removed) > 0 {
 		t.Errorf("%d pre-unseal route(s) are GONE from the init route table.\n"+
@@ -84,6 +90,7 @@ func TestInitOnlyServer_EveryRouteStillExists(t *testing.T) {
 			"Add these lines, and check each is safe to serve while sealed:\n  %s",
 			len(added), initOnlyRouteGoldenPath, strings.Join(added, "\n  "))
 	}
+	testutil.CheckReleasedGolden(t, "rest-init-route-golden", testutil.LineFacts, "pkg/api/daemon/"+initOnlyRouteGoldenPath)
 
 	dir, err := os.MkdirTemp("", "iors")
 	require.NoError(t, err)

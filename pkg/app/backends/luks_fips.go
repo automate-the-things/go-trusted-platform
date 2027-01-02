@@ -7,7 +7,6 @@
 package backends
 
 import (
-	"crypto/fips140"
 	"errors"
 	"fmt"
 	"strconv"
@@ -16,6 +15,18 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/fips"
 )
+
+// luksFIPSActive reports whether the shared FIPS keyslot policy is active for
+// the keyslots this daemon writes. The rule itself is fips.KeyslotPolicyActive.
+func luksFIPSActive() bool {
+	return fips.KeyslotPolicyActive()
+}
+
+// resolveLUKSKeyslotPolicy applies the shared FIPS keyslot policy to the KDF
+// and hash of a keyslot about to be written.
+func resolveLUKSKeyslotPolicy(kdfType, hash *string) error {
+	return fips.ResolveKeyslotPolicy(kdfType, hash)
+}
 
 // fipsAddKeyOptions builds AddKeyOptions with the platform's FIPS keyslot
 // policy already applied.
@@ -47,29 +58,6 @@ func fipsAddKeyOptions() (*luks2.AddKeyOptions, error) {
 func fipsRecoveryKeyPolicy(kdfType *string) error {
 	var noHash string
 	return resolveLUKSKeyslotPolicy(kdfType, &noHash)
-}
-
-// luksFIPSActive reports whether a keyslot this backend writes must use an
-// approved KDF: the kernel's FIPS indicator is set, or the Go cryptographic
-// module runs in FIPS 140-3 mode (GODEBUG=fips140=on or only). The second
-// holds on a host whose kernel is not in FIPS mode, and there the module
-// refuses Argon2 outright, so a keyslot left to go-luks2's argon2id default
-// fails to enroll at all.
-func luksFIPSActive() bool {
-	return fips.IsEnabled() || fips140.Enabled()
-}
-
-// resolveLUKSKeyslotPolicy applies fips.ResolveKeyslotPolicy, and in addition
-// selects PBKDF2 for an unset KDF when the Go cryptographic module is in FIPS
-// 140-3 mode. fips.IsEnabled reads only the kernel indicator, so without this a
-// fips140=only process on a non-FIPS kernel left the KDF to go-luks2's argon2id
-// default and every enrollment failed in CreateKDF. The hash is left to
-// go-luks2's PBKDF2 default, SHA-256, which is approved.
-func resolveLUKSKeyslotPolicy(kdfType, hash *string) error {
-	if fips140.Enabled() && *kdfType == "" {
-		*kdfType = fips.KDFPBKDF2
-	}
-	return fips.ResolveKeyslotPolicy(kdfType, hash)
 }
 
 // ErrLUKSRotationKDFNotApproved indicates ChangePassphrase refused, under the

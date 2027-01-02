@@ -34,6 +34,22 @@ func (e ErrVRFExhausted) Error() string {
 }
 
 // ErrVRFNotFound is returned when a tenant has no VRF record.
+// ErrContended is returned when other daemons changed the records in every
+// one of the attempts an operation makes. Nothing was changed for the tenant,
+// and a later call may succeed.
+type ErrContended struct {
+	// TenantID is the tenant the operation was for.
+	TenantID string
+	// Attempts is the number of attempts made.
+	Attempts int
+}
+
+// Error implements error.
+func (e ErrContended) Error() string {
+	return fmt.Sprintf("vrf: tenant %q: other daemons changed the records in each of %d attempts",
+		e.TenantID, e.Attempts)
+}
+
 type ErrVRFNotFound struct {
 	// TenantID is the tenant without a record.
 	TenantID string
@@ -58,6 +74,19 @@ type ErrRecord struct {
 // Error implements error.
 func (e ErrRecord) Error() string {
 	return fmt.Sprintf("vrf: stored record %d: %s", e.ID, e.Reason)
+}
+
+// ErrPageToken is returned when the store's client answers a list with a page
+// token it already returned. Following it would never end, and stopping there
+// would leave records out, whose numbers would then be handed out twice.
+type ErrPageToken struct {
+	// Token is the repeated page token.
+	Token string
+}
+
+// Error implements error.
+func (e ErrPageToken) Error() string {
+	return fmt.Sprintf("vrf: list repeated page token %q", e.Token)
 }
 
 // ErrTenantID is returned when a tenant id is empty.

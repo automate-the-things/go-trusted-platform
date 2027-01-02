@@ -105,9 +105,13 @@ The derived pools and `sdn.ipam.pools` are **seeds**, not runtime state. At
 control-plane startup (`sdn.environment` is required; without it seeding fails
 with `sdn.ErrEnvironmentRequired`) each pool is created if no pool of that name
 exists in the backend; an existing pool and its allocations are never mutated
-or deleted. An existing pool whose CIDR, gateway, range or reserved prefixes
-differ from the seed stops startup with `ErrSDNIPAMPoolDrift`
-(`poolDrift` in `pkg/app/sdn.go`). Removing a pool from configuration does not
+or deleted. When an existing pool's CIDR, gateway, range or reserved prefixes
+differ from the seed, seeding stops with `ErrSDNIPAMPoolDrift` (`poolDrift` in
+`pkg/app/sdn.go`). The daemon does not stop: it logs `SDN initialization
+deferred` with that error and keeps running, and its IPAM API then answers from
+an in-memory allocator that is empty at start, not from the backend. The
+backend's pools stay as they are. This lasts until the daemon starts with a seed
+that matches the stored pool. Removing a pool from configuration does not
 delete it from the backend. A changed `sdn.environment` therefore needs a fresh
 backend.
 
@@ -160,10 +164,13 @@ stored pool that has no `vrf`. No configuration key or API field sets it.
   answer for the platform's scope. Reach an allocation of another VRF by pool
   or by device (`GetAllocationsByPool`, `GetAllocationsByDevice`,
   `ReleaseByDeviceID`), and remove a reservation there with `UnreserveInPool`.
+- The gateway APIs (gRPC, REST, MCP and QUIC) release by address, so they
+  allocate from pools of the platform's scope only; for a pool of another VRF
+  they answer that the pool does not exist.
 - `UpdatePool` may move a pool to another VRF where nothing overlaps it, and
   only while none of its addresses is allocated or reserved
-  (`ipam.ErrPoolHasAllocations` otherwise). The move drops the records of its
-  released addresses.
+  (`ipam.ErrPoolHasAllocations` otherwise). The stored move drops the
+  records of its released addresses; a refused or failed one keeps them.
 
 Pool names and IDs stay unique across all VRFs.
 

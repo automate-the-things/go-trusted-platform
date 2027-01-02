@@ -24,6 +24,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"time"
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
@@ -31,6 +32,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/restwire"
@@ -118,20 +120,20 @@ func WriteSuccessStatus(w http.ResponseWriter, r *http.Request, writer response.
 // service" no matter which producer answered — and never has to
 // pattern-match operator-facing prose.
 func notConfiguredService(st *status.Status) (string, bool) {
+	metadata, ok := errorInfo(st, response.ReasonServiceNotConfigured)
+	return metadata["service"], ok
+}
+
+// errorInfo returns the metadata of the platform's google.rpc.ErrorInfo
+// detail with the given reason, if the status has one.
+func errorInfo(st *status.Status, reason string) (map[string]string, bool) {
 	for _, detail := range st.Details() {
 		info, ok := detail.(*errdetails.ErrorInfo)
-		if !ok {
-			continue
+		if ok && info.GetReason() == reason && info.GetDomain() == response.ErrorInfoDomain {
+			return info.GetMetadata(), true
 		}
-		if info.GetReason() != response.ReasonServiceNotConfigured {
-			continue
-		}
-		if info.GetDomain() != response.ErrorInfoDomain {
-			continue
-		}
-		return info.GetMetadata()["service"], true
 	}
-	return "", false
+	return nil, false
 }
 
 // writeServiceNotConfigured writes the canonical 503 for a surface that
@@ -188,6 +190,11 @@ func WriteError(w http.ResponseWriter, r *http.Request, writer response.HttpWrit
 	case codes.OK:
 		writer.Success200(w, r, nil)
 	case codes.InvalidArgument, codes.OutOfRange:
+		if metadata, gone := errorInfo(st, response.ReasonLogPositionGone); gone {
+			writer.Write(w, r, http.StatusBadRequest,
+				response.NewLogPositionGoneResponse(metadata[response.MetadataOldestPosition], err.Error()))
+			return
+		}
 		writer.Error400(w, r, err)
 	case codes.Unauthenticated:
 		writer.Error401(w, r, err)
@@ -276,6 +283,21 @@ func QueryBool(r *http.Request, name string) (bool, error) {
 		return false, &ErrInvalidQuery{Name: name, Value: v, Cause: err}
 	}
 	return parsed, nil
+}
+
+// QueryTime reads a query parameter and parses it as an RFC 3339 time.
+// Returns nil when the parameter is missing. An invalid value returns
+// ErrInvalidQuery.
+func QueryTime(r *http.Request, name string) (*timestamppb.Timestamp, error) {
+	v := r.URL.Query().Get(name)
+	if v == "" {
+		return nil, nil
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, v)
+	if err != nil {
+		return nil, &ErrInvalidQuery{Name: name, Value: v, Cause: err}
+	}
+	return timestamppb.New(parsed), nil
 }
 
 // IsProtoMessage reports whether v implements proto.Message — used by tests

@@ -166,6 +166,61 @@ func TestDetectorCheckConflictFromRequest(t *testing.T) {
 	}
 }
 
+// probe is the RFC 5227 probe another host sends for ip: a request whose
+// sender protocol address is unspecified.
+func probe(sender net.HardwareAddr, ip net.IP) *Packet {
+	return &Packet{
+		Operation:          OperationRequest,
+		SenderHardwareAddr: sender,
+		SenderProtocolAddr: net.IPv4zero,
+		TargetHardwareAddr: net.HardwareAddr(make([]byte, hardwareAddrLen)),
+		TargetProtocolAddr: ip,
+	}
+}
+
+// TestDetectorCheckConflictFromProbe covers two hosts that probe one address
+// at the same time: each sees the other's probe, and neither takes it.
+func TestDetectorCheckConflictFromProbe(t *testing.T) {
+	otherIP := net.IPv4(192, 0, 2, 99)
+	groupMAC := net.HardwareAddr{0x00, 0x00, 0x5e, 0x00, 0x01, 0x0a}
+	tests := map[string]struct {
+		packet   *Packet
+		opts     []DetectorOption
+		conflict bool
+	}{
+		"another host probes the address":       {packet: probe(responderMAC, probedIP), conflict: true},
+		"our own probe comes back":              {packet: probe(localMAC, probedIP)},
+		"another host probes another address":   {packet: probe(responderMAC, otherIP)},
+		"another host asks who has the address": {packet: &Packet{Operation: OperationRequest, SenderHardwareAddr: responderMAC, SenderProtocolAddr: otherIP, TargetProtocolAddr: probedIP}},
+		"a group member probes the shared address": {
+			packet: probe(responderMAC, probedIP),
+			opts:   []DetectorOption{WithSharedAddress(probedIP, groupMAC)},
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			session := &fakeSession{local: localMAC, replies: []*Packet{tc.packet}}
+			opts := append([]DetectorOption{WithProbeCount(1), WithProbeInterval(time.Millisecond)}, tc.opts...)
+			detector := NewDuplicateAddressDetector(&fakeTransport{session: session}, opts...)
+
+			err := detector.Check(context.Background(), "br-int", probedIP)
+			if !tc.conflict {
+				if err != nil {
+					t.Fatalf("expected no conflict, got %v", err)
+				}
+				return
+			}
+			var conflict *ConflictError
+			if !errors.As(err, &conflict) {
+				t.Fatalf("expected a *ConflictError, got %v", err)
+			}
+			if conflict.ResponderHardwareAddr.String() != responderMAC.String() {
+				t.Errorf("expected responder %s, got %s", responderMAC, conflict.ResponderHardwareAddr)
+			}
+		})
+	}
+}
+
 // TestDetectorCheckIgnoresOwnProbeEcho proves the guard does not report a
 // conflict against itself: AF_PACKET sockets see the frames they transmit.
 func TestDetectorCheckIgnoresOwnProbeEcho(t *testing.T) {
@@ -338,5 +393,55 @@ func TestDetectorCheckSharedAddressFromGroupMAC(t *testing.T) {
 	detector = NewDuplicateAddressDetector(&fakeTransport{session: session}, WithSharedAddress(nil, vmac), WithSharedAddress(probedIP, nil))
 	if detector.shared != nil {
 		t.Fatalf("nil declarations must be ignored")
+	}
+}
+
+// cancelOnSendSession cancels the probe's context as soon as the probe is
+// sent, so the detector's listen loop observes the cancellation before it
+// reads a single packet.
+type cancelOnSendSession struct {
+	cancel   context.CancelFunc
+	sent     int
+	received int
+}
+
+func (s *cancelOnSendSession) LocalHardwareAddr() net.HardwareAddr { return localMAC }
+
+func (s *cancelOnSendSession) SendProbe(net.IP) error {
+	s.sent++
+	s.cancel()
+	return nil
+}
+
+func (s *cancelOnSendSession) Receive(time.Time) (*Packet, error) {
+	s.received++
+	return nil, ErrProbeTimeout
+}
+
+func (s *cancelOnSendSession) Close() error { return nil }
+
+type cancelOnSendTransport struct {
+	session *cancelOnSendSession
+}
+
+func (tr *cancelOnSendTransport) Open(string) (ProbeSession, error) { return tr.session, nil }
+
+// TestDetectorCheckCancelledWhileListening asserts that a context cancelled
+// after a probe is on the wire stops the detector inside its listen window:
+// Check returns context.Canceled, sends no further probe and reads nothing.
+func TestDetectorCheckCancelledWhileListening(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	session := &cancelOnSendSession{cancel: cancel}
+	detector := NewDuplicateAddressDetector(&cancelOnSendTransport{session: session})
+
+	if err := detector.Check(ctx, "br-int", probedIP); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if session.sent != 1 {
+		t.Errorf("expected exactly one probe before cancellation, got %d", session.sent)
+	}
+	if session.received != 0 {
+		t.Errorf("expected no receive after cancellation, got %d", session.received)
 	}
 }

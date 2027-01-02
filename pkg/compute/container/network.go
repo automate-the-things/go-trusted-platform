@@ -23,6 +23,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
 )
 
 // Protocol constants for OpenFlow rules.
@@ -46,6 +48,10 @@ const (
 	SecurityFlowTable    = 10
 	SecurityBasePriority = 200
 )
+
+// defaultPortNamePrefix begins the OVS port name of a container when the
+// configuration names no prefix.
+const defaultPortNamePrefix = "ctr-"
 
 // Security group rule direction constants.
 const (
@@ -99,7 +105,7 @@ func (c *NetworkManagerConfig) Validate() error {
 	}
 
 	if c.PortNamePrefix == "" {
-		c.PortNamePrefix = "ctr-"
+		c.PortNamePrefix = defaultPortNamePrefix
 	}
 
 	if c.ConnectionTimeout <= 0 {
@@ -112,7 +118,7 @@ func (c *NetworkManagerConfig) Validate() error {
 // GetPortPrefix returns the port name prefix with default fallback.
 func (c *NetworkManagerConfig) GetPortPrefix() string {
 	if c.PortNamePrefix == "" {
-		return "ctr-"
+		return defaultPortNamePrefix
 	}
 	return c.PortNamePrefix
 }
@@ -388,6 +394,20 @@ func (m *InternalOpenFlowMatch) ToMatchString() string {
 	if m.InPort > 0 {
 		parts = append(parts, fmt.Sprintf("in_port=%d", m.InPort))
 	}
+	parts = append(parts, m.fieldParts()...)
+	if m.VLANID > 0 {
+		parts = append(parts, fmt.Sprintf("dl_vlan=%d", m.VLANID))
+	}
+
+	return strings.Join(parts, ",")
+}
+
+// fieldParts returns the match fields from the Ethernet type to the MAC
+// addresses, in the order in which every match string lists them. The input
+// port and the VLAN stand at places of their own.
+func (m *InternalOpenFlowMatch) fieldParts() []string {
+	var parts []string
+
 	if m.DLType > 0 {
 		parts = append(parts, fmt.Sprintf("dl_type=0x%04x", m.DLType))
 	}
@@ -412,11 +432,8 @@ func (m *InternalOpenFlowMatch) ToMatchString() string {
 	if m.DLDst != "" {
 		parts = append(parts, fmt.Sprintf("dl_dst=%s", m.DLDst))
 	}
-	if m.VLANID > 0 {
-		parts = append(parts, fmt.Sprintf("dl_vlan=%d", m.VLANID))
-	}
 
-	return strings.Join(parts, ",")
+	return parts
 }
 
 // InternalOpenFlowActionType defines the type of OpenFlow action.
@@ -459,17 +476,32 @@ type InternalOpenFlowAction struct {
 
 // ToActionString converts the action to an OVS action string.
 func (a *InternalOpenFlowAction) ToActionString() string {
-	switch a.Type {
+	return actionString(a.Type, strconv.FormatInt(int64(a.Port), 10), a.Table, a.VLAN)
+}
+
+// configActionTypes gives the action that each configured action type stands
+// for.
+var configActionTypes = map[OpenFlowActionType]InternalOpenFlowActionType{
+	ActionAllow:   InternalActionAllow,
+	ActionDrop:    InternalActionDrop,
+	ActionForward: InternalActionOutput,
+	ActionGoto:    InternalActionGoto,
+}
+
+// actionString returns the OVS text of one action, or "" for a type it does
+// not know. The port is text because a configured action may name its port.
+func actionString(actionType InternalOpenFlowActionType, port string, table int, vlan uint16) string {
+	switch actionType {
 	case InternalActionAllow:
 		return "NORMAL"
 	case InternalActionDrop:
 		return "drop"
 	case InternalActionOutput:
-		return fmt.Sprintf("output:%d", a.Port)
+		return "output:" + port
 	case InternalActionGoto:
-		return fmt.Sprintf("resubmit(,%d)", a.Table)
+		return fmt.Sprintf("resubmit(,%d)", table)
 	case InternalActionSetVLAN:
-		return fmt.Sprintf("mod_vlan_vid:%d", a.VLAN)
+		return fmt.Sprintf("mod_vlan_vid:%d", vlan)
 	case InternalActionStripVLAN:
 		return "strip_vlan"
 	default:
@@ -506,7 +538,7 @@ type SDNNetworkManager struct {
 // NewSDNNetworkManager creates a new SDNNetworkManager.
 func NewSDNNetworkManager(config NetworkManagerConfig, ovs OVSClient, ofCtrl OpenFlowController, sgMgr SecurityGroupManager) (*SDNNetworkManager, error) {
 	if err := config.Validate(); err != nil {
-		return nil, &WrappedError{Msg: "invalid network manager config", Err: err}
+		return nil, &compute.WrappedError{Msg: "invalid network manager config", Err: err}
 	}
 
 	if ovs == nil {
@@ -635,13 +667,13 @@ func (nm *SDNNetworkManager) setupSDNNetwork(ctx context.Context, containerID st
 	// Ensure OVS is connected
 	if !nm.ovs.IsConnected() {
 		if err := nm.ovs.Connect(ctx); err != nil {
-			return nil, &SentinelCauseError{Sentinel: ErrOVSConnectionFailed, Cause: &MessageError{Msg: fmt.Sprintf("failed to connect to OVS: %v", err)}}
+			return nil, &compute.SentinelCauseError{Sentinel: ErrOVSConnectionFailed, Cause: &compute.MessageError{Msg: fmt.Sprintf("failed to connect to OVS: %v", err)}}
 		}
 	}
 
 	// Create OVS port
 	if err := nm.ovs.AddPort(ctx, bridgeName, portName); err != nil {
-		return nil, &SentinelCauseError{Sentinel: ErrNetworkSetupFailed, Cause: &MessageError{Msg: fmt.Sprintf("failed to add OVS port %s: %v", portName, err)}}
+		return nil, &compute.SentinelCauseError{Sentinel: ErrNetworkSetupFailed, Cause: &compute.MessageError{Msg: fmt.Sprintf("failed to add OVS port %s: %v", portName, err)}}
 	}
 
 	// Set VLAN tag
@@ -654,7 +686,7 @@ func (nm *SDNNetworkManager) setupSDNNetwork(ctx context.Context, containerID st
 		if err := nm.ovs.SetPortVLAN(ctx, portName, vlanID); err != nil {
 			// Cleanup port on failure
 			nm.ovs.DeletePort(ctx, bridgeName, portName)
-			return nil, &SentinelCauseError{Sentinel: ErrVLANConfigFailed, Cause: &MessageError{Msg: fmt.Sprintf("failed to set VLAN %d on port %s: %v", vlanID, portName, err)}}
+			return nil, &compute.SentinelCauseError{Sentinel: ErrVLANConfigFailed, Cause: &compute.MessageError{Msg: fmt.Sprintf("failed to set VLAN %d on port %s: %v", vlanID, portName, err)}}
 		}
 	}
 
@@ -662,7 +694,7 @@ func (nm *SDNNetworkManager) setupSDNNetwork(ctx context.Context, containerID st
 	ofPort, err := nm.ovs.GetOFPort(ctx, portName)
 	if err != nil {
 		nm.ovs.DeletePort(ctx, bridgeName, portName)
-		return nil, &SentinelCauseError{Sentinel: ErrNetworkSetupFailed, Cause: &MessageError{Msg: fmt.Sprintf("failed to get OpenFlow port: %v", err)}}
+		return nil, &compute.SentinelCauseError{Sentinel: ErrNetworkSetupFailed, Cause: &compute.MessageError{Msg: fmt.Sprintf("failed to get OpenFlow port: %v", err)}}
 	}
 
 	info := &ContainerNetworkInfo{
@@ -751,21 +783,21 @@ func (nm *SDNNetworkManager) teardownContainerNetworkInternal(ctx context.Contex
 	// Remove OpenFlow rules for this container
 	if nm.ofCtrl != nil && info.OFPort > 0 {
 		if err := nm.ofCtrl.DeleteFlowsByPort(ctx, info.PortName, info.OFPort); err != nil {
-			errs = append(errs, &SentinelCauseError{Sentinel: ErrNetworkTeardownFailed, Cause: &MessageError{Msg: fmt.Sprintf("failed to delete OpenFlow rules for port %s: %v", info.PortName, err)}})
+			errs = append(errs, &compute.SentinelCauseError{Sentinel: ErrNetworkTeardownFailed, Cause: &compute.MessageError{Msg: fmt.Sprintf("failed to delete OpenFlow rules for port %s: %v", info.PortName, err)}})
 		}
 	}
 
 	// Also delete via OVS client if available
 	if nm.ovs != nil && nm.ovs.IsConnected() && info.OFPort > 0 {
 		if err := nm.ovs.DeleteFlowsByPort(ctx, info.BridgeName, info.PortName, info.OFPort); err != nil {
-			errs = append(errs, &SentinelCauseError{Sentinel: ErrNetworkTeardownFailed, Cause: &MessageError{Msg: fmt.Sprintf("failed to delete OVS flows for port %s: %v", info.PortName, err)}})
+			errs = append(errs, &compute.SentinelCauseError{Sentinel: ErrNetworkTeardownFailed, Cause: &compute.MessageError{Msg: fmt.Sprintf("failed to delete OVS flows for port %s: %v", info.PortName, err)}})
 		}
 	}
 
 	// Remove OVS port
 	if nm.ovs != nil && nm.ovs.IsConnected() && info.PortName != "" {
 		if err := nm.ovs.DeletePort(ctx, info.BridgeName, info.PortName); err != nil {
-			errs = append(errs, &SentinelCauseError{Sentinel: ErrNetworkTeardownFailed, Cause: &MessageError{Msg: fmt.Sprintf("failed to delete OVS port %s: %v", info.PortName, err)}})
+			errs = append(errs, &compute.SentinelCauseError{Sentinel: ErrNetworkTeardownFailed, Cause: &compute.MessageError{Msg: fmt.Sprintf("failed to delete OVS port %s: %v", info.PortName, err)}})
 		}
 	}
 
@@ -1003,63 +1035,30 @@ func (nm *SDNNetworkManager) buildMatchString(ofPort int32, vlanID uint16, match
 		parts = append(parts, fmt.Sprintf("dl_vlan=%d", vlanID))
 	}
 
-	// Add Ethernet type
-	if match.DLType > 0 {
-		parts = append(parts, fmt.Sprintf("dl_type=0x%04x", match.DLType))
+	fields := InternalOpenFlowMatch{
+		DLType:  match.DLType,
+		NWProto: match.NWProto,
+		TPSrc:   match.TPSrc,
+		TPDst:   match.TPDst,
+		NWSrc:   match.NWSrc,
+		NWDst:   match.NWDst,
+		DLSrc:   match.DLSrc,
+		DLDst:   match.DLDst,
 	}
-
-	// Add IP protocol
-	if match.NWProto > 0 {
-		parts = append(parts, fmt.Sprintf("nw_proto=%d", match.NWProto))
-	}
-
-	// Add transport ports
-	if match.TPSrc > 0 {
-		parts = append(parts, fmt.Sprintf("tp_src=%d", match.TPSrc))
-	}
-	if match.TPDst > 0 {
-		parts = append(parts, fmt.Sprintf("tp_dst=%d", match.TPDst))
-	}
-
-	// Add IP addresses
-	if match.NWSrc != "" {
-		parts = append(parts, fmt.Sprintf("nw_src=%s", match.NWSrc))
-	}
-	if match.NWDst != "" {
-		parts = append(parts, fmt.Sprintf("nw_dst=%s", match.NWDst))
-	}
-
-	// Add MAC addresses
-	if match.DLSrc != "" {
-		parts = append(parts, fmt.Sprintf("dl_src=%s", match.DLSrc))
-	}
-	if match.DLDst != "" {
-		parts = append(parts, fmt.Sprintf("dl_dst=%s", match.DLDst))
-	}
+	parts = append(parts, fields.fieldParts()...)
 
 	return strings.Join(parts, ",")
 }
 
 // buildActionsString builds an OVS actions string from config actions.
 func (nm *SDNNetworkManager) buildActionsString(actions []OpenFlowAction) string {
-	if len(actions) == 0 {
-		return "NORMAL"
-	}
-
 	var parts []string
 	for _, action := range actions {
-		switch action.Type {
-		case ActionAllow:
-			parts = append(parts, "NORMAL")
-		case ActionDrop:
-			parts = append(parts, "drop")
-		case ActionForward:
-			if action.Port != "" {
-				parts = append(parts, fmt.Sprintf("output:%s", action.Port))
-			}
-		case ActionGoto:
-			parts = append(parts, fmt.Sprintf("resubmit(,%d)", action.Table))
+		actionType, known := configActionTypes[action.Type]
+		if !known || (actionType == InternalActionOutput && action.Port == "") {
+			continue
 		}
+		parts = append(parts, actionString(actionType, action.Port, action.Table, 0))
 	}
 
 	if len(parts) == 0 {
@@ -1077,7 +1076,7 @@ func (nm *SDNNetworkManager) applySecurityGroupFlows(ctx context.Context, contai
 
 	sg, err := nm.sgMgr.GetSecurityGroup(ctx, sgName)
 	if err != nil {
-		return 0, &WrappedError{Msg: fmt.Sprintf("failed to get security group %s", sgName), Err: err}
+		return 0, &compute.WrappedError{Msg: fmt.Sprintf("failed to get security group %s", sgName), Err: err}
 	}
 
 	flows := nm.sgMgr.SecurityGroupToFlows(sg, portName, ofPort, vlanID)
@@ -1142,7 +1141,7 @@ func (nm *SDNNetworkManager) removeSecurityGroupFlows(ctx context.Context, conta
 		match := nm.buildSecurityRuleMatch(ofPort, 0, &rule)
 		if nm.ovs != nil {
 			if err := nm.ovs.DeleteFlow(ctx, bridgeName, match); err != nil {
-				return &SentinelCauseError{Sentinel: ErrNetworkTeardownFailed, Cause: &MessageError{Msg: fmt.Sprintf("failed to delete security group %s flow %q: %v", sgName, match, err)}}
+				return &compute.SentinelCauseError{Sentinel: ErrNetworkTeardownFailed, Cause: &compute.MessageError{Msg: fmt.Sprintf("failed to delete security group %s flow %q: %v", sgName, match, err)}}
 			}
 		}
 	}
@@ -1166,34 +1165,22 @@ func (nm *SDNNetworkManager) buildSecurityRuleMatch(ofPort int32, vlanID uint16,
 		parts = append(parts, fmt.Sprintf("dl_vlan=%d", vlanID))
 	}
 
-	// Add IP type for protocol matching
+	var fields InternalOpenFlowMatch
 	if rule.Protocol != "" {
-		parts = append(parts, "dl_type=0x0800")
-
-		// Add protocol
-		proto := nm.parseProtocol(rule.Protocol)
-		if proto > 0 {
-			parts = append(parts, fmt.Sprintf("nw_proto=%d", proto))
-		}
-
-		// Add port
-		if rule.Port > 0 {
-			if rule.Direction == DirectionIngress {
-				parts = append(parts, fmt.Sprintf("tp_dst=%d", rule.Port))
-			} else {
-				parts = append(parts, fmt.Sprintf("tp_src=%d", rule.Port))
-			}
-		}
-	}
-
-	// Add remote IP
-	if rule.RemoteIP != "" {
+		fields.DLType = EthTypeIPv4
+		fields.NWProto = nm.parseProtocol(rule.Protocol)
 		if rule.Direction == DirectionIngress {
-			parts = append(parts, fmt.Sprintf("nw_src=%s", rule.RemoteIP))
+			fields.TPDst = rule.Port
 		} else {
-			parts = append(parts, fmt.Sprintf("nw_dst=%s", rule.RemoteIP))
+			fields.TPSrc = rule.Port
 		}
 	}
+	if rule.Direction == DirectionIngress {
+		fields.NWSrc = rule.RemoteIP
+	} else {
+		fields.NWDst = rule.RemoteIP
+	}
+	parts = append(parts, fields.fieldParts()...)
 
 	return strings.Join(parts, ",")
 }

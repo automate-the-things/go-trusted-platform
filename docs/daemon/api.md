@@ -193,7 +193,7 @@ MCP: the `platform_health`, `platform_liveness`, `platform_readiness` and
 | Version | `GET /api/v1/platform/version` | `GetVersion` | `OpDaemonVersion` (`0x8A`) | `platform_daemon_version` | ✅ |
 | System info | `GET /api/v1/platform/system` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | — |
 | **Shutdown** | `POST /api/v1/platform/shutdown` (202; `graceful: false` or a non-zero `timeoutSeconds` is 400 in `serve`) | `Shutdown` (`InvalidArgument` for the same options in `serve`) | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
-| Get config | `GET /api/v1/platform/config` | `GetConfig` | `MISSING — docs/13 G7` | `platform_daemon_get_config` | ✅ |
+| Get config | `GET /api/v1/platform/config` (500 when two keys of one map, such as `7` and `"7"`, have the same text and JSON cannot hold both) | `GetConfig` | `MISSING — docs/13 G7` | `platform_daemon_get_config` | ✅ |
 | Update config | `PUT /api/v1/platform/config/sections/{section}` | `UpdateConfig` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
 | Reload config | `POST /api/v1/platform/config/reload` | `ReloadConfig` | `MISSING — docs/13 G7` | `platform_daemon_reload_config` | ✅ |
 | **Validate config** | `POST /api/v1/platform/config/validate` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | — |
@@ -357,7 +357,8 @@ routes them to a dedicated handler (`pkg/api/daemon/quic_service.go`):
 | `0x55` | `OpMessagingCategory` | Messaging through the composed go-quicbaas SDK; sub-opcodes `MessagingSub*` `0x01`–`0x08`, scopes `messaging:read`/`messaging:write`/`messaging:delete` ([docs/sdk/api.md](../sdk/api.md) §3.5) |
 | `0x60` | `OpObjectStorageCategory` | Object storage through the composed go-quicbaas SDK; sub-opcodes `ObjectStorageSub*` `0x01`–`0x08`, scopes `objectstorage:read`/`objectstorage:write`/`objectstorage:delete` ([docs/objectstorage/api.md](../objectstorage/api.md)) |
 | `0x61` | `OpDNSCategory` | DNS sub-operations ([`docs/dns/api.md`](../dns/api.md)) |
-| `0x69` | `OpVMExtendedCategory` | VM verbs (create, delete, start, stop, get, list `0x60`–`0x65`; reboot, suspend, resume `0xB6`–`0xB8`), snapshot get, create, restore, delete, list (`0xBA`–`0xBE`), attest and verify attestation (`0xB9`, `0xBF`) and operational sub-opcodes (`0xCC`–`0xD2`, including the destination-side prepare and finalize migration `0xD1`, `0xD2`), each answered by `ComputeService` ([`docs/compute/api.md`](../compute/api.md) §2, §3, §5, §6). `0x66`/`0x67` are the attestation manifest list/delete opcodes; the top-level bytes `0x62`–`0x65`, `0x68` and `0x6A` are unassigned and refused as unclassified |
+| `0x69` | `OpVMExtendedCategory` | VM verbs (create, delete, start, stop, get, list `0x60`–`0x65`; reboot, suspend, resume `0xB6`–`0xB8`), snapshot get, create, restore, delete, list (`0xBA`–`0xBE`), attest and verify attestation (`0xB9`, `0xBF`) and operational sub-opcodes (`0xCC`–`0xD2`, including the destination-side prepare and finalize migration `0xD1`, `0xD2`), each answered by `ComputeService` ([`docs/compute/api.md`](../compute/api.md) §2, §3, §5, §6). `0x66`/`0x67` are the attestation manifest list/delete opcodes; the top-level bytes `0x62`–`0x65` and `0x68` are unassigned and refused as unclassified |
+| `0x6A` | `OpSDNGetTopology` | The network topology of every host (`SDNService.GetNetworkTopology`), scope `sdn:read`; the other SDN opcodes fill `0x40`–`0x4F` |
 | `0x90` | `OpClusterCategory` | Cluster; sub-opcodes `ClusterSub*` `0x01`–`0x05`, one per `ClusterService` RPC, scopes `cluster:read`/`cluster:write` ([`docs/cluster/api.md`](../cluster/api.md)) |
 | `0x99` | `OpTPM2Category` | Physical TPM |
 | `0x9A` | `OpCeremonyCategory` | Bootstrap ceremony; per-sub-opcode scopes in [`docs/cli/cli.md`](../barrier/cli.md#platformctl-ceremony) |
@@ -532,13 +533,13 @@ refuses to start when the routes cannot be mounted.
 **The daemon REST plane serves the device operator routes.**
 `SetDeviceRouterHandlers` (`pkg/api/daemon/device_rest.go`) mounts the
 webservice device router (`pkg/webservice/v1/router`) at `/api/v1` when the
-device, profile and template services are configured: `/devices/**` (CRUD,
+device, profile and template services are configured: `/platform/devices/**` (CRUD,
 count, serial, attest, `attest-cert/record`, `disable`, `enable`),
 `/device/profiles/**` (CRUD, count, `match`, serial, MAC, `find-config`,
 `assign`, `unassign`), `/device/templates/**` and `/device/activate-json`.
 `SetDeviceHandlers` then mounts the device facade (`pkg/api/rest`) for the
-paths the router does not serve, among them `/api/v1/devices/profiles/**` and
-`/api/v1/devices/{id}/{activate,state}`. Both run behind
+paths the router does not serve, among them `/api/v1/platform/devices/profiles/**` and
+`/api/v1/platform/devices/{id}/{activate,state}`. Both run behind
 `ScopeGuard.Authenticate`, and the router checks each route's own scope again
 through the guard:
 
@@ -587,8 +588,17 @@ to start when either mount fails (`ErrTransportConstructionFailed`).
 **The daemon REST SDN routes check the RPC's scope.** `SetSDNService`
 (`pkg/api/daemon/rest_sdn.go`) mounts the SDN handlers (`pkg/api/rest/sdn_handlers.go`,
 absolute `/api/v1/sdn` paths) on a matcher-less subrouter behind the REST scope
-guard: bridges, ports, flows, VLANs, policies and zones. Each route needs the
-`sdn` scope the gRPC catalog gives its `SDNService` rpc:
+guard: bridges, ports, flows, VLANs, policies, zones and the network topology
+(`GET /api/v1/sdn/topology`; `OpSDNGetTopology` on QUIC and `sdn_get_topology`
+on MCP). A tenant's caller gets only its own part of the topology. A caller of
+the system tenant gets every tenant's: a token by the scope `sdn:read`, or, when
+it carries no scopes, by the IAM policy decision in its tenant; a client
+certificate only when its stored IAM user has `sdn:read`, on every transport.
+The page is `?pagination.page=2&pagination.pageSize=50`, or the same fields in a
+JSON body of at most 64 KiB; the query wins. The web service serves the same
+route, with the same query, to any authenticated caller with `sdn:read`, while
+its other SDN routes need the admin role. Each route needs the `sdn` scope the
+gRPC catalog gives its `SDNService` rpc:
 
 | Routes | Scope |
 |--------|-------|

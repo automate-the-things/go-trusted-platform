@@ -14,12 +14,11 @@
 package compute
 
 import (
+	"maps"
 	"strings"
-	"time"
-
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/services/common"
 )
 
 // VM Proto-to-domain enum maps
@@ -190,8 +189,8 @@ func VMFromProto(p *platformv1.VM) *VM {
 		ID:        p.Id,
 		State:     state,
 		HostID:    p.HostId,
-		CreatedAt: timestampToTime(p.CreatedAt),
-		UpdatedAt: timestampToTime(p.UpdatedAt),
+		CreatedAt: common.TimestampToTime(p.CreatedAt),
+		UpdatedAt: common.TimestampToTime(p.UpdatedAt),
 	}
 
 	if p.Config != nil {
@@ -579,9 +578,9 @@ func ContainerFromProto(p *platformv1.Container) *Container {
 	c := &Container{
 		ID:         p.Id,
 		State:      state,
-		CreatedAt:  timestampToTime(p.CreatedAt),
-		StartedAt:  timestampToTime(p.StartedAt),
-		FinishedAt: timestampToTime(p.FinishedAt),
+		CreatedAt:  common.TimestampToTime(p.CreatedAt),
+		StartedAt:  common.TimestampToTime(p.StartedAt),
+		FinishedAt: common.TimestampToTime(p.FinishedAt),
 		ExitCode:   p.ExitCode,
 		HostID:     p.HostId,
 	}
@@ -728,11 +727,17 @@ func logEntryFromProto(p *platformv1.LogEntry) *LogEntry {
 	if p == nil {
 		return nil
 	}
-	return &LogEntry{
-		Timestamp: timestampToTime(p.Timestamp),
+	entry := &LogEntry{
+		Timestamp: common.TimestampToTime(p.Timestamp),
 		Stream:    p.Source,
+		Level:     p.Level,
 		Message:   p.Message,
 	}
+	// Over MCP an entry without metadata has an empty map, over gRPC none.
+	if len(p.Metadata) > 0 {
+		entry.Metadata = maps.Clone(p.Metadata)
+	}
+	return entry
 }
 
 // Container Domain-to-proto converters
@@ -839,14 +844,6 @@ func listContainersParamsToProto(params *ListContainersParams) *platformv1.ListC
 	return req
 }
 
-// timestampToTime converts a protobuf Timestamp to time.Time.
-func timestampToTime(ts *timestamppb.Timestamp) time.Time {
-	if ts == nil {
-		return time.Time{}
-	}
-	return ts.AsTime()
-}
-
 // protoPCRBankToString maps proto PCRBank enum values to user-facing bank names.
 var protoPCRBankToString = map[platformv1.PCRBank]string{
 	platformv1.PCRBank_PCR_BANK_SHA1:    "sha1",
@@ -885,7 +882,7 @@ func ContainerAttestationFromProto(p *platformv1.AttestContainerResponse) *Conta
 		EventLog:      p.EventLog,
 		AKPublic:      p.AkPublic,
 		Verified:      p.Verified,
-		Timestamp:     timestampToTime(p.Timestamp),
+		Timestamp:     common.TimestampToTime(p.Timestamp),
 		Status:        containerStatusFromProto(p.Status),
 	}
 

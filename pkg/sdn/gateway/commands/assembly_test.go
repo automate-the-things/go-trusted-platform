@@ -345,7 +345,7 @@ func TestEnabledServices(t *testing.T) {
 				Gateway: &gateway.GatewayConfig{Enabled: true, Transit: &gateway.TransitServiceConfig{Enabled: true}},
 				Proxy:   publicProxyConfig(),
 			},
-			want: []string{gateway.ServiceTransit, gateway.ServiceProxy},
+			want: []string{gateway.ServiceRIB, gateway.ServiceTransit, gateway.ServiceProxy},
 		},
 		{
 			name: "the proxy alone, with no gateway section",
@@ -358,7 +358,7 @@ func TestEnabledServices(t *testing.T) {
 				Gateway: &gateway.GatewayConfig{Enabled: true, Transit: &gateway.TransitServiceConfig{Enabled: true}},
 				Proxy:   &proxysvc.Config{Enabled: false},
 			},
-			want: []string{gateway.ServiceTransit},
+			want: []string{gateway.ServiceRIB, gateway.ServiceTransit},
 		},
 		{
 			name: "nothing configured",
@@ -1015,6 +1015,26 @@ func TestBuildHostRuntimeRejectsBadListenerAddress(t *testing.T) {
 	var inventoryErr *gateway.ErrListenerInventory
 	if !errors.As(err, &inventoryErr) || inventoryErr.Listener != "edge" {
 		t.Fatalf("err = %v, want *gateway.ErrListenerInventory for edge", err)
+	}
+}
+
+// The rib record is beside the control sockets. A gatewayd that runs every
+// service itself uses its data directory, and without one keeps no file.
+func TestBuildHostRuntimePlacesTheRIBRecord(t *testing.T) {
+	const dataDir = "/var/lib/gatewayd"
+	for want, cfg := range map[string]*ServeConfig{
+		"/run/gatewayd/rib-record.json":     {DataDir: dataDir, Process: &process.Settings{Enabled: true}},
+		"/run/other/rib-record.json":        {DataDir: dataDir, Process: &process.Settings{Enabled: true, RuntimeDir: "/run/other"}},
+		"/var/lib/gatewayd/rib-record.json": {DataDir: dataDir, Process: &process.Settings{}},
+		"":                                  {},
+	} {
+		host, err := buildHostRuntime(cfg, nil, testLogger())
+		if err != nil {
+			t.Fatalf("buildHostRuntime: %v", err)
+		}
+		if host.RIBRecord != want {
+			t.Fatalf("RIBRecord = %q, want %q", host.RIBRecord, want)
+		}
 	}
 }
 

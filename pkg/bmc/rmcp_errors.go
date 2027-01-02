@@ -20,6 +20,10 @@ type ErrRAKPAuthFailed struct {
 	Stage  string
 	Code   uint8
 	Reason string
+
+	// wrongPassword says that the controller proved to have another password
+	// than the one of this session. That shows in no status code.
+	wrongPassword bool
 }
 
 func (e ErrRAKPAuthFailed) Error() string {
@@ -41,6 +45,17 @@ type ErrSessionClosed struct{}
 
 func (e ErrSessionClosed) Error() string {
 	return "bmc: RMCP+ session is closed"
+}
+
+// errSessionLost indicates that a command was not sent, because an earlier
+// command on the RMCP+ session ended without a valid answer. The BMC has not
+// seen the command, so it is safe to send it on a new session. The caller
+// sees it when no new session could be opened, because a console or another
+// operation still used the lost one.
+type errSessionLost struct{}
+
+func (e errSessionLost) Error() string {
+	return "bmc: command not sent: the RMCP+ session is lost and cannot be replaced while a console or another operation uses it"
 }
 
 // ErrPacketTooShort indicates a received RMCP packet was too short.

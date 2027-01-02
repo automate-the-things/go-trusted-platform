@@ -14,6 +14,7 @@
 package commands
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -212,4 +213,13 @@ func failingAnchor(t *testing.T, cause error) *trust.Anchor {
 	}))
 	require.NoError(t, err)
 	return anchor
+}
+
+func TestInitCallerPolicyWithPeers_ReadsThePlatformAnchor(t *testing.T) {
+	var logs bytes.Buffer
+	surface := initCallerPolicyWithPeers(slog.New(slog.NewTextHandler(&logs, nil)), collectorApp(t, nil), nil, nil)
+	require.NotNil(t, surface)
+	assert.NotNil(t, surface.Policy, "a node with a TPM and a CA builds a caller policy")
+	assert.Contains(t, logs.String(), "anchor_source=platform-anchor", "callers are verified against the platform anchor")
+	assert.NotContains(t, logs.String(), "platform anchor unavailable")
 }

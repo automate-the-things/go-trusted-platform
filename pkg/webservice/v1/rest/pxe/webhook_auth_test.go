@@ -92,7 +92,7 @@ func TestWebhook_SignedReportReachesTheService(t *testing.T) {
 
 // webhookPXE is a PXE service holding one device, the IDevID fingerprint
 // recorded for it at enrolment (the binding the webhook checks its caller
-// against, ruling 673), and the report it received.
+// against), and the report it received.
 type webhookPXE struct {
 	platformv1.UnimplementedPXEServiceServer
 	mu           sync.Mutex
@@ -243,7 +243,7 @@ func TestWebhook_RefusesWithoutAVerifiedClientCertificate(t *testing.T) {
 
 // TestWebhook_RefusesAnotherDevicesIdentity pins the binding: a verified
 // client may report only for the device whose IDevID fingerprint was
-// recorded at enrolment (ruling 673).
+// recorded at enrolment.
 func TestWebhook_RefusesAnotherDevicesIdentity(t *testing.T) {
 	sig := SignWebhookBody([]byte(testWebhookSecret), []byte(webhookBody))
 	recorded := deviceCert(t, 1001)

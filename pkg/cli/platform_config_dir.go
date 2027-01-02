@@ -20,10 +20,9 @@ import (
 )
 
 // PlatformConfigDirEnv names the environment variable that points the CLI
-// at a platform config root: a checkout of the private platform-configs
-// repository, laid out like the in-tree configs/platform (a templates/
-// tree). The default and role templates of `iso create` and
-// `diskimage create` come from under it.
+// at a platform config root: a directory laid out like the in-tree
+// configs/platform (a templates/ tree). The default and role templates of
+// `iso create` and `diskimage create` come from under it.
 const PlatformConfigDirEnv = "PLATFORM_CONFIG_DIR"
 
 // DefaultPlatformConfigDir is the platform config root used when

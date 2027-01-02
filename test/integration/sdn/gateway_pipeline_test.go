@@ -146,8 +146,8 @@ func TestGatewayPipeline_FirewallVerdictsReachable(t *testing.T) {
 	// match any alpha→gamma TCP segment. OVS replaces them after a flow-table
 	// change asynchronously; an OpenFlow barrier does not wait for that. A
 	// dial made inside that window rode the stale megaflow past the
-	// firewall: 11 failures in 30 runs, 0 in 30 with this wait (#601 PR 2).
-	runCmd(t, "ovs-appctl", "revalidator/wait")
+	// firewall: 11 failures in 30 runs (#601 PR 2).
+	settleDatapath(t)
 
 	t.Run("PipelineIsOwnedAndSecure", func(t *testing.T) {
 		require.True(t, rt.PipelineInstalled())

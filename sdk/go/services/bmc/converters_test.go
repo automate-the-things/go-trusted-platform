@@ -271,6 +271,29 @@ func TestBMCSensorFromProto_Populated(t *testing.T) {
 	}
 }
 
+// TestBMCSensorFromProto_Status proves that the lower-case status values the
+// server sends match the constants, and that other values are not lost.
+func TestBMCSensorFromProto_Status(t *testing.T) {
+	cases := []struct {
+		in   string
+		want SensorStatus
+	}{
+		{"ok", SensorStatusOK},
+		{"warning", SensorStatusWarning},
+		{"critical", SensorStatusCritical},
+		{"OK", SensorStatusOK},
+		{"Critical", SensorStatusCritical},
+		{"absent", "absent"},
+		{"", ""},
+	}
+	for _, tc := range cases {
+		got := sensorFromProto(&platformv1.BMCSensorReading{Name: "cpu", Status: tc.in})
+		if got.Status != tc.want {
+			t.Errorf("status %q = %q, want %q", tc.in, got.Status, tc.want)
+		}
+	}
+}
+
 func TestBMCSensorsFromProto_Empty(t *testing.T) {
 	if got := sensorsFromProto(nil); got != nil {
 		t.Errorf("sensorsFromProto(nil) = %v, want nil", got)
@@ -305,8 +328,12 @@ func TestBMCSystemInfoFromProto_Populated(t *testing.T) {
 		FirmwareVersion: "F",
 		BiosVersion:     "B",
 		PowerState:      platformv1.BMCPowerState_BMC_POWER_STATE_ON,
+		Health:          "critical",
 	}
 	got := systemInfoFromProto(in)
+	if got.Health != "critical" {
+		t.Errorf("Health = %q, want critical", got.Health)
+	}
 	if got.Manufacturer != "SM" || got.Product != "X10" || got.SerialNumber != "S" ||
 		got.FirmwareVersion != "F" || got.BIOSVersion != "B" || got.PowerState != PowerStateOn {
 		t.Errorf("got %+v", got)
@@ -444,19 +471,5 @@ func TestBMCUsersFromProto_Multiple(t *testing.T) {
 	out := usersFromProto(in)
 	if len(out) != 2 || out[0].Username != "a" || out[1].Username != "b" {
 		t.Errorf("out = %+v", out)
-	}
-}
-
-func TestBMCTimestampToTime_Nil(t *testing.T) {
-	if got := timestampToTime(nil); !got.IsZero() {
-		t.Errorf("expected zero time, got %v", got)
-	}
-}
-
-func TestBMCTimestampToTime_NonNil(t *testing.T) {
-	now := time.Now().UTC().Truncate(time.Second)
-	got := timestampToTime(timestamppb.New(now))
-	if !got.Equal(now) {
-		t.Errorf("got %v, want %v", got, now)
 	}
 }

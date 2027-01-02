@@ -95,7 +95,7 @@ or `quarantined` is moved to the **quarantine** zone.
    with the IDevID the machine obtained during provisioning
    ([`docs/sdn/`](../sdn/)).
 5. **Install-complete report.** Untrusted. Attestation is what follows.
-6. **Booting machine → its profile's config (`GET /api/v1/devices/config`).**
+6. **Booting machine → its profile's config (`GET /api/v1/platform/devices/config`).**
    Unauthenticated by design, because the caller has no credential yet. It is
    reachable only from the isolated provisioning VLAN. Only a
    `surface: provisioning` listener bound inside the provisioning zone serves

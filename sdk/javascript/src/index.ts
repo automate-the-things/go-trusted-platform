@@ -172,6 +172,7 @@ export type {
   BMCStatusResponse,
   BMCSensorReading,
   BMCSystemInfo,
+  BMCMACAddresses,
   BMCWebCertificate,
   BMCReplaceWebCertificateRequest,
   BMCFactoryCertMeta,
@@ -233,6 +234,7 @@ export {
   getErrorCodeFromStatus,
   SERVICE_NOT_CONFIGURED,
   isServiceNotConfigured,
+  UnsafeIntegerError,
 } from './errors/index.js';
 
 // =============================================================================
@@ -373,8 +375,12 @@ export type {
   VerifyCertificateRequest,
   SignCSRRequest,
   SignCSRResponse,
+  CATrustRequest,
   ListCertificatesOptions,
   GetCAInfoResponse,
+  InitCAResponse,
+  InstallCACertificatesResponse,
+  UninstallCACertificatesResponse,
   IssueCertificateResponse,
   GetCertificateResponse,
   ListCertificatesResponse,
@@ -411,6 +417,7 @@ export type {
   InstallIDevIDCertificateRequest,
   InstallIAKCertificateRequest,
   GetIDevIDCertificateRequest,
+  GetIDevIDChainRequest,
   GetIAKCertificateRequest,
   DeleteIDevIDCertificateRequest,
   DeleteIAKCertificateRequest,
@@ -432,6 +439,9 @@ export type {
   InstallIDevIDCertificateResponse,
   InstallIAKCertificateResponse,
   GetIDevIDCertificateResponse,
+  IDevIDChainStatus,
+  IDevIDChainVerdict,
+  GetIDevIDChainResponse,
   GetIAKCertificateResponse,
   DeleteIDevIDCertificateResponse,
   DeleteIAKCertificateResponse,
@@ -688,6 +698,10 @@ export type {
   ContainerMetrics,
   Container,
   LogEntry,
+  LogPageEntry,
+  ReadVMLogsRequest,
+  ReadContainerLogsRequest,
+  ReadLogsResponse,
   CreateVMRequest,
   StartVMRequest,
   StopVMRequest,
@@ -746,6 +760,7 @@ export type {
   AttestContainerRequest,
   AttestContainerResponse,
 } from './types/compute.js';
+export { oldestLogPosition } from './services/compute-service.js';
 
 // IAM types
 export type {
@@ -882,17 +897,22 @@ export type {
   GatewaySnapshotNAT,
   GatewaySnapshotNATUplink,
   GatewaySnapshotPipeline,
+  GatewaySnapshotOverlay,
   ListGatewayStateResponse,
 } from './types/gateway.js';
+
+// Gateway admitted-VTEP type (/api/v1/sdn/gateway/overlay/vteps).
+export type { GatewayAdmittedVTEP } from './types/gateway.js';
 
 // Gateway IPAM pool CRUD types (/api/v1/sdn/gateway/ipam/pools).
 export type {
   IPAMPoolRecord,
-  IPAMPoolWriteRequest,
+  IPAMPoolCreateRequest,
+  IPAMPoolUpdateRequest,
   IPAMPoolActionResponse,
 } from './types/gateway.js';
 
-// Gateway load balancer and datapath counter types
+// Gateway load balancer, flow measurement and datapath counter types
 // (/api/v1/sdn/gateway/lb and /api/v1/sdn/gateway/perf).
 export type {
   LBBackend,
@@ -901,6 +921,8 @@ export type {
   LBVIP,
   ListVIPsResponse,
   LBStatus,
+  PerfFlowsRequest,
+  PerfFlowsResult,
   PerfDatapath,
   PerfConntrack,
 } from './types/gateway.js';
@@ -981,6 +1003,18 @@ export type {
   RevokePortAuthResponse,
   GetPortStatsResponse,
   GetFlowStatsResponse,
+  TopologyHostState,
+  TopologyLinkKind,
+  TopologyLinkState,
+  TopologyPort,
+  TopologyBridge,
+  TopologyHost,
+  TopologyLinkEnd,
+  TopologyLink,
+  NetworkTopologyPage,
+  NetworkTopology,
+  GetNetworkTopologyRequest,
+  GetNetworkTopologyResponse,
   NetworkZonePath,
   NetworkZonePrivilegedAccess,
   NetworkZoneSpec,

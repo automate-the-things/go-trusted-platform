@@ -837,8 +837,8 @@ func TestService_SetDeviceEnrolled_InvalidTransition(t *testing.T) {
 	assert.True(t, errors.As(err, &transitionErr))
 }
 
-// TestService_RecordIDevIDFingerprint pins ruling 673 (per ruling 70): the
-// IDevID fingerprint is stored at enrolment, before install completion, so
+// TestService_RecordIDevIDFingerprint pins that the IDevID fingerprint
+// is stored at enrolment, before install completion, so
 // it is accepted while the device boots and installs, leaves the state
 // alone, and is refused once the install is complete.
 func TestService_RecordIDevIDFingerprint(t *testing.T) {

@@ -33,7 +33,7 @@ import (
 // This file asserts a THIRD property, distinct from the two route guards that
 // already exist, and it does not replace either:
 //
-//   - #331 (route_coverage_test.go) asserts every client claim RESOLVES to a
+//   - #331 (route_claims_test.go) asserts every client claim RESOLVES to a
 //     served route. Deliberately one-directional: a server may serve more than
 //     any one client calls.
 //   - #348 (route_existence_test.go) asserts the served routes are STILL THERE.
@@ -41,7 +41,7 @@ import (
 //
 // Route-resolution is strictly weaker than route-correctness, and the gap is
 // where a silent defect lives: a claim pointing at a real route that answers a
-// different question. `DeviceService/GetDevice` claims `GET /api/v1/devices`,
+// different question. `DeviceService/GetDevice` claims `GET /api/v1/platform/devices`,
 // which IS served -- by ListDevices. #331 is green on it. #348 is green on it.
 // A caller asking for one device gets every device, with a 200, forever.
 //

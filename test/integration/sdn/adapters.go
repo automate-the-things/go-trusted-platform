@@ -31,9 +31,15 @@ package sdn
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net"
 	"net/netip"
 	"time"
+
+	"google.golang.org/protobuf/encoding/protojson"
+
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
 // =============================================================================
@@ -88,7 +94,7 @@ type SDNTestAdapter interface {
 	GetGatewayStatus(ctx context.Context) (*GatewayStatusResponse, error)
 
 	// SetGatewayMode configures the gateway operational mode(s).
-	// Modes: overlay (VXLAN/EVPN), edge (IoT/P2P), transit (BGP announcements).
+	// Modes: overlay (VXLAN/EVPN), edge (IoT onboarding), transit (BGP announcements).
 	SetGatewayMode(ctx context.Context, mode GatewayMode) error
 
 	// =========================================================================
@@ -165,6 +171,24 @@ type SDNTestAdapter interface {
 
 	// ListZones returns all network trust zones, optionally filtered by lifecycle role.
 	ListZones(ctx context.Context, lifecycleRole string) (*ZoneListResponse, error)
+
+	// =========================================================================
+	// Topology Operations
+	// =========================================================================
+
+	// GetNetworkTopology returns every host the caller may see, with its
+	// bridges and ports, and the links between them.
+	GetNetworkTopology(ctx context.Context) (*platformv1.NetworkTopology, error)
+}
+
+// topologyFromJSON reads the answer REST and MCP give: the response in
+// protojson.
+func topologyFromJSON(raw json.RawMessage) (*platformv1.NetworkTopology, error) {
+	var resp platformv1.GetNetworkTopologyResponse
+	if err := protojson.Unmarshal(raw, &resp); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal network topology: %w", err)
+	}
+	return resp.GetTopology(), nil
 }
 
 // =============================================================================
@@ -292,7 +316,7 @@ const (
 	// GatewayModeOverlay enables VXLAN/EVPN overlay networking.
 	GatewayModeOverlay GatewayMode = 1 << 0
 
-	// GatewayModeEdge enables IoT device onboarding and P2P services.
+	// GatewayModeEdge enables IoT device onboarding.
 	GatewayModeEdge GatewayMode = 1 << 1
 
 	// GatewayModeTransit enables BGP transit for IP block announcements.

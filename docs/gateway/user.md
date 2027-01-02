@@ -223,8 +223,9 @@ gateway:
 - **`edge`** admits a device only when the control plane verifies its TPM
   evidence (EK, quote and IDevID) against a fresh challenge; any error refuses
   the device. The exchange is in [api.md §10a](api.md#10a-edge-onboarding-exchange).
-  `listen`, `max-devices` and `max-services` are required. `p2p: true` and
-  `service-discovery: true` are refused: they are not implemented.
+  `listen`, `max-devices` and `max-services` are required.
+  `service-discovery: true` is refused: it is not implemented. The removed
+  `p2p` key fails the load, whatever its value.
 
 The host filter opens each section's ports only in the process that runs it.
 
@@ -430,6 +431,7 @@ dropped to its own privilege class, and restarts it with backoff if it dies.
 |---|---|---|---|
 | `datapath` | `firewall`, `nat`, `load-balancer`, `nat64`, `tunnels`, `fhrp`, `overlay` | root | `CAP_NET_ADMIN`, `CAP_NET_RAW` |
 | `hostfw` | `hostfw` | root | `CAP_NET_ADMIN` |
+| `rib` | The kernel routes and rules of `routing-uplinks:`, which `tunnels` sends to it. It also starts with `transit`, which sends it no routes | root | `CAP_NET_ADMIN` |
 | `wireguard` | The WireGuard interface of the management VPN | root | `CAP_NET_ADMIN` |
 | `routing` | `transit`: the BGP speaker | service account | `CAP_NET_BIND_SERVICE` |
 | `proxy` | The reverse proxy, when `proxy:` enables it | service account | `CAP_NET_BIND_SERVICE` |
@@ -756,6 +758,11 @@ Field reference:
   load-balancer services bind to. A tunnel that names an uplink
   `routing-uplinks:` does not declare, or two uplinks sharing a name or table,
   fail when the configuration loads.
+
+  The routes of these tables carry metric 1 and protocol 240
+  (`ip route show table 101`). They and their rules stay in the kernel while the
+  `datapath` or the `rib` process restarts. `tunnels` reports unhealthy as long
+  as one of its routes or rules is not installed.
 - **Rekeying.** The tunnel package can rotate an `ipsec` tunnel's keys in place,
   but the gateway never calls it: `ipsec.rekey-interval` (default 8h) is
   reported in the telemetry snapshot and nothing acts on it. To rotate a key,
@@ -1006,7 +1013,9 @@ platformctl sdn gateway perf conntrack --zone 12
 
 `perf flows` writes to the bridge: it installs `--count` throwaway flows into
 table 250, times the install and deletes them again, so it needs `sdn:write`.
-The flows sit above every pipeline table and never match traffic.
+The flows sit above every pipeline table and never match traffic. Each flow
+expires by itself 60 seconds after its install: if the delete fails, the command
+reports an error and the switch removes the flows that are left.
 
 `perf flows` with and without `--batch` measure different things — batched
 installation behind one barrier versus one flow at a time. Do not compare the two

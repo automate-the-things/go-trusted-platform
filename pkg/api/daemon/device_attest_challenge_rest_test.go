@@ -49,7 +49,7 @@ func TestRESTDeviceAttest_Challenge_RoundTrip(t *testing.T) {
 
 	issue := func(t *testing.T, ctx context.Context) restapi.DeviceAttestChallengeResponse {
 		t.Helper()
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/"+deviceID+"/attest/challenge", nil)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices/"+deviceID+"/attest/challenge", nil)
 		req = req.WithContext(ctx)
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
@@ -65,7 +65,7 @@ func TestRESTDeviceAttest_Challenge_RoundTrip(t *testing.T) {
 		t.Helper()
 		raw, err := json.Marshal(body)
 		require.NoError(t, err)
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/"+deviceID+"/attest",
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices/"+deviceID+"/attest",
 			strings.NewReader(string(raw)))
 		req.Header.Set("Content-Type", "application/json")
 		req = req.WithContext(ctx)
@@ -106,7 +106,7 @@ func TestRESTDeviceAttest_Challenge_RoundTrip(t *testing.T) {
 
 	t.Run("an unknown device is 404 and gets no challenge", func(t *testing.T) {
 		unknown := itoa(f.device.ID + 1000)
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/"+unknown+"/attest/challenge", nil)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices/"+unknown+"/attest/challenge", nil)
 		req = req.WithContext(tenantA)
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)

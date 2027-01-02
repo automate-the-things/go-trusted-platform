@@ -87,10 +87,10 @@ func loadReleaseWorkflow(t *testing.T) (releaseWorkflow, releaseJob) {
 	require.NoError(t, err)
 	var wf releaseWorkflow
 	require.NoError(t, yaml.Unmarshal(data, &wf))
-	require.Len(t, wf.Jobs, 1, "%s has one job", releaseWorkflowFile)
-	job, ok := wf.Jobs["release"]
-	require.True(t, ok, "%s's job is `release`", releaseWorkflowFile)
-	return wf, job
+	require.Len(t, wf.Jobs, 2, "%s has two jobs", releaseWorkflowFile)
+	require.Contains(t, wf.Jobs, reproBuildJob, "%s builds the second leg of the double build", releaseWorkflowFile)
+	require.Contains(t, wf.Jobs, "release", "%s publishes in one job, `release`", releaseWorkflowFile)
+	return wf, wf.Jobs["release"]
 }
 
 // stepIndex is the index of the first step whose run holds s, or -1.
@@ -161,11 +161,13 @@ func TestReleaseWorkflowPermissionsAreLeast(t *testing.T) {
 }
 
 func TestReleaseWorkflowPinsEveryActionBySHA(t *testing.T) {
-	_, job := loadReleaseWorkflow(t)
+	wf, _ := loadReleaseWorkflow(t)
 	pinned := regexp.MustCompile(`^[^@]+@[0-9a-f]{40}$`)
-	for _, st := range job.Steps {
-		if st.Uses != "" {
-			require.Regexp(t, pinned, st.Uses, "%s pins %s by its full SHA", releaseWorkflowFile, st.Uses)
+	for _, job := range wf.Jobs {
+		for _, st := range job.Steps {
+			if st.Uses != "" {
+				require.Regexp(t, pinned, st.Uses, "%s pins %s by its full SHA", releaseWorkflowFile, st.Uses)
+			}
 		}
 	}
 }
@@ -258,6 +260,7 @@ func TestCIRecordsTheIntegrationImageKeysOnMain(t *testing.T) {
 }
 
 func TestReleaseAssetsItKeys(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	run := func(t *testing.T, env []string, args ...string) (string, error) {
 		t.Helper()

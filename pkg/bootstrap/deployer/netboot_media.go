@@ -39,11 +39,12 @@ type remoteHost = RemoteStager
 type netbootMediaPaths struct {
 	tftpDir   string
 	arm64IPXE string
+	x86IPXE   string
 }
 
 // stageNetbootMedia copies a netboot media build (container.NetbootMedia)
 // into the deploy target's DataDir, laid out as it is in the build, and
-// returns the container paths of its TFTP tree and arm64 iPXE. A copy
+// returns the container paths of its TFTP tree and iPXE binaries. A copy
 // already there is kept when its checksums file is the build's and every
 // file still matches it; otherwise what the build owns is removed first,
 // so no file of an older build survives, and the build is uploaded with
@@ -59,6 +60,9 @@ func stageNetbootMedia(ctx context.Context, host remoteHost, localRoot, remoteRo
 	}
 	if media.ARM64IPXE != "" {
 		paths.arm64IPXE = path.Join(containerDataDir, filepath.ToSlash(filepath.Clean(media.ARM64IPXE)))
+	}
+	if media.X86_64IPXE != "" {
+		paths.x86IPXE = path.Join(containerDataDir, filepath.ToSlash(filepath.Clean(media.X86_64IPXE)))
 	}
 
 	localSums, err := artifacts.FileSHA256(filepath.Join(localRoot, container.NetbootMediaSums))
@@ -77,6 +81,9 @@ func stageNetbootMedia(ctx context.Context, host remoteHost, localRoot, remoteRo
 	owned := []string{container.NetbootMediaIndex, container.NetbootMediaSums, container.HTTPBootDir}
 	if media.ARM64IPXE != "" {
 		owned = append(owned, filepath.Clean(media.ARM64IPXE))
+	}
+	if media.X86_64IPXE != "" {
+		owned = append(owned, filepath.Clean(media.X86_64IPXE))
 	}
 	owned = append(owned, ownedDirs(media)...)
 	clear := make([]string, 0, len(owned))
@@ -112,9 +119,6 @@ func stageNetbootMedia(ctx context.Context, host remoteHost, localRoot, remoteRo
 	return paths, nil
 }
 
-// buildFiles lists a build's files and directories, slash-separated and
-// relative to root, with the checksums file last so a partial upload is
-// never mistaken for a complete one.
 // ownedDirs lists the directories a build owns, relative to the data
 // directory. The canonical HTTP boot directory is always one, whether or not
 // this build has HTTP boot files: a build without them must not leave an
@@ -145,6 +149,9 @@ func verifyCommand(remoteRoot string, media *container.NetbootMedia) string {
 		" && l=$(mktemp) && " + listed + " && { " + unlisted + "; r=$?; rm -f \"$l\"; exit $r; }"
 }
 
+// buildFiles lists a build's files and directories, slash-separated,
+// relative to root and sorted, with the checksums file last among the files
+// so a partial upload is never mistaken for a complete one.
 func buildFiles(root string) (files, dirs []string, err error) {
 	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {

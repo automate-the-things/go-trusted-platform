@@ -454,7 +454,7 @@ func TestSingularAccessors_IdentifierTravelsInThePath(t *testing.T) {
 			grpcMethod: "/platform.v1.DeviceService/GetDevice",
 			req:        &platformv1.GetDeviceRequest{Id: 42},
 			resp:       &platformv1.GetDeviceResponse{},
-			wantPath:   "/api/v1/devices/42",
+			wantPath:   "/api/v1/platform/devices/42",
 			strippedIn: "id",
 		},
 		{

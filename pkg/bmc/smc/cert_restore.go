@@ -24,7 +24,6 @@ package smc
 
 import (
 	"context"
-	"crypto/sha256"
 	"crypto/x509"
 	"fmt"
 	"net/http"
@@ -57,6 +56,9 @@ func (e ErrDefaultSSLFailed) Error() string {
 	return fmt.Sprintf("smc: CGI SSL_DEFAULT failed: status=%d: %s", e.StatusCode, truncate(e.Body, 200))
 }
 
+// HTTPStatus returns the status the controller answered SSL_DEFAULT with.
+func (e ErrDefaultSSLFailed) HTTPStatus() int { return e.StatusCode }
+
 // RestoreFactoryCertificate implements bmc.FactoryCertRestorer on the
 // Supermicro ATEN CGI CertManager.
 //
@@ -68,7 +70,8 @@ func (e ErrDefaultSSLFailed) Error() string {
 //  5. Logout (best-effort).
 //  6. Wait for the HTTPS port to respond (waitForReady).
 //  7. Re-capture the certificate and verify it differs from the pre-restore
-//     fingerprint; return ErrFactoryRestoreUnchanged when equal.
+//     fingerprint; return ErrRestoreUnchanged, which wraps
+//     bmc.ErrFactoryRestoreUnchanged, when equal.
 //
 // Hardware note: the SSL_DEFAULT op code follows the same session/SID
 // pattern as SSL_VALIDATE in cgi_cert.go. The op has been tested only
@@ -79,7 +82,7 @@ func (m *CertManager) RestoreFactoryCertificate(ctx context.Context) (*x509.Cert
 	if err != nil {
 		return nil, ErrTransport{Op: "restore pre-cert capture", Cause: err}
 	}
-	preFingerprint := certDERSHA256Hex(preCert)
+	preFingerprint := bmc.CertDERSHA256Hex(preCert)
 
 	// Step 2: login.
 	sid, err := m.login(ctx)
@@ -110,7 +113,7 @@ func (m *CertManager) RestoreFactoryCertificate(ctx context.Context) (*x509.Cert
 	}
 
 	// Step 7: verify the certificate actually changed.
-	if certDERSHA256Hex(postCert) == preFingerprint {
+	if bmc.CertDERSHA256Hex(postCert) == preFingerprint {
 		return nil, ErrRestoreUnchanged{DERFingerprint: preFingerprint}
 	}
 	return postCert, nil
@@ -125,6 +128,12 @@ type ErrRestoreUnchanged struct {
 // Error implements error.
 func (e ErrRestoreUnchanged) Error() string {
 	return fmt.Sprintf("smc: factory cert restore: certificate unchanged after restart (fingerprint=%s)", e.DERFingerprint)
+}
+
+// Unwrap returns the same outcome as the error every backend shares, so a
+// caller that knows only package bmc finds it, with the fingerprint.
+func (e ErrRestoreUnchanged) Unwrap() error {
+	return bmc.ErrFactoryRestoreUnchanged{DERFingerprint: e.DERFingerprint}
 }
 
 // defaultSSL posts op=SSL_DEFAULT to /cgi/op.cgi. On firmware revisions
@@ -159,13 +168,6 @@ func (m *CertManager) defaultSSL(ctx context.Context, sid string) error {
 		return ErrDefaultSSLFailed{StatusCode: resp.StatusCode, Body: body}
 	}
 	return nil
-}
-
-// certDERSHA256Hex returns the hex-encoded SHA-256 of a certificate's DER bytes.
-// Kept local to avoid importing the parent bmc package unexported helper.
-func certDERSHA256Hex(cert *x509.Certificate) string {
-	sum := sha256.Sum256(cert.Raw)
-	return fmt.Sprintf("%x", sum)
 }
 
 // compile-time check: CertManager implements bmc.FactoryCertRestorer.

@@ -39,7 +39,7 @@ func mcpPortStateSetters(svc *SDNService) map[string]func(ctx context.Context, b
 }
 
 func TestMCPSDNSetPortState_AppliesStateAndIngressPolicing(t *testing.T) {
-	ctx := context.Background()
+	ctx := operatorContext()
 	for name := range mcpPortStateSetters(nil) {
 		t.Run(name, func(t *testing.T) {
 			mockClient := NewConfigurableMockOVSClient()
@@ -65,7 +65,7 @@ func TestMCPSDNSetPortState_AppliesStateAndIngressPolicing(t *testing.T) {
 }
 
 func TestMCPSDNSetPortState_Errors(t *testing.T) {
-	ctx := context.Background()
+	ctx := operatorContext()
 	cases := []struct {
 		name   string
 		bridge string

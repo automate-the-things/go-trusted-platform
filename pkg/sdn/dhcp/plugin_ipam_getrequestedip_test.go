@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam/backends"
 )
 
@@ -247,5 +248,116 @@ func TestIPAMPlugin_SetOptions_UpdatesDefaultLease(t *testing.T) {
 		// We can verify this by checking the options
 		retrieved := plugin.GetOptions()
 		assert.Equal(t, 2*time.Hour, retrieved.LeaseTime)
+	})
+}
+
+// TestIPAMPlugin_GetRequestedIP_PureIPv6Ciaddr tests the To16 fallback path
+// when ciaddr contains a pure IPv6 address (not IPv4-mapped).
+// This tests lines 572-575 in plugin_ipam.go.
+func TestIPAMPlugin_GetRequestedIP_PureIPv6Ciaddr(t *testing.T) {
+	ctx := context.Background()
+	allocator := backends.NewMemoryBackend()
+	defer allocator.Close()
+
+	poolID := "test-pool"
+	err := allocator.CreatePool(ctx, &ipam.Pool{
+		ID:                   poolID,
+		Name:                 "test-pool",
+		CIDR:                 netip.MustParsePrefix("192.0.2.0/24"),
+		Gateway:              netip.MustParseAddr("192.0.2.1"),
+		DefaultLeaseDuration: 24 * time.Hour,
+	})
+	require.NoError(t, err)
+
+	opts := DHCPOptions{
+		SubnetMask: net.CIDRMask(24, 32),
+		Router:     netip.MustParseAddr("192.0.2.1"),
+		LeaseTime:  time.Hour,
+	}
+
+	plugin, err := NewIPAMPlugin(allocator, poolID, opts)
+	require.NoError(t, err)
+	defer plugin.Close()
+
+	handler := plugin.Handler4()
+
+	t.Run("handles pure IPv6 ciaddr that falls through to To16", func(t *testing.T) {
+		mac, _ := net.ParseMAC("00:11:22:33:AA:01")
+
+		// Create a DHCP request with a pure IPv6 address as ciaddr
+		// This is unusual in DHCPv4 but tests the fallback path
+		requestReq, _ := dhcpv4.New(
+			dhcpv4.WithHwAddr(mac),
+			dhcpv4.WithMessageType(dhcpv4.MessageTypeRequest),
+		)
+
+		// Set a pure IPv6 address (not IPv4-mapped)
+		// For example, ::1 (localhost) or 2001:db8::1
+		// Note: In DHCPv4, this should result in a NAK since it's not a valid IPv4
+		// But this tests the To16 fallback path in getRequestedIP
+		pureIPv6 := net.ParseIP("2001:db8::1")
+		require.NotNil(t, pureIPv6)
+		require.Nil(t, pureIPv6.To4()) // Verify To4 returns nil
+
+		requestReq.ClientIPAddr = pureIPv6
+
+		requestResp, _ := dhcpv4.NewReplyFromRequest(requestReq)
+		requestResp.ServerIPAddr = net.ParseIP("192.0.2.1")
+
+		// The request will be NAK'd because the IPv6 address isn't in the pool
+		// but this exercises the To16 path in getRequestedIP
+		result, stop := handler(requestReq, requestResp)
+		require.NotNil(t, result)
+		assert.True(t, stop)
+		assert.Equal(t, dhcpv4.MessageTypeNak, result.MessageType())
+	})
+
+	t.Run("handles IPv6 loopback ciaddr that falls through to To16", func(t *testing.T) {
+		mac, _ := net.ParseMAC("00:11:22:33:AA:02")
+
+		requestReq, _ := dhcpv4.New(
+			dhcpv4.WithHwAddr(mac),
+			dhcpv4.WithMessageType(dhcpv4.MessageTypeRequest),
+		)
+
+		// IPv6 loopback (::1) - To4() returns nil
+		ipv6Loopback := net.ParseIP("::1")
+		require.NotNil(t, ipv6Loopback)
+		require.Nil(t, ipv6Loopback.To4())
+
+		requestReq.ClientIPAddr = ipv6Loopback
+
+		requestResp, _ := dhcpv4.NewReplyFromRequest(requestReq)
+		requestResp.ServerIPAddr = net.ParseIP("192.0.2.1")
+
+		// The request will be NAK'd but exercises the To16 path
+		result, stop := handler(requestReq, requestResp)
+		require.NotNil(t, result)
+		assert.True(t, stop)
+		assert.Equal(t, dhcpv4.MessageTypeNak, result.MessageType())
+	})
+
+	t.Run("handles link-local IPv6 ciaddr that falls through to To16", func(t *testing.T) {
+		mac, _ := net.ParseMAC("00:11:22:33:AA:03")
+
+		requestReq, _ := dhcpv4.New(
+			dhcpv4.WithHwAddr(mac),
+			dhcpv4.WithMessageType(dhcpv4.MessageTypeRequest),
+		)
+
+		// Link-local IPv6 address - To4() returns nil
+		linkLocal := net.ParseIP("fe80::1")
+		require.NotNil(t, linkLocal)
+		require.Nil(t, linkLocal.To4())
+
+		requestReq.ClientIPAddr = linkLocal
+
+		requestResp, _ := dhcpv4.NewReplyFromRequest(requestReq)
+		requestResp.ServerIPAddr = net.ParseIP("192.0.2.1")
+
+		result, stop := handler(requestReq, requestResp)
+		require.NotNil(t, result)
+		assert.True(t, stop)
+		assert.Equal(t, dhcpv4.MessageTypeNak, result.MessageType())
 	})
 }

@@ -25,6 +25,7 @@ ServiceNAT           = "nat"
 ServiceTunnels       = "tunnels"
 ServiceProxy         = "proxy"
 ServiceHostFW        = "hostfw"         // #569
+ServiceRIB           = "rib"            // runs with tunnels or transit
 ServiceManagementVPN = "management-vpn" // runs over GatewayRuntime.VPN
 ```
 
@@ -40,7 +41,7 @@ section from neither (see *Supervised handlers* below):
 
 | Table | Type | `Start` | `IsActive` / `Health` |
 |---|---|---|---|
-| `serviceBuilders` (`overlay`, `firewall`, `nat`, `nat64`, `load-balancer`, `hostfw`, `fhrp`, `tunnels`, `transit`, `edge`, `dhcp`, `pxe`, `inspection`, `management-vpn`) | `backedServiceHandler` | builds the backend; a build or start failure returns the backend's error and leaves nothing registered | the built backend's own `Active` / `Healthy` |
+| `serviceBuilders` (`overlay`, `firewall`, `nat`, `nat64`, `load-balancer`, `hostfw`, `rib`, `fhrp`, `tunnels`, `transit`, `edge`, `dhcp`, `pxe`, `inspection`, `management-vpn`) | `backedServiceHandler` | builds the backend; a build or start failure returns the backend's error and leaves nothing registered | the built backend's own `Active` / `Healthy` |
 | `serviceRefusals` (empty) | `refusedServiceHandler` | `ErrServiceUnavailable{Service, Reason}` | `false` / `ErrServiceUnavailable` |
 
 The refusal table is kept, empty, for a section that has no backend yet. A
@@ -68,10 +69,12 @@ service means adding a builder (and a `backedService` adapter if the backend's
 lifecycle does not already fit) — never a handler type of its own, and never a
 handler that reports active without a backend.
 
-The builder ordering is `EnabledServices()` in `types.go`: firewall, nat,
-load-balancer, nat64, hostfw, tunnels, fhrp, transit, overlay, the provisioning
-sections (edge, dhcp, pxe), then management-vpn. Tunnels start before fhrp and
-transit so VRRP groups and BGP sessions have their interfaces. A section that fails to start, refused or not,
+The builder ordering is `EnabledServices()` in `types.go`: rib (when tunnels or
+transit is enabled), firewall, nat, load-balancer, nat64, hostfw, tunnels, fhrp,
+transit, overlay, the provisioning sections (edge, dhcp, pxe), then
+management-vpn. rib comes first because the first service of the `datapath`
+process starts the whole process, and its tunnels wait for rib. Tunnels start
+before fhrp and transit so VRRP groups and BGP sessions have their interfaces. A section that fails to start, refused or not,
 fails startup: the services already started are stopped again
 (`rollbackStartedServices`) and the base pipeline is removed.
 
@@ -87,8 +90,9 @@ the builders need beyond OVS:
 |---|---|---|
 | `Listeners hostfw.ListenerInventory` | `hostfw.StaticInventory{}` (no daemon listener admitted) | `hostfw` |
 | `HostFWApplier hostfw.Applier` | `hostfw.NewNetlinkApplier()` | `hostfw` |
-| `TunnelManager` | `tunnel.NewManager(logger, WithKeyProvider(SecretResolver), WithUplinks(tunnel.NewUplinkManager(logger)))` | `tunnels`; its tunnel names are appended to `hostfw.Config.Tunnels` |
+| `TunnelManager` | `tunnel.NewManager(logger, WithKeyProvider(SecretResolver), WithUplinks(tunnel.NewUplinkManagerWithRoutes(logger, RouteOwner)))` | `tunnels`; its tunnel names are appended to `hostfw.Config.Tunnels` |
 | `UplinkManager` | the `tunnel.UplinkManager` built with the default manager (this field is ignored then) | `tunnels`; required alongside an injected `TunnelManager` when `routing-uplinks:` is set (`ErrServiceUnavailable` otherwise) |
+| `RouteOwner tunnel.RouteOwner` | the `rib` service of the same gateway, called in the process (`hostedRoutes`) | `tunnels`; `gatewayd service run` sets a client of the `rib` process's socket when it hosts `tunnels` without `rib` (`connectRIB` in `commands/route_owner.go`), and `HostRuntime.Close` closes it |
 | `BGPServer bgp.BGPServerInterface` | in-process GoBGP server | `transit` |
 | `SecretResolver bgp.SecretResolver` | none — a neighbour or tunnel that names a reference fails closed (`bgp.ErrSecretResolverRequired`, `tunnel.ErrKeyProviderRequired`) | `transit`, `tunnels` |
 | `Logger` | `Runtime.Logger`, else `slog.Default()` | all |
@@ -206,6 +210,7 @@ new code uses service sections.
 | `pkg/sdn/gateway` | `node.go`, `types.go`, `runtime.go`, `pipeline.go`, `zone_service.go` | Node model, service registry, runtime lifecycle, the base OpenFlow pipeline (`EnsurePipeline` / `RemovePipeline` / `BasePipelineRules` / `ReadPipelineOwner`, #567), zones |
 | `pkg/sdn/gateway/modes` | `overlay.go`, `overlay_evpn.go`, `overlay_flows.go`, `overlay_flowtable.go` | The EVPN overlay mode handler — the package's only handler. See [§5a](#5a-the-overlay-mode-handler-in-modes) |
 | `pkg/sdn/gateway/services` | `firewall/`, `loadbalancer/`, `perf/`, `hostfw/` | Service implementations; `hostfw` is the nftables host packet filter (`Ruleset`, `Render`, `Service`, `NetlinkApplier`, `ListenerInventory`) |
+| `pkg/sdn/gateway/rib` | `rib.go`, `watch.go`, `feed.go`, `preserved.go`, `record.go`, `producers.go`, `errors.go` | The route owner: installs the producers' routes and rules by administrative distance, adopts them by protocol number at start (`TestRib_AdoptsByProtocol`), removes those of a producer that does not come back or does not end its sync at a deadline that no restart extends (`TestRetention_RibRestartsNeverExtend`), never replaces a foreign route (`TestRib_NeverReplacesAForeignRoute`), tells each producer which of its routes the kernel holds (`TestFeed_SnapshotThenContiguousDeltas`), and names the address families whose routes stayed untouched while their producer was gone (`TestPreserved_UntouchedFamily`) |
 | `pkg/sdn/gateway/controlplane` | `reporter.go`, `reconciler.go`, `config.go` | Reports state up, fetches and applies desired config down; `gatewayd serve` starts both loops when the `control-plane:` section is enabled |
 | `pkg/sdn/gateway/state` | | Local gateway state |
 | `pkg/sdn/gateway/proxysvc` | | Proxy service adapter |
@@ -217,8 +222,8 @@ new code uses service sections.
 | `ErrPipelineBridgeMissing` | the runtime names no bridge |
 | `ErrPipelineOwned{Bridge, Owner}` | another gateway's pipeline holds the bridge; two owners would replace each other's table-0 flow silently |
 | `ErrPipelineTerminalUnknown{Terminal}` | not `normal` or `overlay` |
-| `ErrPipelineInstallFailed{Bridge, Step, Cause}` | a failed install step; flows and `fail_mode` are rolled back |
-| `ErrPipelineRemoveFailed{Bridge, Step, Cause}` | a failed removal; the record is kept so a retry can finish |
+| `ErrPipelineInstallFailed{Bridge, Step, Cause}` | a failed install step; flows and `fail_mode` are rolled back. When the bridge refuses the old `fail_mode`, the error is `ErrRollbackIncomplete` with both causes, and the next `RemovePipeline` restores it |
+| `ErrPipelineRemoveFailed{Bridge, Step, Cause}` | a failed removal, a refused `fail_mode` restore included; the record is kept so a retry can finish |
 | `ErrPipelineOwnerReadFailed{Bridge, Cause}` | `ReadPipelineOwner` could not read `external_ids` |
 
 `Gateway.Start` surfaces the first as `ErrStartupFailed{Phase: "pipeline"}`
@@ -249,9 +254,10 @@ caller, and the gateway says so rather than treating either as a no-op.
 
 The five BGP verbs have one implementation, `GatewayService` in
 `pkg/api/daemon`, bound on every transport. `SetBGPSpeaker` has no production
-caller, so every verb answers the typed "not configured" error. Backing it
-needs the platformd→gatewayd link that [api.md](api.md) §5a leaves to a design
-decision. The bindings, validation and error mapping are in
+caller, so every verb answers the typed "not configured" error. gatewayd's
+`routing` process serves the same five verbs on its own socket
+([supervisor.md](supervisor.md) section (f)); platformd does not call them.
+The bindings, validation and error mapping are in
 [BGP API](../bgp/api.md).
 
 ## 3. Exported surface — the trusted reverse proxy
@@ -525,6 +531,29 @@ to `Gateway.Apply` (`pkg/sdn/gateway/reconcile.go`).
   (`gwstate.DesiredConfigState`: `version`, `applied_at`, `attempted_at`,
   `last_error`) rides the next telemetry push, so the control plane sees
   whether what it authored took effect.
+- **The datapath process applies its last document again at start.** After a
+  document is applied in whole, the `datapath` child writes the load-balancer
+  and NAT sections it applied (`Gateway.AppliedDesired`) to
+  `<data-dir>/fhrp/desired.json` (`Definition.DesiredPath`), mode `0600`, in a
+  temporary file renamed over the old one. A child that starts applies the
+  file once its services are up and before `READY=1`
+  (`ipc.Server.RestoreDesired`), so VIPs and DNAT rules are back while the
+  control plane is unreachable. The control plane stays the author: a document
+  it sends is applied over the kept sections and replaces the file, one that
+  arrives first is never overwritten by the file, and one with neither section
+  removes it. The file carries no version, so a document that holds more than
+  the kept sections is never skipped as already applied. Without a
+  `--data-dir` nothing is kept.
+- **A damaged file is reported, never taken as an empty configuration.** One
+  that cannot be read, does not parse, holds neither section or cannot be
+  applied is `ipc.ErrDesiredFile{Path, Op, Cause}`: it is logged, left in
+  place and carried as the child's start error in `Status`, with the services
+  up, until a document replaces it. A file that cannot be written is reported
+  the same way and does not fail the apply; the next document, a repeated one
+  included, tries the write again.
+- **The `vpn` process keeps no peers on disk.** Its `Definition` names no
+  `DesiredFile`. Which peers it admits comes from the control plane at each
+  start, so a peer revoked while `vpn` was down never comes back from a file.
 
 On the control plane the document comes from `DesiredConfigSource`
 (`pkg/webservice/v1/rest/gateway/control_plane.go`), which returns the
@@ -810,7 +839,9 @@ A tunnel's `uplink:` names an entry of `routing-uplinks:`.
 | Invariant | Where |
 |---|---|
 | A tunnel naming an `uplink:` not declared under `routing-uplinks:` fails `GatewayConfig.Validate` with `*tunnel.ErrUplinkUnknown`; so does a duplicate uplink name or table (`*tunnel.ErrInvalidUplinkConfig`) | `GatewayConfig.validateTunnels` |
-| Start programs every routing uplink first, then the tunnels; a failure at either step removes whatever was created (tunnels in reverse, then the uplink manager's state) | `tunnelsBackend.Start` |
+| Start programs every routing uplink first, then the tunnels; a failure at either step removes whatever was created (tunnels in reverse, then the uplink manager's state), and an error of that removal is returned with the first one | `tunnelsBackend.Start` |
+| After the last tunnel, Start ends the synchronization with `rib`, which then removes the routes and rules an earlier process left and this one did not send. A failure fails the start and removes nothing | `tunnelsBackend.Start`, `UplinkManager.EndOfSync` |
+| `tunnels` is unhealthy while a route or rule it handed to `rib` is not installed | `tunnelsBackend.Healthy`, `UplinkManager.RoutesErr` |
 | Stop removes the tunnels, closes the tunnel manager, then closes the `UplinkManager`, so tables go after the tunnels pinned to them | `tunnelsBackend.Stop` |
 | A `routing-uplinks:` section alone enables the `tunnels` service | `GatewayConfig.EnabledServices` |
 
@@ -821,6 +852,8 @@ A tunnel's `uplink:` names an entry of `routing-uplinks:`.
 | `ipsec`: SAs before policies before the carrier; any failure unwinds; removal is the reverse; `Rekey` updates SAs in place, outbound first | `installIPsec`, `removeIPsec`, `rekeyIPsec` |
 | `wireguard` is `ErrTransportUnavailable` under the `fips` build tag, at validation and at create/rekey | `wireguard_fips.go` |
 | Uplink tables are 100–252; source rules at `priority` (default 1000), tunnel pins at `priority - 100` (clamped at 1); rules already in the kernel are adopted, not duplicated | `UplinkManager` |
+| The uplinks write no route or rule themselves: `rib` does, as producer `tunnels`. A call waits up to 10 seconds for a `rib` that is away; its error, and a route `rib` did not install (`ErrRouteNotInstalled`), reach the caller of the uplink. On every new session with `rib` the producer registers, sends its whole set and ends the synchronization again | `routeProducer` in `pkg/sdn/tunnel/route_producer.go` |
+| A gateway of the version before `rib` marked its default routes, source rules and tunnel pins with no protocol number. The start removes such an entry when every field is the one that version set for the configured uplink or tunnel. Any other default route or rule of an uplink's table that no routing program wrote stays, and the log names it | `UplinkManager.retireUnmarked`, `reportUnmarked` |
 | A tunnel bound to an uplink is unbound before its interface is removed; a bind failure removes the tunnel just created | `Manager.EnsureTunnel`, `removeTunnelLocked` |
 | A GRE-transport link already in the kernel that matches its config exactly (kind, endpoints, key, TTL, MTU, up, exactly the tunnel addresses) is adopted, not recreated, so a relaunched datapath child does not drop the traffic it carries. A WireGuard device is adopted when it also matches on its private key and listen port, read back from the kernel; its peers are then reconciled by diff (a peer not configured removed, the configured one set in place only where it differs), so the peer's session survives. An IPsec-transport carrier is adopted on the GRE test; its SAs and policies are then reconciled against the kernel's: each is read back, a matching one kept (its sequence numbers and replay state survive), a differing SA deleted and re-added, a differing policy replaced in place, a missing one added. A kernel in lockdown confidentiality mode returns SA keys zeroed, so there its SAs are always replaced. Any other difference is deleted and recreated | `Manager.adoptable`, `linkMatches`, `adoptWireGuard`, `wireGuardPeerDiff`, `adoptIPsec`, `reconcileIPsec` |
 
@@ -828,7 +861,8 @@ The `backedServiceHandler` (#568) builds both managers from these sections and
 hands the tunnel manager the `HostRuntime` secret resolver as its
 `KeyProvider` (#592, see the secret store above), so an `ipsec` or `wireguard`
 tunnel resolves its key references through the same store the transit speaker
-uses, and the `UplinkManager` via `tunnel.WithUplinks`.
+uses, and the `UplinkManager` via `tunnel.WithUplinks`. The `UplinkManager` gets
+the `HostRuntime` route owner.
 
 Beside the point-to-point `Manager`, the package carries the two remote-access
 devices the VPN data planes own (#584 PR 2): `WireGuardHub` — one interface,
@@ -902,7 +936,7 @@ model.
 
 | Type | What it is |
 |---|---|
-| `Class`, `Definition` | a privilege class (`ClassKernel`, `ClassParser`) and one process: name, class, hosted services, capabilities, `AddressFamilies`, `MemoryMax`, `CPUMax`, `Unprivileged`, `Supervised`, `ReconcilesDesired` (the process applies a section of the desired document: `datapath` the load-balancer and NAT sections, `vpn` the vpn section), and `StateDir` (the directory under `--data-dir` the process keeps its own state in: `vpn` for the vpn child's revocation journal) |
+| `Class`, `Definition` | a privilege class (`ClassKernel`, `ClassParser`) and one process: name, class, hosted services, capabilities, `AddressFamilies`, `MemoryMax`, `CPUMax`, `Unprivileged`, `Supervised`, `ReconcilesDesired` (the process applies a section of the desired document: `datapath` the load-balancer and NAT sections, `vpn` the vpn section), `StateDir` (the directory under `--data-dir` the process keeps its own state in: `vpn` for the vpn child's revocation journal, `fhrp` for the datapath's VIP inventory and desired configuration), and `DesiredFile` (the file in it that holds the last desired configuration applied: `desired.json` for `datapath`, none for `vpn`) |
 | `DefinitionForService`, `DefinitionByName`, `Definitions`, `Processes` | the class table's lookups; `Processes(enabled)` returns only the processes those services need, each carrying only the enabled ones |
 | `Supervisor` | implements `gateway.ServiceSupervisor`: `Supervises`, `StartService`, `StopService`, `ServiceActive`, `ServiceHealth`, `ServiceSnapshot`, `Apply`, plus `Snapshot` and `Shutdown` |
 | `Config`, `Settings` | the supervisor's wiring, and the `process:` YAML section that builds it |
@@ -1573,7 +1607,7 @@ the `vpn` child reads it as the service account when its lease store rebuilds
 `vpn/` is not enough to read a file in it, so the read failed with `EACCES` and
 the VPN did not start. A `Definition` therefore names the
 `StateFiles` it reads back (`vpn`: `gateway.VPNRevocationJournalFile`,
-`pkg/sdn/gateway/process/class.go:194`), and for an `Unprivileged` child
+`pkg/sdn/gateway/process/class.go:339`), and for an `Unprivileged` child
 `ensureStateDir` hands each one that exists to the child's uid and gid before
 every launch, while the supervisor is still root
 (`pkg/sdn/gateway/process/supervisor.go:474`, `handOverStateFiles`,
@@ -1661,13 +1695,14 @@ the child's verdict, so no snapshot section needs `ServiceSnapshot`; the
 service's health instead.
 
 `datapath` (`firewall`, `nat`, `load-balancer`, `nat64`, `tunnels`, `fhrp`,
-`overlay`) is a kernel-class process. Every other supervised process but `wireguard` and
-`hostfw` is a parser class and runs unprivileged. `datapath` stays uid 0 with
+`overlay`) is a kernel-class process. Every other supervised process but `wireguard`,
+`hostfw` and `rib` is a parser class and runs unprivileged. `datapath` stays uid 0 with
 exactly `CAP_NET_ADMIN` and `CAP_NET_RAW`, because it holds the OVS runtime and
 programs the kernel (`TestSupervises_OnlyTheMovedProcessIsSupervised`).
 `hostfw` runs in a kernel-class process of its own: uid 0,
 `CAP_NET_ADMIN` alone, `AF_UNIX` and `AF_NETLINK`
-(`TestClassTable_HostFWRunsAlone`). It builds its ruleset from its own
+(`TestClassTable_HostFWRunsAlone`), and so does `rib`
+(`TestClassTable_RibHoldsNetAdminAlone`). `hostfw` builds its ruleset from its own
 configuration (the tunnel names and FHRP interfaces are read from the
 configuration, not from the running services) and takes no section of the
 desired document, so the supervisor's apply and snapshot pick the one
@@ -1767,6 +1802,20 @@ and perf is platformd's local OVS perf service. `Stop` and `ForceStop` close
 the client. `TestNew_ServesGatewayBackendsOverIPC` proves the production
 wiring against a real IPC server.
 
+**The routing service.** The `routing` child serves `BGPStatus`, `BGPPeers`,
+`BGPPrefixes`, `BGPAnnounce` and `BGPWithdraw` on `routing.sock`, and admits the
+uids in `process.platform-uids` to them. The supervisor serves
+`supervisor.sock`: whether the gateway has a `bgp:` section, and which `routing`
+child runs now. `ipc.DialRouting` and `ipc.DialSupervised` are the clients that
+check who listens on the two sockets. What each one refuses is in
+[supervisor.md](supervisor.md) section (f).
+
+**One runtime directory.** `Settings.Config` makes `process.runtime-dir`
+absolute and clean once, from the supervisor's working directory, so the
+children, their sockets and the supervisor's own socket use one directory. It
+refuses a directory whose socket paths do not fit in a Unix socket address
+(`ipc.ErrSocketPathTooLong`, at most 107 bytes).
+
 **Readable as the service account.** The child reads the gatewayd
 configuration — and, for the processes that build them, the `secret-store:`
 client files and `platform-ca-file` — after dropping to `process.user`. Those
@@ -1803,13 +1852,15 @@ route to an echo backend, and a load balancer with one config VIP on an
 OpenFlow 1.3 bridge the suite creates (`br-gwsup`, through an `sdn:` section).
 It keeps four clients requesting through the proxy.
 `TestGatewaydSupervisorKillUnderLoad` checks that the children are exactly
-`datapath`, `proxy` and `routing`, the classes the assembly starts. Before
+`datapath`, `proxy`, `rib` and `routing`, the classes the assembly starts. Before
 each kill it records the bridge: `ovs-ofctl dump-flows` and `dump-groups`,
 counters dropped and each gateway cookie cut to its owner id. It then
 `SIGKILL`s each child in turn and asserts the following:
 
 - a child with a new PID answers its probe within the relaunch bound: the
-  proxy serves, the BGP port accepts, and the datapath child has reprogrammed
+  proxy serves, the BGP port accepts, `rib` has kept the planted route with the
+  protocol number of `bgp` and removed the one of `tunnels`, which is not
+  configured, and the datapath child has reprogrammed
   the bridge, its flows and groups equal to the recorded ones and none under a
   generation the killed child stamped. A generation is a cookie whose low 32
   bits are nonzero (`ovs.NewGenerationCookie` never draws 0); the fixed
@@ -1818,10 +1869,10 @@ counters dropped and each gateway cookie cut to its owner id. It then
   generations, so the probe compares their flows but not their cookies;
 - every other child keeps its PID;
 - after `ovs-appctl revalidator/wait` the bridge still holds the recorded flows
-  and groups, and a kill of `proxy` or `routing` leaves even the generations
+  and groups, and a kill of `proxy`, `rib` or `routing` leaves even the generations
   unchanged;
 - traffic flows again within the same bound;
-- killing `datapath` or `routing` costs the proxy no failed request.
+- killing `datapath`, `rib` or `routing` costs the proxy no failed request.
 
 `TestGatewaydSupervisorMemoryMaxRestartsOnlyThatChild` drives `routing` past
 its limit from outside. It checks the child sits in its own leaf at the class
@@ -1854,7 +1905,7 @@ of a child, then asserts the following:
 - every child dies with it, through the parent-death signal;
 - the bridge's flows, groups and generations are exactly what the datapath
   child left, because a killed child runs no stop path;
-- a successor supervisor started on the same configuration brings all three
+- a successor supervisor started on the same configuration brings all four
   children back, and its datapath adopts the bridge under a generation of its
   own with nothing flushed.
 
@@ -1965,6 +2016,37 @@ Each peer carries its lease's deadline (`expires_at_unix_nano`). The plane host
 removes a peer whose deadline has passed (`PlaneHost.ExpirePeers`), and
 `RenewVPNPeer` extends the deadline of a peer it already holds.
 
+**When the `wireguard` process restarts**, its tunnels end with it: the hub
+device goes, and the new process holds no peer. The admission service installs
+the peers again without a restart of its own. `ipc.Client` numbers its
+connections to the socket and replaces a lost one by itself
+(`Client.WaitPeerConnection`); each plane that reports them
+(`vpn.PeerConnectionWaiter`, which `DatapathPlane` implements) is followed from
+the service's `Start` to its `Stop`. For each replaced connection, the service:
+
+- reads every stored lease of that plane again under the enrolment gate and the
+  device's lock, and installs its peer only while the lease is live: an
+  expired, revoked or removed lease gets none, also when it ends during the
+  reinstall (`TestDatapathPlane_NewConnectionReinstallsLivePeers`,
+  `TestDatapathPlane_ExpiredLeaseIsNotReinstalled`,
+  `TestDatapathPlane_ALeaseEndingDuringTheReinstallIsNotInstalled`);
+- sends each peer with its lease's deadline through `InstallVPNPeer`, so the
+  hub's address checks and forward accepts apply as at admission. While a
+  client still holds an older deadline (`Lease.ClientExpiresAt`), the peer gets
+  that one, and the extension to the stored deadline follows from the sweep;
+- logs a failed or refused install (`vpn: peer reinstall failed; owed to the
+  sweep`) and tries it again at every `Sweep` until it succeeds or the lease
+  ends (`TestReinstall_AFailureIsRetriedByTheSweep`,
+  `TestReinstall_APeerThePlaneRefusesStaysOut`).
+
+A tunnel carries no traffic from the exit until its peer is installed again. A
+connection that did not change installs nothing
+(`TestDatapathPlane_AnUnchangedConnectionReinstallsNothing`).
+
+This holds for an admission service that runs over a `DatapathPlane`. gatewayd
+supplies no `VPNRuntime`, so its own `vpn` process refuses `management-vpn` with
+`ErrRuntimeMissing` and admits no peer to reinstall.
+
 *(planned)* Operator `stop`, `start` and `restart` verbs for the process, and an
 init-script stop hook that removes the hub when gatewayd itself is stopped.
 
@@ -1988,16 +2070,89 @@ VPNPlaneService         InstallVPNPeer(InstallVPNPeerRequest) -> InstallVPNPeerR
                         RemoveVPNPeer(RemoveVPNPeerRequest) -> RemoveVPNPeerResponse
                         ReconcileVPNPeers(ReconcileVPNPeersRequest) -> ReconcileVPNPeersResponse
                         RenewVPNPeer(RenewVPNPeerRequest) -> RenewVPNPeerResponse
+RouteService            Register, SyncRoutes, AddRoutes, WithdrawRoutes, EndOfSync,
+                        WatchInstalled (server stream), ListRoutes
 ```
 
 | Type | Purpose |
 |---|---|
-| `Server` | serves both services for one child; `Listen(path, mode, gid)`, `Serve()`, `Stop()`, `SetStartError(err)`, `SetVPNPlanes(host)` |
-| `Client` | `Status`, `Snapshot`, `SetPeers`, `ApplyDesired`, `InstallVPNPeer`, `RemoveVPNPeer`, `ReconcileVPNPeers`, `RenewVPNPeer`, `Close` |
+| `Server` | serves both services for one child; `Listen(path, mode, gid)`, `Serve()`, `Stop()`, `SetStartError(err)`, `SetVPNPlanes(host)`, `KeepDesired(path, applied, logger)`, `RestoreDesired(ctx)` |
+| `Client` | `Status`, `Snapshot`, `SetPeers`, `ApplyDesired`, `InstallVPNPeer`, `RemoveVPNPeer`, `ReconcileVPNPeers`, `RenewVPNPeer`, `RegisterRoutes`, `StartSession`, `SyncRoutes`, `AddRoutes`, `WithdrawRoutes`, `EndOfSync`, `EndOfSyncOriginating`, `WatchInstalled`, `ListRoutes`, `Close` |
 | `Identity` | registered identity: the parent's pidfd (`NewIdentity`, `OpenParentIdentity`) and the peers `SetPeers` registers; binds each connection to its caller at the handshake and closes it when the caller exits or is unregistered |
 | `Node` | what the server drives: `GetState`, `ServiceReports`, `Snapshot`, `Apply`, `DesiredConfigState` — `*gateway.Gateway` satisfies it |
 | `VPNPlanes` | the VPN data plane host the peer RPCs reach: `InstallVPNPeer`, `RemoveVPNPeer` — `*vpn.PlaneHost` satisfies it |
-| `Policy` | `ControlUIDs` (every method) / `DatapathUIDs` (the VPN peer methods); empty means uid 0 only. With `Identity` set: the supervisor-only methods admit the parent only, the VPN peer methods the parent or a registered peer named in `VPNPeers` |
+| `Policy` | `ControlUIDs` (every method) / `DatapathUIDs` (the VPN peer methods); empty means uid 0 only. With `Identity` set: the supervisor-only methods admit the parent only, the VPN peer methods the parent or a registered peer named in `VPNPeers`. The `RouteService` methods of a producer admit only a registered peer named in `RouteProducers`, which gives the producer; `ListRoutes` admits the parent only |
+| `RouteOwner` | the route owner `RouteService` reaches through `Services.Routes`; `*rib.RIB` satisfies it. When the connection a producer last registered on ends, the server calls its `Lost` (`route_session.go`) |
+
+#### The feed of installed routes
+
+`WatchInstalled` tells a registered producer which of its routes the kernel
+holds. The stream begins with every route `rib` holds for the producer, adopted
+ones included, then a message with `snapshot_end`. After that comes one message
+for each change, whatever caused it: a request of the producer, a route of
+another producer, a failed write, a deleted link, a route removed by hand. A
+message is a route with its state, or the key of a route `rib` no longer holds.
+The loss of a preserved family is a message too (see "Preserved families").
+
+- **Sequence.** The messages of one stream are numbered from 1 without gaps.
+  `Client.WatchInstalled` ends with `ErrFeedGap` on any other number.
+- **Bound.** 65536 changes wait for a producer that does not read. One more ends
+  the stream with `ErrFeedBehind` (`ResourceExhausted` on the wire), and the
+  producer opens a new one, which begins with a snapshot.
+- **Session.** The stream needs `Register` first and ends when the producer's
+  session ends.
+- **Stop.** `Server.Stop` ends the open streams. If a producer does not read its
+  stream, the server closes the connections after two seconds.
+
+`rib` finds a lost route by comparison (`watch.go`). The kernel's notifications
+of links, IPv4 addresses and routes only tell it when to compare what it
+installed with what the kernel holds. A deleted link takes its IPv4 routes
+without a message for each, and the kernel drops notifications when the socket's
+buffer is full. `rib` compares after each notification that can mean a lost
+route: a deleted or replaced route of its own, a link that is deleted or goes
+down, a removed address. It also compares when notifications were dropped. After
+a link or an address goes, and after dropped notifications, `rib` compares again
+one second later, because the kernel sends the notification of a lost link or
+address before it removes the routes.
+
+`rib` does not put a lost route back. The route has `installed` false and a
+reason until its producer sends it again. If another producer has a route for
+the same prefix, that one is installed in its place. A route that another
+program put in the place of `rib`'s own, with the same protocol number, table,
+prefix and metric, counts as `rib`'s.
+
+#### Preserved families
+
+The answer to `Register` holds two things: the preserved address families of the
+producer, and the deadline by which it has to send `EndOfSync`, as a
+`CLOCK_BOOTTIME` instant in nanoseconds. A family is preserved when no kernel
+route behind a prefix the producer had advertised in it changed from the
+producer's loss to its registration (`preserved.go`).
+
+- **What the producer advertises.** It sets `advertised` on a route it also
+  advertises, and names the prefixes it advertises without a route of its own in
+  `originated` of `EndOfSync`. An empty `originated` says that there are none.
+  Without `originated` no family is preserved. The producer sends `EndOfSync`
+  again when that set changes: before it advertises a new prefix, and after it
+  has withdrawn an old one.
+- **What is watched.** From the loss on, `rib` watches the place of each
+  advertised route, and for an originated prefix the main table and the local
+  table. An advertised or originated prefix without a kernel route at the loss
+  makes its family not preserved. `rib` does not look for a less specific route.
+- **What counts as a change.** Any route added, replaced or deleted at a watched
+  place, whoever did it, also if it was undone. A link or an address that goes
+  counts when a watched route uses it. A change within the second before the loss
+  counts too, because `rib` learns of the loss a moment late.
+- **What loses every family.** A new `rib` process, dropped notifications, a
+  producer that was not in sync when it was lost, routes that `rib` cannot read.
+  A planned stop leaves nothing to preserve.
+
+`rib` keeps this in memory only and writes none of it to its record. If a
+preserved family changes after the registration, the feed carries
+`preserved_lost` with the family, once. A loss before the feed is open follows
+the snapshot. What the producer sends or withdraws itself is no loss. The watch
+ends with the producer's next `EndOfSync`. No producer sends `advertised` or
+`originated` yet, so no family is preserved today.
 
 A child launched by the supervisor serves in **identity mode**
 (docs/gateway/supervisor.md (f), "Caller identity"): `gatewayd service run`
@@ -2060,7 +2215,7 @@ lifecycle. No packet traverses userspace.
 
 | Feature | Implementation |
 |---|---|
-| VIP management | `tcp`/`udp` IPv4 VIPs, config-driven at start plus runtime CRUD ([api.md §5](api.md#5-load-balancer)) |
+| VIP management | `tcp`/`udp` VIPs with an IPv4 or an IPv6 address, config-driven at start plus runtime CRUD ([api.md §5](api.md#5-load-balancer)) |
 | Algorithms | `hash` and `round-robin`, both mapped to select-group `dp_hash` selection |
 | Session persistence | Per-connection stickiness via conntrack (committed DNAT state) |
 | Health probes | TCP connect probes with rise/fall hysteresis |
@@ -2099,7 +2254,7 @@ table 20 (ct gate)   priority 260 per backend B:P of every VIP (reply divert):
                          -> load:1->reg1[0], ct(table=29,zone=Zhairpin,nat)
                      priority 250 per VIP (request divert):
                        ip,nw_proto=P,nw_dst=VIP,tp_dst=PORT
-                         -> ct(table=26,zone=Zvip,nat)
+                         -> load:MARK->reg1[16..31], ct(table=26,zone=Zconn,nat)
                      (the table-20 miss belongs to the base pipeline,
                       not to the load balancer)
 
@@ -2112,18 +2267,18 @@ table 26 (dispatch)  priority 400: ct_state=+inv+trk           -> drop
                      priority 0 miss:                          -> drop
 
 group G (select)     one bucket per healthy backend, weight = backend weight
-                       ct(commit,zone=Zvip,nat(dst=B:P),table=28)
+                       ct(commit,zone=Zconn,nat(dst=B:P),table=28)
 
 table 28 (hairpin)   priority 200 per VIP per hairpin prefix H:
-                       ct_state=+new+trk,ct_zone=Zvip,ip,nw_src=H
+                       ct_state=+new+trk,reg1=MARK<<16/0xffff0000,ip,nw_src=H
                          -> ct(commit,zone=Zhairpin,nat(src=VIP),table=30)
-                       ct_state=+est+trk,ct_zone=Zvip,ip,nw_src=H
+                       ct_state=+est+trk,reg1=MARK<<16/0xffff0000,ip,nw_src=H
                          -> ct(zone=Zhairpin,nat,table=30)
                      priority 0 miss:                          -> goto_table:30
 
 table 29 (reply)     priority 200 per backend B:P (back from the hairpin zone):
                        ct_zone=Zhairpin,ip,nw_proto=P,nw_src=B,tp_src=P
-                         -> ct(table=29,zone=Zvip,nat)
+                         -> ct(table=29,zone=Zconn,nat)
                      priority 100: ct_state=+est+rpl+trk       -> goto_table:30
                      priority 0 miss:                          -> resubmit(,20)
 ```
@@ -2135,6 +2290,48 @@ Each subsystem tears down only its own flows, by its own cookie-masked delete,
 and draws its own conntrack zones from the shared allocator, so VIP DNAT state
 never leaks into firewall verdicts.
 
+#### Address families
+
+The flows above are those of an IPv4 VIP. An IPv6 VIP has the same flows, with
+the same tables, priorities, zones and group range, and these names
+(`services/loadbalancer/family.go`):
+
+| IPv4 | IPv6 |
+|---|---|
+| `dl_type=0x0800` (`ip`) | `dl_type=0x86dd` |
+| `nw_src=B`, `nw_dst=VIP` | `ipv6_src=B`, `ipv6_dst=VIP` |
+| `nat(dst=B:P)`, `nat(src=VIP)` | `nat(dst=[B]:P)`, `nat(src=[VIP])` |
+
+- **A VIP has one address, and the address is its family.** A service with an
+  address of each family is two VIPs, each with its own backends and its own
+  probes, so the backends of one family can fail while the other family serves.
+- **A backend has the family of its VIP.** One of the other family is refused
+  with `ErrBackendFamily` at configuration validation, in `AddVIP` and in
+  `SetBackends`, before a flow is installed.
+- **An IPv6 VIP or backend is a unicast address that can be routed.** An
+  unspecified, loopback, multicast, link-local or IPv4-mapped address and an
+  address with a zone are refused with `ErrInvalidVIPAddress` or
+  `ErrInvalidBackend`.
+- **`hairpin-prefixes` holds prefixes of both families.** A VIP gets the table
+  28 flows of the prefixes of its own family.
+- **Both families share the two conntrack zones.** The key of a conntrack entry
+  includes the family.
+- **The key of a VIP** is `<protocol>/<address:port>`, with brackets around an
+  IPv6 address: `tcp/[2001:db8::10]:443`.
+- **Neighbor discovery passes untouched.** The diverts match TCP or UDP, so
+  ICMPv6 meets the table-20 miss.
+
+The service answers neither ARP nor neighbor solicitation for a VIP. A VIP is
+routed to the gateway, and a packet to it arrives with the gateway's MAC. The
+load balancer changes no MAC: the kernel of the gateway host forwards the
+translated packet to the backend, and the translated reply to the client. The
+host therefore needs, for each family it serves:
+
+- forwarding on (`net.ipv4.conf.all.forwarding`, `net.ipv6.conf.all.forwarding`);
+- no interface with the VIP's address;
+- for IPv4, no strict reverse-path filter on the interface of the backends: a
+  translated reply arrives there with the VIP as its source.
+
 #### Replies are reverse-translated
 
 A VIP connection is DNATed: the client sends to `VIP:PORT` and the backend
@@ -2145,11 +2342,11 @@ connected to, and reset the connection.
 
 The service therefore installs a **reply divert per backend**. It is keyed on
 the backend's source address and port, and runs `ct(nat)` in the hairpin zone
-(table 20), then in the VIP's zone (table 29). Conntrack reverses whatever
+(table 20), then in the connection zone (table 29). Conntrack reverses whatever
 translations the connection was committed with, so the client receives
 `VIP:PORT -> client`. Both lookups recirculate into table 29, and `ct_zone`
 tells them apart: the per-backend flow takes a packet back from the hairpin
-zone; a packet back from the VIP zone falls to the verdicts.
+zone; a packet back from the connection zone falls to the verdicts.
 
 **A backend's own traffic is left alone.** The divert matches by source
 address:port, so it also catches traffic the backend sends from its service
@@ -2158,20 +2355,22 @@ connected to the backend directly. Table 29 lets only `+est+rpl` (a reply of a
 committed VIP connection) continue. Everything else is resubmitted to table 20
 with register 1 bit 0 set. The reply divert matches only packets with that bit
 clear, so the packet then meets the firewall and NAT gates exactly as if the
-load balancer were not installed. The NAT service owns register 0.
+load balancer were not installed. The upper half of register 1 holds the VIP's
+mark (see [Conntrack zones and group IDs](#conntrack-zones-and-group-ids)). The
+NAT service owns register 0.
 
 The one exception is a direct connection that has the same 4-tuple at the
 backend as a VIP connection. That happens when one address is both a VIP
 client and a direct peer of the backend, and reuses a source port: the
-backend's reply to the direct connection is then `+est+rpl` in the VIP zone,
+backend's reply to the direct connection is then `+est+rpl` in the connection zone,
 and it is reverse-translated as the VIP connection's reply. The backend sees
 both connections as the same 4-tuple, so no flow can tell them apart. The
 prober is such a direct peer: if the gateway's own address is also a client of
 the VIP, a probe can fail this way.
 
 **One backend endpoint, one VIP.** Because the reply divert is keyed on the
-backend's address:port alone, that endpoint's replies can be steered into one
-VIP zone only. A backend `address:port` that already serves another VIP of the
+backend's address:port alone, that endpoint's replies can belong to one VIP
+only. A backend `address:port` that already serves another VIP of the
 same protocol is refused with `ErrBackendInUse`, at configuration validation,
 in `AddVIP` and in `SetBackends`. The same endpoint behind a TCP VIP and a UDP
 VIP is fine: they are different tuples.
@@ -2192,12 +2391,13 @@ cannot take a second translation. So the source NAT lives in a **second
 conntrack zone**, `Zhairpin`, which every VIP shares:
 
 - **The first packet** of a hairpin connection is committed there with
-  `nat(src=VIP)` after the bucket has committed the DNAT in `Zvip`.
+  `nat(src=VIP)` after the bucket has committed the DNAT in `Zconn`. The packet
+  no longer names its VIP then, so the flow finds it by the mark in register 1.
 - **Later packets** have the same translation applied by
   `ct(zone=Zhairpin,nat)`. That is why table 26 sends established and related
   packets through table 28 rather than straight to table 30.
 - **On a reply**, the hairpin zone is consulted first (un-SNAT: the
-  destination returns to the client), then the VIP zone (un-DNAT: the source
+  destination returns to the client), then the connection zone (un-DNAT: the source
   becomes the VIP).
 
 Entries in `Zhairpin` are keyed by the backend address:port, which belongs to
@@ -2224,10 +2424,21 @@ pins the bare `nat` argument of the table-20 divert.
 
 #### Conntrack zones and group IDs
 
-- Each VIP gets its own conntrack zone from the shared `ct.ZoneAllocator`
-  (owner `lb`, key `<proto>/<vip>:<port>`, e.g. `tcp/198.19.100.10:443`). The
-  hairpin source NAT has one more zone, shared by every VIP (owner `lb`, key
-  `hairpin`), allocated at `Start` and released at `Stop`.
+- The load balancer holds two conntrack zones from the shared
+  `ct.ZoneAllocator` (owner `lb`), for any number of VIPs: `Zconn` (key
+  `connections`) holds the connections of every VIP and `Zhairpin` (key
+  `hairpin`) their hairpin source NAT. Both are allocated at `Start` and
+  released at `Stop`. One zone for all connections means that a packet which
+  does not name its VIP can still be looked up. The connections stay apart in
+  it: a request names the protocol, the VIP and the port, and a reply the
+  backend endpoint, which serves one VIP of a protocol.
+- The **mark** of a VIP is the low half of its group ID. The request divert
+  puts it into the upper half of register 1, and the hairpin flows of table 28
+  match it. Every group ID has the same high half and no two VIPs have the same
+  ID, so no two VIPs have the same mark.
+- Earlier versions held a zone for each VIP. `Start` releases every zone of
+  owner `lb` other than the two above, once no flow of an earlier version is
+  left. A connection that was open in such a zone is not carried over.
 - OpenFlow group IDs carry no cookie, so the load balancer owns the dedicated
   range `0x4C420000–0x4C42FFFF` ("LB"). The ID is derived deterministically
   from the VIP key (xxhash low 16 bits, linear probing on collision). On
@@ -2237,29 +2448,28 @@ pins the bare `nat` argument of the table-20 divert.
 
 #### Lifecycle ordering
 
-- **Start** allocates the hairpin zone first (every VIP's reply divert names
-  it), then the groups (flows referencing `group:G` need the group to exist),
-  then scaffolding and VIP flows in one batch, then the table-10 gate last, so
+- **Start** allocates the two conntrack zones first (every VIP's flows and
+  group name them), then the groups (flows referencing `group:G` need the
+  group to exist), then scaffolding and VIP flows in one batch, then the table-10 gate last, so
   packets never enter an incomplete pipeline. Health probing starts after the
   datapath is programmed. **Start is transactional**: the gateway registers
   the service only after `Start` succeeds, so a failed `Start` has no `Stop`
-  to clean up after it. Any failure after the hairpin zone is allocated rolls
-  back every load-balancer flow (one cookie-masked delete), the installed
-  VIPs' groups and zones, and the hairpin zone, continuing past a failed step.
+  to clean up after it. A zone that cannot be allocated gives back the other.
+  Any later failure rolls back every load-balancer flow (one cookie-masked
+  delete), the installed VIPs' groups, and both zones, continuing past a failed
+  step.
   The configuration is validated as a whole first: `ValidateVIPSet` refuses a
   duplicate VIP (`ErrVIPExists`) and a backend shared between VIPs
   (`ErrBackendInUse`).
 - **AddVIP** installs a VIP whole or not at all. A failed group or flow
-  install takes back the group, any flows of the refused batch, and the VIP's
-  zone.
+  install takes back the group and any flows of the refused batch.
 - **SetBackends** installs the new set's flows (its reply diverts among them)
   before the group can select a new backend, and deletes the removed
   backends' flows after it no longer can. A removed backend's established
   connections stop being translated, as a removed VIP's do.
 - **Stop** cancels probing, strict-deletes the gate first (traffic falls back
   to the base pipeline), removes all LB flows in one cookie-masked delete,
-  removes the groups and releases the conntrack zones, the hairpin zone
-  included.
+  removes the groups and releases both conntrack zones.
 - **Reconcile** re-installs all flows (`OFPFC_ADD` replaces identical
   match+priority entries) and rebuilds every group from its current healthy
   set.
@@ -2269,7 +2479,7 @@ select and conntrack commit. Established connections are plain conntrack
 lookups (`+est+trk -> goto_table:28 -> goto_table:30`, plus one lookup in the
 hairpin zone for a hairpin client) and are megaflow-cache and offload
 friendly. A backend's reply costs two conntrack lookups, the hairpin zone then
-the VIP zone, each a recirculation.
+the connection zone, each a recirculation.
 
 #### Health probing
 
@@ -2283,6 +2493,8 @@ every **TCP** backend concurrently each tick (`net.DialTimeout`, timeout
   result resets the counter, so flapping never accumulates.
 - Every transition rebuilds the VIP's select group from the healthy set and
   is logged.
+- A transition the switch refuses is not counted as made: the backend keeps its
+  last health and the next probe that agrees tries the transition again.
 - **All backends down fails closed:** the group is modified to zero buckets,
   so new connections drop in table 26 while established connections continue
   through conntrack until they expire.
@@ -2297,7 +2509,7 @@ it is available for operational overrides.
 `gateway.LoadBalancerConfig` (`pkg/sdn/gateway/types.go`) validates the
 section as a whole: `health-check-interval` must be positive,
 `health-check-timeout` positive and shorter than the interval, `max-backends`
-positive, every `hairpin-prefixes` entry an IPv4 prefix
+positive, every `hairpin-prefixes` entry an IPv4 or an IPv6 prefix
 (`ErrInvalidHairpinPrefix`), and the declared `vips` a valid set. The
 service library itself defaults zero rise/fall/max-backends (2/3/64), but the
 section does not leave `max-backends` to that default. `bridge` optionally
@@ -2313,16 +2525,30 @@ assembly with `ErrSDNRequiredForService`; a runtime-less `Start` fails with
 `LBService()` accessors; with the service not running every one returns
 `ErrServiceNotActive`.
 
-`make integration-test-lb` runs `TestGroupLoadBalancer`
-(`test/integration/sdn/group_lb_test.go`) in the devcontainer against real
-Open vSwitch, kernel conntrack and network namespaces, with no platformd. The
+`make integration-test-lb` runs two tests in the devcontainer against real
+Open vSwitch, kernel conntrack and network namespaces, with no platformd. Each
+covers IPv4 and IPv6, and a container without IPv6 fails them.
+
+`TestGatewayLoadBalancer_AnswersOnBothFamilies`
+(`test/integration/sdn/gateway_lb_families_test.go`) starts a `gateway.Gateway`
+and adds nothing to its flows. The client and the backends are on networks of
+their own, and the host's kernel forwards between them. A TCP and a UDP service
+answer on an address of each family. The backends of one family then stop, and
+the test asserts that its VIPs no longer answer while those of the other family
+do.
+
+`TestGroupLoadBalancer` (`test/integration/sdn/group_lb_test.go`) runs the
+service alone, once per family, as the subtests `ipv4` and `ipv6`. The
 harness supplies only the table-0 hand-off and a table 30 that forwards a
 DNATed packet to its backend's port (and a hairpinned packet back out its
 ingress port). It deliberately supplies **no reply flow**, so a load balancer
 that failed to reverse-translate replies would fail the test. It asserts a TCP
 exchange through a VIP, that a backend stays reachable directly on its service
-port, a hairpin handshake in which the backend sees the VIP as its peer, and
-distribution, stickiness, prober-driven failover and fail-closed behaviour.
+port, a hairpin handshake in which the backend sees the VIP as its peer, two
+services on one address reached from one source port, hairpin connections to
+two VIPs at once, each backend seeing its own VIP, and distribution,
+stickiness, prober-driven failover and fail-closed behaviour. The IPv6 run also
+asserts that neighbor discovery passes between two backends.
 The test dials the VIP from a second address on the root namespace's port, not
 from the address the prober dials from, so that no probe shares a 4-tuple with
 a VIP connection (see the exception above). The test backends count a
@@ -2618,8 +2844,12 @@ Overlay status reports `NDSuppression`:
 | `Discarded` | Punted solicitations that were invalid, or that had no tunnel ID, `in_port` or segment |
 | `SendFailed` | Packet-outs the switch refused |
 | `QueueDropped` | Packet-ins dropped because the controller queue was full |
-| `MeterDropped` | Punts dropped by meter 709, polled from the switch's meter statistics |
+| `MeterDropped` | Punts dropped by meter 709, polled from the switch's meter statistics. The total keeps the drops from before a switch restart, which sets the meter's own count back to 0 |
 | `Fallbacks` | Times the controller removed the punts after a drop |
+
+The overlay section of the gateway snapshot (`nd_counters`) carries five of them:
+`punted` is `Received`, `answered` is `Answered`, `meter_dropped` is `MeterDropped`,
+`queue_dropped` is `QueueDropped` and `fell_through` is `Flooded`.
 
 #### Control plane
 
@@ -3016,7 +3246,8 @@ desired configuration is fetched from it
 management VPN's leases through to it (`PUT` / `DELETE
 /api/v1/gateway/vpn-leases/…`). **The control plane is the
 author.** A gateway that writes its own desired configuration has inverted the
-model.
+model. The `datapath` process's `desired.json` is a copy of what the control
+plane sent and was applied, read only at start.
 
 ## 7. Test strategy
 
@@ -3027,6 +3258,9 @@ model.
 | Integration (tunnel) | `test/integration/sdn/tunnel_netns_test.go` | Two namespaces over a veth pair: a managed GRE tunnel pinned to an uplink table carries TCP and its pin rule leaves with it; an `ipsec` tunnel carries nothing with mismatched ESP keys, carries traffic with matching keys, survives a lockstep `Rekey`, and leaves no SA behind. Requires root; fails rather than skips without it |
 | Integration (hostfw) | `test/integration/sdn/hostfw_netns_test.go` | Two network namespaces over a veth pair and a GRE tunnel: only declared ports answer, an undeclared port times out, GRE from an undeclared source is dropped and admitted once allowed. Requires root; fails rather than skips without it |
 | Unit (supervisor IPC) | `pkg/sdn/gateway/ipc/ipc_test.go` | A real Unix socket and a real gRPC server per test: status/snapshot/apply round trips, the apply error travelling beside the state, uid admission per service on the live socket, stale-socket takeover |
+| Unit (rib) | `pkg/sdn/gateway/rib/rib_test.go`, `pkg/sdn/gateway/rib/record_test.go`, `pkg/sdn/gateway/rib/feed_test.go`, `pkg/sdn/gateway/rib/watch_test.go`, `pkg/sdn/gateway/rib/preserved_test.go`, `pkg/sdn/gateway/ipc/route_service_test.go`, `pkg/sdn/gateway/ipc/route_session_test.go`, `pkg/sdn/gateway/ipc/route_feed_test.go`, `pkg/sdn/gateway/ipc/route_preserved_test.go` | Selection by distance, adoption and removal by protocol number, foreign routes and sync over a fake netlink; the retention deadlines over restarts of `rib` on a fake clock; the feed and the comparison after a notification; the preserved families; which process may call each `RouteService` method, and the loss of a producer when its connection ends, over a real socket |
+| Unit (route producer) | `pkg/sdn/tunnel/route_producer_test.go`, `pkg/sdn/gateway/hosted_routes_test.go`, `pkg/sdn/gateway/commands/route_owner_test.go` | What the uplinks hand to `rib`, the resend after a new session, errors reaching the caller; `rib` in the same process and behind its socket |
+| Integration (rib) | `test/integration/sdn/rib_netns_test.go` | `rib` behind its socket in a network namespace: the uplink routes stay in the kernel while the producer is gone and while `rib` restarts, a gateway without a route producer removes the entries `rib` left at their deadlines, and the feed names a route removed by hand and the routes of a deleted link. Requires root; fails rather than skips without it |
 | Unit (nat64) | `pkg/sdn/gateway/services/nat64/*_test.go`, `pkg/sdn/gateway/nat64_test.go` | Config validation, the Jool command lines and pool4 convergence against a runner scripted with jool 4.1.14's real output, the flow set, start/stop/rollback/adoption and the reconcile loop over fakes |
 | Unit (pipeline) | `pkg/sdn/gateway/pipeline_test.go` | Every table a gate or `goto` routes into has an empty-match miss, each datapath service started alone; exactly one table-20 miss and it is the pipeline's; `fail_mode` is set before the pipeline is installed |
 | Integration (nat64) | `test/integration/nat64/` (harness) running `test/integration/sdn/nat64_*_test.go` (`nat64vm` tag) | `make integration-test-nat64`: an Alpine VM under QEMU/KVM in the devcontainer, with linux-lts and jool-modules-lts from one repository snapshot (`build/docker/nat64-vm`). The Jool driver against the real module (range tiling, idempotent converge, pool change, prefix change, refusal) and the datapath end to end: an IPv6-only client pings an IPv4-only server through a real gateway running `nat64:` alone, untagged and in a tagged client zone, with ARP/IPv4 and neighbour discovery crossing the same bridge. Fails, never skips, when KVM, the module or a guest test is missing |
@@ -3080,7 +3314,7 @@ the service it drives says so — extends to telemetry:
 | `services[]` | `ServiceHandler.IsActive()` / `Health()`, plus the refusal text of a `refusedServiceHandler` |
 | `bgp.peers[]` | `bgp.Speaker.ListPeers` — the FSM state, per-family prefix counters (`received` / `accepted` / `advertised`) and the neighbour's BFD session GoBGP reports |
 | `bgp.peers[].bfd` | the peer's `BfdPeerConfig` + `BfdPeerState`; **absent** when BFD is not configured toward that neighbour |
-| `tunnels[]` | `tunnel.Manager.ListTunnels` — transport, link state, the uplink pin, link counters and the last successful `Rekey` |
+| `tunnels[]` | `tunnel.Manager.ListTunnels` — transport, link state, the uplink pin, link counters and the last successful `Rekey`; empty, with a logged error that names the tunnel, while the status of one cannot be read |
 | `uplinks[]` | `tunnel.UplinkManager.List` — the routing table, next hops, source rules and the tunnels pinned into it (#582) |
 | `host_firewall` | `hostfw.Service.Health()` — installed, fingerprint, rule count, last reconcile and last error (#569) |
 | `firewall` | `firewall.Service.Health()` — flow count and conntrack zones |

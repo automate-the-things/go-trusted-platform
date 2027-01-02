@@ -37,9 +37,9 @@ var ValidTransitions = map[ProvisioningState][]ProvisioningState{
 	StateEnrolling:       {StateEnrolled, StateQuarantined, StateFailed},
 	StateEnrolled:        {StateAuthorizing, StateQuarantined, StateFailed},
 	StateAuthorizing:     {StateAuthorized, StateQuarantined, StateFailed},
-	StateAuthorized:      {StateQuarantined, StateFailed},
+	StateAuthorized:      {StateQuarantined},
 	StateFailed:          {StateDiscovered, StateQuarantined},
-	StateQuarantined:     {StateDiscovered, StateFailed},
+	StateQuarantined:     {StateDiscovered},
 }
 
 // deviceEntry wraps DeviceInfo with a version field for CAS operations.
@@ -162,7 +162,9 @@ func (sm *StateManager) Register(device *DeviceInfo) error {
 		// Durable: the store's unique MAC claim is cluster-wide, so a MAC
 		// registered through another manager is refused here.
 		entry.tenantID = pxeSystemTenant
-		if err := sm.kv.Create(context.Background(), recordFromEntry(entry)); err != nil {
+		// A device whose record is stored under a MAC it surely holds is
+		// registered, though the store failed right after the write.
+		if err := storedAnyway(sm.kv.Create(context.Background(), recordFromEntry(entry))); err != nil {
 			return err
 		}
 	} else if err := sm.persist(device.ID, device); err != nil {
@@ -400,6 +402,18 @@ func (sm *StateManager) Transition(deviceID string, newState ProvisioningState, 
 // the VLAN the switch now enforces is committed only when the transition is.
 // It changes nothing else on the device.
 func (sm *StateManager) transitionWithVLAN(deviceID string, newState ProvisioningState, reason string, vlan *uint16) error {
+	return sm.transitionWith(deviceID, newState, reason, func(d *DeviceInfo) {
+		if vlan != nil {
+			d.CurrentVLAN = *vlan
+		}
+	})
+}
+
+// transitionWith is Transition that also applies change to the device in
+// the same compare-and-swap as the state change, so what change sets is
+// recorded only when the transition is. change may run once per attempt,
+// each time on a fresh copy; nil changes nothing else.
+func (sm *StateManager) transitionWith(deviceID string, newState ProvisioningState, reason string, change func(*DeviceInfo)) error {
 	if deviceID == "" {
 		return ErrDeviceNotFound{DeviceID: deviceID}
 	}
@@ -440,8 +454,8 @@ func (sm *StateManager) transitionWithVLAN(deviceID string, newState Provisionin
 		updatedDevice.StateReason = reason
 		updatedDevice.UpdatedAt = now
 		updatedDevice.StateChangedAt = now
-		if vlan != nil {
-			updatedDevice.CurrentVLAN = *vlan
+		if change != nil {
+			change(updatedDevice)
 		}
 
 		// Record the transition on the device in the same swap as the

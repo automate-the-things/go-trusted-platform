@@ -179,3 +179,21 @@ func (s *packetSource) emit(packet PacketIn) {
 		subscription.Deliver(packet)
 	}
 }
+
+func TestPacketInController_QueueDroppedCountsFullQueue(t *testing.T) {
+	source := newPacketSource()
+	controller, err := NewPacketInController(PacketInControllerConfig{
+		Source:  source,
+		Queue:   1,
+		Workers: 1,
+	})
+	require.NoError(t, err)
+	t.Cleanup(controller.Stop)
+	require.Len(t, source.subscriptions, 1)
+
+	assert.Zero(t, controller.QueueDropped())
+	// Not started, so no worker drains the queue: the second packet is dropped.
+	assert.True(t, source.subscriptions[0].Deliver(PacketIn{Cookie: 1}))
+	assert.False(t, source.subscriptions[0].Deliver(PacketIn{Cookie: 2}))
+	assert.Equal(t, uint64(1), controller.QueueDropped())
+}

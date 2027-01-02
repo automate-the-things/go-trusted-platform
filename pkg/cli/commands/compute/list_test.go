@@ -15,11 +15,13 @@ package compute
 
 import (
 	"bytes"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	computesvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/compute"
 )
 
@@ -352,4 +354,70 @@ func TestPrintVMList_WithPartialConfig(t *testing.T) {
 	if !strings.Contains(output, "1 VM(s)") {
 		t.Error("expected total count in output")
 	}
+}
+
+func TestRunList_Embedded_StateFilter(t *testing.T) {
+	cases := []struct {
+		name       string
+		opts       listOptions
+		wantStates []platformv1.VMState
+		wantLabels map[string]string
+	}{
+		{name: "default lists running only", opts: listOptions{pageSize: 10},
+			wantStates: []platformv1.VMState{platformv1.VMState_VM_STATE_RUNNING}},
+		{name: "all lists every state", opts: listOptions{all: true, pageSize: 10}},
+		{name: "filters override the default", opts: listOptions{pageSize: 10, filter: []string{"state=stopped", "label=env=prod"}},
+			wantStates: []platformv1.VMState{platformv1.VMState_VM_STATE_STOPPED}, wantLabels: map[string]string{"env": "prod"}},
+	}
+	for _, tc := range cases {
+		for _, format := range allFormats {
+			t.Run(tc.name+"/"+string(format), func(t *testing.T) {
+				srv := &fakeComputeServer{}
+				flags, _ := embeddedFlags(srv, format)
+				opts := tc.opts
+				if err := runList(flags, &opts); err != nil {
+					t.Fatalf("runList: %v", err)
+				}
+				gotStates := srv.listReq.GetStates()
+				if len(gotStates) != len(tc.wantStates) {
+					t.Fatalf("states = %v, want %v", gotStates, tc.wantStates)
+				}
+				for i := range gotStates {
+					if gotStates[i] != tc.wantStates[i] {
+						t.Errorf("states[%d] = %v, want %v", i, gotStates[i], tc.wantStates[i])
+					}
+				}
+				gotLabels := srv.listReq.GetSelector().GetMatchLabels()
+				if len(gotLabels) != len(tc.wantLabels) {
+					t.Fatalf("labels = %v, want %v", gotLabels, tc.wantLabels)
+				}
+				for k, v := range tc.wantLabels {
+					if gotLabels[k] != v {
+						t.Errorf("label %q = %q, want %q", k, gotLabels[k], v)
+					}
+				}
+				if srv.listReq.GetPagination().GetPageSize() != 10 {
+					t.Errorf("page size = %d, want 10", srv.listReq.GetPagination().GetPageSize())
+				}
+			})
+		}
+	}
+}
+
+func TestRunList_Embedded_Errors(t *testing.T) {
+	srv := &fakeComputeServer{}
+	flags, _ := embeddedFlags(srv, cli.OutputFormatJSON)
+	var filterErr ErrInvalidFilter
+	if err := runList(flags, &listOptions{filter: []string{"bogus"}}); !errors.As(err, &filterErr) {
+		t.Fatalf("expected ErrInvalidFilter, got %T: %v", err, err)
+	}
+	if srv.listReq != nil {
+		t.Error("an invalid filter must not reach the server")
+	}
+
+	flags, _ = embeddedFlags(&fakeComputeServer{fail: true}, cli.OutputFormatJSON)
+	assertOperationFailed(t, runList(flags, &listOptions{}), "list")
+
+	flags, _ = embeddedFlags(&fakeComputeServer{}, cli.OutputFormat("xml"))
+	assertInvalidOutputFormat(t, runList(flags, &listOptions{}))
 }

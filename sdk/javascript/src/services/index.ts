@@ -42,6 +42,7 @@ export type {
   BMCStatusResponse,
   BMCSensorReading,
   BMCSystemInfo,
+  BMCMACAddresses,
   BMCWebCertificate,
   BMCReplaceWebCertificateRequest,
   BMCFactoryCertMeta,

@@ -183,7 +183,7 @@ func (f *bootFixture) conn() context.Context {
 	return channelbind.WithBootConn(context.Background(), channelbind.NewBootConn(time.Now()))
 }
 
-// Owner ruling 369 d: at most one boot delivery per TLS connection.
+// At most one boot delivery per TLS connection.
 func TestBootService_Deliver_SecondOnOneConnectionIsRefused(t *testing.T) {
 	f := newBootFixture(t)
 	ctx := f.conn()
@@ -200,8 +200,8 @@ func TestBootService_Deliver_SecondOnOneConnectionIsRefused(t *testing.T) {
 	assert.Nil(t, f.attestor.gotEvidence, "a second delivery must not reach the verifier")
 }
 
-// Owner ruling 369 d: a time limit from handshake completion to quote
-// verification.
+// A boot connection has a time limit from handshake completion to quote
+// verification; a delivery after it is refused.
 func TestBootService_Deliver_AfterTheWindowIsRefused(t *testing.T) {
 	f := newBootFixture(t)
 	ctx := channelbind.WithBootConn(context.Background(), channelbind.NewBootConn(time.Now().Add(-2*time.Minute)))
@@ -213,7 +213,12 @@ func TestBootService_Deliver_AfterTheWindowIsRefused(t *testing.T) {
 	assert.Nil(t, f.attestor.gotEvidence, "a stale delivery must not reach the verifier")
 }
 
-// slowBootAttestor runs before on every AttestDevice call, then defers to the
+// AttestBootDevice records and answers a boot attest as AttestDevice does.
+func (s *stubAttestDeviceService) AttestBootDevice(ctx context.Context, req *platformv1.AttestDeviceRequest, _ []byte) (*platformv1.AttestDeviceResponse, error) {
+	return s.AttestDevice(ctx, req)
+}
+
+// slowBootAttestor runs before on every AttestBootDevice call, then defers to the
 // wrapped stub: it stands for a verifier whose storage lookups and quote
 // checks take time.
 type slowBootAttestor struct {
@@ -221,9 +226,9 @@ type slowBootAttestor struct {
 	wrapped BootAttestor
 }
 
-func (a slowBootAttestor) AttestDevice(ctx context.Context, req *platformv1.AttestDeviceRequest) (*platformv1.AttestDeviceResponse, error) {
+func (a slowBootAttestor) AttestBootDevice(ctx context.Context, req *platformv1.AttestDeviceRequest, channelNonce []byte) (*platformv1.AttestDeviceResponse, error) {
 	a.before()
-	return a.wrapped.AttestDevice(ctx, req)
+	return a.wrapped.AttestBootDevice(ctx, req, channelNonce)
 }
 
 // The window runs from the handshake to the end of quote verification: a
@@ -248,16 +253,16 @@ func TestBootService_Deliver_VerificationFinishingAfterTheWindowIsRefused(t *tes
 	assert.NotNil(t, f.attestor.gotEvidence, "the verifier ran before the window closed")
 }
 
-// ctxBootAttestor hands the context AttestDevice runs under to seen, then
+// ctxBootAttestor hands the context AttestBootDevice runs under to seen, then
 // defers to the wrapped stub.
 type ctxBootAttestor struct {
 	seen    func(context.Context)
 	wrapped BootAttestor
 }
 
-func (a ctxBootAttestor) AttestDevice(ctx context.Context, req *platformv1.AttestDeviceRequest) (*platformv1.AttestDeviceResponse, error) {
+func (a ctxBootAttestor) AttestBootDevice(ctx context.Context, req *platformv1.AttestDeviceRequest, channelNonce []byte) (*platformv1.AttestDeviceResponse, error) {
 	a.seen(ctx)
-	return a.wrapped.AttestDevice(ctx, req)
+	return a.wrapped.AttestBootDevice(ctx, req, channelNonce)
 }
 
 // The window ends inside quote verification: the verifier runs under a
@@ -311,6 +316,39 @@ func TestBootService_Deliver_UntrackedConnectionIsRefused(t *testing.T) {
 	require.ErrorAs(t, err, &refused)
 	assert.ErrorIs(t, err, channelbind.ErrBootConnUntracked)
 	assert.Nil(t, f.attestor.gotEvidence, "an untracked delivery must not reach the verifier")
+}
+
+// nonceBootAttestor records the channel nonce the boot service asks the
+// verifier to judge the quote against, then defers to the wrapped stub.
+type nonceBootAttestor struct {
+	got     *[]byte
+	wrapped BootAttestor
+}
+
+func (a nonceBootAttestor) AttestBootDevice(ctx context.Context, req *platformv1.AttestDeviceRequest, channelNonce []byte) (*platformv1.AttestDeviceResponse, error) {
+	*a.got = channelNonce
+	return a.wrapped.AttestBootDevice(ctx, req, channelNonce)
+}
+
+// The verifier is handed the channel nonce of the delivery's own connection,
+// beside that node's evidence.
+func TestBootService_Deliver_AttestsOnTheChannelNonce(t *testing.T) {
+	for _, nonce := range []string{"connection-exporter-value-32-byt", "another-connection-value-32-byte"} {
+		t.Run(nonce, func(t *testing.T) {
+			f := newBootFixture(t)
+			f.nonce = []byte(nonce)
+			var got []byte
+			svc := NewBootService(f.devices, f.profiles, nonceBootAttestor{got: &got, wrapped: f.attestor}, f.ca)
+
+			_, err := svc.Deliver(f.conn(), f.input(t))
+			require.NoError(t, err)
+
+			assert.Equal(t, []byte(nonce), got)
+			assert.Equal(t, "42", f.attestor.gotDeviceID)
+			assert.Equal(t, bootEvidence(t, f.nonce), f.attestor.gotEvidence)
+			assert.Empty(t, f.attestor.gotChallengeID, "the channel nonce is the boot challenge")
+		})
+	}
 }
 
 func (f *bootFixture) input(t *testing.T) BootDeliveryInput {

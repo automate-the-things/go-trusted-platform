@@ -202,6 +202,10 @@ type WebServerV1 struct {
 	router              *mux.Router
 	routerMutex         *sync.Mutex
 	keyAttributes       *xkmssdk.KeyAttributes
+	// ready is closed once every listener Run starts is bound; unbound
+	// counts the ones that are not.
+	ready   chan struct{}
+	unbound atomic.Int32
 }
 
 // h3Listener is the HTTP/3 server, the UDP socket it serves, and done,
@@ -226,12 +230,38 @@ func (e *ErrHTTP3Shutdown) Error() string {
 
 func (e *ErrHTTP3Shutdown) Unwrap() error { return e.Cause }
 
-// isServerClosed reports whether err is the clean exit an HTTP/3 Serve
-// returns after Close or Shutdown.
+// listenerError is a listener of a web service that did not open or stopped
+// serving.
+type listenerError struct {
+	Service  string
+	Protocol string
+	Address  string
+	Cause    error
+}
+
+func (e *listenerError) Error() string {
+	return fmt.Sprintf("webserver: web service %q: %s listener on %s: %v", e.Service, e.Protocol, e.Address, e.Cause)
+}
+
+func (e *listenerError) Unwrap() error { return e.Cause }
+
+// listenerFailed names the listener err came from; nil and the clean exit of a
+// closed server are no failure.
+func (server *WebServerV1) listenerFailed(protocol, address string, err error) error {
+	if err == nil || isServerClosed(err) {
+		return nil
+	}
+	return &listenerError{Service: server.config.Name, Protocol: protocol, Address: address, Cause: err}
+}
+
+// isServerClosed reports whether err is the clean exit a Serve returns after
+// Close or Shutdown.
 func isServerClosed(err error) bool {
 	return errors.Is(err, http.ErrServerClosed) || errors.Is(err, quic.ErrServerClosed)
 }
 
+// NewWebServerV1 builds a web server that Run serves. It returns an error, with
+// nothing bound or left open, when the listener configuration is refused.
 func NewWebServerV1(
 	ctx context.Context,
 	debug bool,
@@ -240,10 +270,10 @@ func NewWebServerV1(
 	caConfig *trustedca.CAConfig,
 	config *v1.Config,
 	restServiceRegistry v1.RestHandlerRegistry,
-	keyAttributes *xkmssdk.KeyAttributes) *WebServerV1 {
+	keyAttributes *xkmssdk.KeyAttributes) (*WebServerV1, error) {
 
 	if _ca == nil {
-		logger.FatalError(trustedca.CAErrNotInitialized)
+		return nil, trustedca.CAErrNotInitialized
 	}
 
 	webserver := &WebServerV1{
@@ -261,6 +291,7 @@ func NewWebServerV1(
 		router:              mux.NewRouter().StrictSlash(true),
 		routerMutex:         &sync.Mutex{},
 		keyAttributes:       keyAttributes,
+		ready:               make(chan struct{}),
 	}
 
 	// The surface and the listener limits are settled here, before any
@@ -268,13 +299,18 @@ func NewWebServerV1(
 	// startup defects (#571).
 	surface, err := resolveSurface(config)
 	if err != nil {
-		logger.FatalError(err)
+		return nil, err
 	}
 	webserver.surface = surface
+	// A plaintext-only listener that can leave the host is a startup
+	// defect, not a degraded node (#535); refuse before anything binds.
+	if _, err := webserver.plaintextHandler(); err != nil {
+		return nil, err
+	}
 	webserver.limits = resolveLimits(config, surface)
 	limiter, err := webserver.limits.newRateLimiter()
 	if err != nil {
-		logger.FatalError(err)
+		return nil, err
 	}
 	webserver.limiter = limiter
 	webserver.httpServer = webserver.limits.newHTTPServer(webserver.router)
@@ -284,15 +320,11 @@ func NewWebServerV1(
 	// none, so boot delivery over it is refused.
 	webserver.httpServer.ConnContext = channelbind.TrackBootConn
 	webserver.plainServer = webserver.limits.newHTTPServer(nil)
-	// A plaintext-only listener that can leave the host is a startup
-	// defect, not a degraded node (#535); refuse before anything binds.
-	if _, err := webserver.plaintextHandler(); err != nil {
-		logger.FatalError(err)
-	}
-	return webserver
+	return webserver, nil
 }
 
-// Shutdown the web server
+// Shutdown the web server. It also releases what a failed Run left open, and
+// what NewWebServerV1 opened for a server that never ran.
 func (server *WebServerV1) Shutdown() {
 	server.logger.Info("webserver: shutting down")
 	server.closeChan <- true
@@ -382,23 +414,59 @@ func (server *WebServerV1) shutdownHTTP3(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// Starts the web server
-func (server *WebServerV1) Run() {
-	server.buildRoutes()
+// Ready is closed once Run has bound every configured listener: the plaintext
+// one, and for TLS both the UDP and the TCP one. It stays open when one of
+// them does not bind.
+func (server *WebServerV1) Ready() <-chan struct{} { return server.ready }
 
-	// Start HTTP / HTTPS servers
-	if server.config.TLSPort > 0 {
-		go server.startHTTPS()
+// bound records that one of the listeners Run counted is bound. Only a server
+// NewWebServerV1 built has the channel to close.
+func (server *WebServerV1) bound() {
+	if server.unbound.Add(-1) == 0 && server.ready != nil {
+		close(server.ready)
+	}
+}
+
+// Run serves the configured listeners until Shutdown, then returns nil. When
+// the routes are refused, or a listener does not open or stops serving, it
+// returns that error at once: the other listeners stay open until the caller
+// calls Shutdown.
+func (server *WebServerV1) Run() error {
+	if err := server.buildRoutes(); err != nil {
+		return err
 	}
 	plaintext, err := server.plaintextHandler()
 	if err != nil {
-		server.logger.FatalError(err)
-	}
-	if plaintext != nil {
-		go server.startHTTP(plaintext)
+		return err
 	}
 
-	<-server.closeChan
+	// One place per listener, so a listener that ends after Run returned
+	// does not block.
+	ended := make(chan error, 2)
+	var listeners []func() error
+	if server.config.TLSPort > 0 {
+		listeners = append(listeners, server.startHTTPS)
+	}
+	if plaintext != nil {
+		listeners = append(listeners, func() error { return server.startHTTP(plaintext) })
+	}
+	// Run itself counts as one until the others are counted, so a web service
+	// without a listener is ready as well.
+	server.unbound.Store(int32(len(listeners)) + 1)
+	server.bound()
+	for _, listen := range listeners {
+		go func() { ended <- listen() }()
+	}
+	for {
+		select {
+		case <-server.closeChan:
+			return nil
+		case err := <-ended:
+			if err != nil {
+				return err
+			}
+		}
+	}
 }
 
 // plaintextHandler decides what the plaintext port carries (#535).
@@ -592,7 +660,7 @@ func (e *ErrPlaintextExposure) Error() string {
 }
 
 // Serve static files from the provided directory with optional rewrite rules.
-// If the web frontend is embedded (built with platform_web tag), serves from
+// If the web frontend is embedded (built with the webui tag), serves from
 // the embedded filesystem. Otherwise, serves from the filesystem.
 func (server *WebServerV1) serveStaticFiles(rootDir, index string, rewriteRules []*v1.RewriteRule) http.HandlerFunc {
 	// Check if we should use embedded filesystem
@@ -1020,16 +1088,18 @@ func (server *WebServerV1) listener(port int) tpconfig.Listener {
 }
 
 // Start the plaintext HTTP server with the handler plaintextHandler
-// chose: the TLS redirect, or — loopback only — the router itself.
-func (server *WebServerV1) startHTTP(handler http.Handler) {
+// chose: the TLS redirect, or — loopback only — the router itself. It serves
+// until Shutdown, then returns nil, or returns why it could not.
+func (server *WebServerV1) startHTTP(handler http.Handler) error {
 
 	web := server.listener(server.config.Port)
 	sWebAddr := web.Address()
 	httpListener, err := net.Listen(web.Network("tcp"), sWebAddr)
 	if err != nil {
-		server.logger.Fatalf("Failed to start HTTP server: %v", err)
+		return server.listenerFailed("HTTP", sWebAddr, err)
 	}
 	httpListener = server.limits.limitListener(httpListener)
+	server.bound()
 
 	server.logger.Info(
 		"Listening for incoming HTTP (HTTP/1.1, HTTP/2) connections",
@@ -1040,10 +1110,7 @@ func (server *WebServerV1) startHTTP(handler http.Handler) {
 		server.plainServer = server.limits.newHTTPServer(nil)
 	}
 	server.plainServer.Handler = handler
-	err = server.plainServer.Serve(httpListener)
-	if err != nil && err != http.ErrServerClosed {
-		server.logger.Fatalf("webserver: unable to start web services: %v", err)
-	}
+	return server.listenerFailed("HTTP", sWebAddr, server.plainServer.Serve(httpListener))
 }
 
 // trackBootConnH3 records one boot connection per QUIC connection: http3
@@ -1053,8 +1120,9 @@ func trackBootConnH3(ctx context.Context, _ *quic.Conn) context.Context {
 	return channelbind.WithBootConn(ctx, channelbind.NewBootConn(time.Now()))
 }
 
-// Start the HTTPS server (HTTP/1.1, HTTP/2, and HTTP/3)
-func (server *WebServerV1) startHTTPS() {
+// Start the HTTPS server (HTTP/1.1, HTTP/2, and HTTP/3). It serves until
+// Shutdown, then returns nil, or returns why one of the listeners could not.
+func (server *WebServerV1) startHTTPS() error {
 
 	tlsListenerCfg := server.listener(server.config.TLSPort)
 	sTlsAddr := tlsListenerCfg.Address()
@@ -1065,7 +1133,7 @@ func (server *WebServerV1) startHTTPS() {
 	// Configure TLS for HTTP/1.1, HTTP/2, and HTTP/3
 	tlsconf, err := server.buildTLSConfig(server.ctx)
 	if err != nil {
-		server.logger.FatalError(err)
+		return server.listenerFailed("HTTPS", sTlsAddr, err)
 	}
 	tlsconf.NextProtos = []string{"h3", "h2", "http/1.1"}
 
@@ -1076,13 +1144,13 @@ func (server *WebServerV1) startHTTPS() {
 	} else if tlsconf.GetCertificate != nil {
 		initialCert, err = tlsconf.GetCertificate(nil)
 		if err != nil {
-			server.logger.FatalError(err)
+			return server.listenerFailed("HTTPS", sTlsAddr, err)
 		}
 	}
 	if initialCert != nil {
 		reloader, rErr := bootstrap.NewCertReloader(initialCert)
 		if rErr != nil {
-			server.logger.FatalError(rErr)
+			return server.listenerFailed("HTTPS", sTlsAddr, rErr)
 		}
 		// Stored atomically: Run() writes it on the serving goroutine while the
 		// certificate-renewal sweep reads it from the scheduler's.
@@ -1104,37 +1172,45 @@ func (server *WebServerV1) startHTTPS() {
 	h3, err := server.listenHTTP3(h3Server, tlsListenerCfg.Network("udp"), sTlsAddr)
 	if errors.Is(err, http.ErrServerClosed) {
 		server.logger.Info("webserver: shut down before the TLS listeners opened")
-		return
+		return nil
 	}
 	if err != nil {
-		server.logger.Fatalf("Failed to start HTTP/3 server: %v", err)
+		return server.listenerFailed("HTTP/3", sTlsAddr, err)
 	}
 
+	// One place per server, so the one still serving when the other fails
+	// does not block when it ends.
+	ended := make(chan error, 2)
 	go func() {
 		defer close(h3.done)
 		server.logger.Info(
 			"Listening for incoming HTTP/3 connections",
 			slog.String("udp", h3.conn.LocalAddr().String()))
 
-		if err := h3Server.Serve(h3.conn); err != nil && !isServerClosed(err) {
-			server.logger.Fatalf("HTTP/3 server error: %v", err)
-		}
+		ended <- server.listenerFailed("HTTP/3", sTlsAddr, h3Server.Serve(h3.conn))
 	}()
 
 	// Start HTTPS server for HTTP/1.1 and HTTP/2
 	tlsListener, err := tls.Listen(tlsListenerCfg.Network("tcp"), sTlsAddr, tlsconf)
 	if err != nil {
-		server.logger.Fatalf("Failed to start HTTPS server: %v", err)
+		return server.listenerFailed("HTTPS", sTlsAddr, err)
 	}
 	tlsListener = server.limits.limitListener(tlsListener)
+	server.bound()
 
 	server.logger.Info(
 		"Listening for incoming HTTPS (HTTP/1.1, HTTP/2) connections",
 		slog.String("tcp", sTlsAddr))
 
-	if err := server.httpServer.Serve(tlsListener); err != nil && err != http.ErrServerClosed {
-		server.logger.Fatalf("HTTPS server error: %v", err)
+	go func() {
+		ended <- server.listenerFailed("HTTPS", sTlsAddr, server.httpServer.Serve(tlsListener))
+	}()
+	for range cap(ended) {
+		if err := <-ended; err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 // CertReloader returns the certificate hot-reloader for this web server.
@@ -1368,8 +1444,10 @@ func addAltSvcHeader(next http.Handler, tlsPort int) http.Handler {
 }
 
 // Build the routes for the web server. This is a thread safe operation that
-// can be used to dynamically update the web server routes at runtime.
-func (server *WebServerV1) buildRoutes() {
+// can be used to dynamically update the web server routes at runtime. A route
+// table the surface refuses is returned as an error and does not replace the
+// one in use.
+func (server *WebServerV1) buildRoutes() error {
 
 	responseWriter := response.NewResponseWriter(server.logger, nil)
 
@@ -1420,7 +1498,7 @@ func (server *WebServerV1) buildRoutes() {
 	mounted, err := v1Router.MountSurface(muxRouter, server.surface, server.baseURI)
 	if err != nil {
 		// A refused root mount (/v2) is a startup defect, not a degraded node.
-		server.logger.FatalError(err)
+		return err
 	}
 
 	switch server.surface {
@@ -1432,17 +1510,17 @@ func (server *WebServerV1) buildRoutes() {
 		if !mounted && !server.hasVirtualHosts() {
 			// A public listener that would answer nothing but 404 and 421
 			// is a misconfiguration, not a quiet edge.
-			server.logger.FatalError(&ErrEdgeSurfaceEmpty{Name: server.config.Name})
+			return &ErrEdgeSurfaceEmpty{Name: server.config.Name}
 		}
 		muxRouter.PathPrefix("/").HandlerFunc(server.misdirectedUnlessServed())
 	case v1.SurfaceProvisioning:
 		// The provisioning listener carries the unauthenticated boot-time
-		// GET /api/v1/devices/config and nothing else (#177). Every other
+		// GET /api/v1/platform/devices/config and nothing else (#177). Every other
 		// path is the same 404 an unknown route gets on any listener, and
 		// no other surface mounts the route, so a general listener answers
 		// it with that 404 too.
 		if !mounted {
-			server.logger.FatalError(&ErrProvisioningSurfaceEmpty{Name: server.config.Name})
+			return &ErrProvisioningSurfaceEmpty{Name: server.config.Name}
 		}
 		muxRouter.PathPrefix("/").HandlerFunc(writeJSONNotFound)
 	default:
@@ -1465,6 +1543,7 @@ func (server *WebServerV1) buildRoutes() {
 	if server.debug {
 		server.debugRoutes()
 	}
+	return nil
 }
 
 // hasVirtualHosts reports whether at least one virtual host names a host.

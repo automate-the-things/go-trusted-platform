@@ -15,6 +15,7 @@ package mcp
 
 import (
 	"context"
+	"math"
 
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
 )
@@ -173,14 +174,30 @@ func (r *ToolRegistry) executeDEKCreate(ctx context.Context, args map[string]int
 	if path == "" {
 		return nil, ErrDEKPathRequired
 	}
+	algorithm, err := int32Arg(args, "algorithm")
+	if err != nil {
+		return nil, err
+	}
+	maxOperations, err := optionalUint64Arg(args, "max_operations")
+	if err != nil {
+		return nil, err
+	}
+	maxBytes, err := optionalUint64Arg(args, "max_bytes")
+	if err != nil {
+		return nil, err
+	}
+	warningPercent, err := int32Arg(args, "warning_percent")
+	if err != nil {
+		return nil, err
+	}
 
 	result, err := r.service.DEKCreate(ctx, &DEKCreateRequest{
 		Path:           path,
-		Algorithm:      int32(getInt64(args, "algorithm")),
+		Algorithm:      algorithm,
 		Description:    getString(args, "description"),
-		MaxOperations:  uint64(getInt64(args, "max_operations")),
-		MaxBytes:       uint64(getInt64(args, "max_bytes")),
-		WarningPercent: int32(getInt64(args, "warning_percent")),
+		MaxOperations:  maxOperations,
+		MaxBytes:       maxBytes,
+		WarningPercent: warningPercent,
 		Tags:           getStringMap(args, "tags"),
 	})
 	if err != nil {
@@ -189,11 +206,23 @@ func (r *ToolRegistry) executeDEKCreate(ctx context.Context, args map[string]int
 	return marshalResult(result)
 }
 
+// int32Arg reads an optional argument that is zero or positive and has an
+// int32 field. A missing argument is 0.
+func int32Arg(args map[string]interface{}, key string) (int32, error) {
+	value, err := uintArgUpTo(args, key, math.MaxInt32)
+	return int32(value), err
+}
+
 func (r *ToolRegistry) executeDEKList(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	limit, err := int32Arg(args, "limit")
+	if err != nil {
+		return nil, err
+	}
+
 	result, err := r.service.DEKList(ctx, &DEKListRequest{
 		Prefix:    getString(args, "prefix"),
 		Recursive: getBool(args, "recursive"),
-		Limit:     int32(getInt64(args, "limit")),
+		Limit:     limit,
 		Cursor:    getString(args, "cursor"),
 	})
 	if err != nil {
