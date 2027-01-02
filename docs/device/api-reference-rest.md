@@ -589,6 +589,9 @@ Content-Type: application/json
 }
 ```
 
+The path names the profile. A `profile_id` in the body is accepted as a JSON
+string or number and is not read.
+
 Response `200 OK`: the updated profile (with `assigned: true`,
 `assigned_at`, and the bound identity fields).
 
