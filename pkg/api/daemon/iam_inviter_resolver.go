@@ -60,6 +60,23 @@ func (e ErrCallerNotSignedIn) GRPCStatus() *status.Status {
 	return status.New(codes.FailedPrecondition, e.Error())
 }
 
+// ErrCertificateEmailsAmbiguous refuses a client certificate with several
+// SAN e-mail addresses: a certificate names an IAM user only through exactly
+// one, on every transport (#3359).
+type ErrCertificateEmailsAmbiguous struct {
+	// Count is the number of SAN e-mail addresses the certificate carries.
+	Count int
+}
+
+func (e ErrCertificateEmailsAmbiguous) Error() string {
+	return fmt.Sprintf("the client certificate carries %d SAN e-mail addresses; it names an IAM user only with exactly one", e.Count)
+}
+
+// GRPCStatus answers PermissionDenied: the certificate never names a user.
+func (e ErrCertificateEmailsAmbiguous) GRPCStatus() *status.Status {
+	return status.New(codes.PermissionDenied, e.Error())
+}
+
 // inviterIAMLookup is the IAM surface the inviter resolver reads: a login
 // email to its IAM user. It is declared here, at
 // its one consumer, so the REST handlers' IAMClient contract stays as it is;

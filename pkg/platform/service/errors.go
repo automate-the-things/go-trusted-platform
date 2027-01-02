@@ -46,6 +46,21 @@ func (e ErrInvitationAlreadyAccepted) Error() string {
 	return fmt.Sprintf("invitation already accepted: token=%s", e.Token)
 }
 
+// errTenantOwnerInvitationAccepted is returned when a tenant's owner
+// invitation would replace one its owner has already redeemed: the tenant
+// has an owner, and that record is the proof of it.
+type errTenantOwnerInvitationAccepted struct {
+	TenantID string
+}
+
+// Conflict marks the error as a conflict with existing state, which the
+// transports report as already existing.
+func (e errTenantOwnerInvitationAccepted) Conflict() bool { return true }
+
+func (e errTenantOwnerInvitationAccepted) Error() string {
+	return fmt.Sprintf("the owner invitation of tenant %s has been accepted: the tenant already has an owner", e.TenantID)
+}
+
 // ErrInvitationRevoked is returned when an invitation has been revoked.
 type ErrInvitationRevoked struct {
 	Token string

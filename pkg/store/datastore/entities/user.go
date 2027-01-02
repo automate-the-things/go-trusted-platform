@@ -35,15 +35,19 @@ type User struct {
 	// registration verified, consulted only while that invitation is
 	// pending. A login with that credential resumes an Accept that failed
 	// after the ceremony (#2490).
-	InvitationCredentialID string    `yaml:"invitation-credential-id,omitempty" json:"invitation_credential_id,omitempty"`
-	DisplayName            string    `yaml:"display" json:"display"`
-	Email                  string    `yaml:"email" json:"email"`
-	Password               string    `yaml:"password" json:"password" secret:"true"`
-	Roles                  []*Role   `yaml:"roles" json:"roles"`
-	ServiceRefs            []uint64  `yaml:"services" json:"services"`
-	CreatedAt              time.Time `yaml:"created-at" json:"created_at"`
-	UpdatedAt              time.Time `yaml:"updated-at" json:"updated_at"`
-	KeyValueEntity         `yaml:"-" json:"-"`
+	InvitationCredentialID string `yaml:"invitation-credential-id,omitempty" json:"invitation_credential_id,omitempty"`
+	// InvitationIssuanceID is the issuance (Invitation.IssuanceID) of the
+	// invitation this user's registration redeemed. A reissue of the same
+	// record does not resume it (#3359).
+	InvitationIssuanceID string    `yaml:"invitation-issuance-id,omitempty" json:"invitation_issuance_id,omitempty"`
+	DisplayName          string    `yaml:"display" json:"display"`
+	Email                string    `yaml:"email" json:"email"`
+	Password             string    `yaml:"password" json:"password" secret:"true"`
+	Roles                []*Role   `yaml:"roles" json:"roles"`
+	ServiceRefs          []uint64  `yaml:"services" json:"services"`
+	CreatedAt            time.Time `yaml:"created-at" json:"created_at"`
+	UpdatedAt            time.Time `yaml:"updated-at" json:"updated_at"`
+	KeyValueEntity       `yaml:"-" json:"-"`
 }
 
 // NewUser constructs a User with the email-derived ID and zero-valued

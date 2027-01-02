@@ -16,11 +16,14 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-trusted-platform/internal/invitationtx"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
@@ -84,6 +87,31 @@ func (m *MockInvitationDAO) GetPendingByTenant(ctx context.Context, tenantID str
 	return args.Get(0).([]*entities.Invitation), args.Error(1)
 }
 
+// SaveIf records the call when a test set an expectation for it; otherwise it
+// is the plain Save of a test that does not race the record, whose condition
+// holds because nothing changed it since the service read it.
+func (m *MockInvitationDAO) SaveIf(ctx context.Context, invitation *entities.Invitation, cond func(*entities.Invitation) bool) error {
+	for _, call := range m.ExpectedCalls {
+		if call.Method == "SaveIf" {
+			args := m.Called(ctx, invitation, cond)
+			return args.Error(0)
+		}
+	}
+	return m.Save(ctx, invitation)
+}
+
+// DeleteIf is the conditional delete; without a DeleteIf expectation it is
+// the plain Delete the existing tests expect.
+func (m *MockInvitationDAO) DeleteIf(ctx context.Context, invitation *entities.Invitation, cond func(*entities.Invitation) bool) error {
+	for _, call := range m.ExpectedCalls {
+		if call.Method == "DeleteIf" {
+			args := m.Called(ctx, invitation, cond)
+			return args.Error(0)
+		}
+	}
+	return m.Delete(ctx, invitation)
+}
+
 func (m *MockInvitationDAO) Count(ctx context.Context) (int, error) {
 	args := m.Called(ctx)
 	return args.Int(0), args.Error(1)
@@ -115,6 +143,17 @@ func (m *MockUserDAO) Get(ctx context.Context, id uint64) (*entities.User, error
 		return nil, args.Error(1)
 	}
 	return args.Get(0).(*entities.User), args.Error(1)
+}
+
+// registerUser makes userID the user registered against inv, the only user
+// Accept takes (#3359).
+func registerUser(m *MockUserDAO, ctx context.Context, userID uint64, inv *entities.Invitation) {
+	if inv.IssuanceID == "" {
+		inv.IssuanceID = fmt.Sprintf("issuance-%d", inv.ID)
+	}
+	m.On("Get", ctx, userID).Return(&entities.User{
+		ID: userID, InvitationID: inv.ID, InvitationIssuanceID: inv.IssuanceID, TenantID: inv.TenantID, Email: inv.Email,
+	}, nil)
 }
 
 func (m *MockUserDAO) Delete(ctx context.Context, user *entities.User) error {
@@ -151,7 +190,7 @@ func TestNewInvitationService(t *testing.T) {
 	mockInvDAO := new(MockInvitationDAO)
 	mockUserDAO := new(MockUserDAO)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 
 	require.NotNil(t, service)
 	assert.IsType(t, &InvitationService{}, service)
@@ -168,21 +207,21 @@ func TestNewInvitationServiceWithExpiry(t *testing.T) {
 
 	t.Run("CustomExpiry", func(t *testing.T) {
 		customExpiry := 14 * 24 * time.Hour
-		service := NewInvitationServiceWithExpiry(logger, mockInvDAO, mockUserDAO, customExpiry)
+		service := mustInvitationServiceWithExpiry(t, logger, mockInvDAO, mockUserDAO, customExpiry)
 
 		require.NotNil(t, service)
 		assert.Equal(t, customExpiry, service.defaultExpiry)
 	})
 
 	t.Run("ZeroExpiryFallsBackToDefault", func(t *testing.T) {
-		service := NewInvitationServiceWithExpiry(logger, mockInvDAO, mockUserDAO, 0)
+		service := mustInvitationServiceWithExpiry(t, logger, mockInvDAO, mockUserDAO, 0)
 
 		require.NotNil(t, service)
 		assert.Equal(t, DefaultInvitationExpiry, service.defaultExpiry)
 	})
 
 	t.Run("NegativeExpiryFallsBackToDefault", func(t *testing.T) {
-		service := NewInvitationServiceWithExpiry(logger, mockInvDAO, mockUserDAO, -5*time.Hour)
+		service := mustInvitationServiceWithExpiry(t, logger, mockInvDAO, mockUserDAO, -5*time.Hour)
 
 		require.NotNil(t, service)
 		assert.Equal(t, DefaultInvitationExpiry, service.defaultExpiry)
@@ -216,7 +255,7 @@ func TestInvitationService_Create_Success(t *testing.T) {
 
 	mockInvDAO.On("Save", ctx, mock.AnythingOfType("*entities.Invitation")).Return(nil)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 	service.SetRoleLister(listedRoles("admin", "member", "viewer"))
 	invitation, err := service.Create(ctx, &CreateInvitationRequest{
 		TenantID:    tenantID,
@@ -268,7 +307,7 @@ func TestInvitationService_Create_RoleFromIAMRoleList(t *testing.T) {
 		mockInvDAO := new(MockInvitationDAO)
 		mockUserDAO := new(MockUserDAO)
 		lister := listedRoles("auditor")
-		service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+		service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 		service.SetRoleLister(lister)
 
 		invitation, err := service.Create(ctx, &CreateInvitationRequest{
@@ -289,7 +328,7 @@ func TestInvitationService_Create_RoleFromIAMRoleList(t *testing.T) {
 		mockUserDAO := new(MockUserDAO)
 		mockUserDAO.On("ForEachPage", ctx, mock.Anything, mock.Anything).Return(nil)
 		mockInvDAO.On("Save", ctx, mock.AnythingOfType("*entities.Invitation")).Return(nil)
-		service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+		service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 		service.SetRoleLister(listedRoles("viewer", "auditor"))
 
 		invitation, err := service.Create(ctx, &CreateInvitationRequest{
@@ -305,7 +344,7 @@ func TestInvitationService_Create_RoleFromIAMRoleList(t *testing.T) {
 		mockInvDAO := new(MockInvitationDAO)
 		lister := listedRoles()
 		lister.err = errors.New("iam unavailable")
-		service := NewInvitationService(logger, mockInvDAO, new(MockUserDAO))
+		service := mustInvitationService(t, logger, mockInvDAO, new(MockUserDAO))
 		service.SetRoleLister(lister)
 
 		invitation, err := service.Create(ctx, &CreateInvitationRequest{
@@ -321,7 +360,7 @@ func TestInvitationService_Create_RoleFromIAMRoleList(t *testing.T) {
 
 	t.Run("NoRoleListerRefused", func(t *testing.T) {
 		mockInvDAO := new(MockInvitationDAO)
-		service := NewInvitationService(logger, mockInvDAO, new(MockUserDAO))
+		service := mustInvitationService(t, logger, mockInvDAO, new(MockUserDAO))
 
 		invitation, err := service.Create(ctx, &CreateInvitationRequest{
 			TenantID: "tenant-123", Email: "a@example.com", Role: "member", InvitedByID: 1,
@@ -367,7 +406,7 @@ func TestInvitationService_Create_RoleByName(t *testing.T) {
 		mockUserDAO := new(MockUserDAO)
 		mockUserDAO.On("ForEachPage", ctx, mock.Anything, mock.Anything).Return(nil)
 		mockInvDAO.On("Save", ctx, mock.AnythingOfType("*entities.Invitation")).Return(nil)
-		service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+		service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 		service.SetRoleLister(finder)
 		return service, mockInvDAO
 	}
@@ -449,7 +488,7 @@ func TestInvitationService_Create_DAOError(t *testing.T) {
 	expectedErr := errors.New("database connection failed")
 	mockInvDAO.On("Save", ctx, mock.AnythingOfType("*entities.Invitation")).Return(expectedErr)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 	service.SetRoleLister(listedRoles("admin", "member", "viewer"))
 	invitation, err := service.Create(ctx, &CreateInvitationRequest{
 		TenantID:    tenantID,
@@ -494,7 +533,7 @@ func TestInvitationService_Create_EmailAlreadyRegistered(t *testing.T) {
 			_ = fn(result)
 		}).Return(datastore.ErrStopIteration)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 	service.SetRoleLister(listedRoles("admin", "member", "viewer"))
 	invitation, err := service.Create(ctx, &CreateInvitationRequest{
 		TenantID:    tenantID,
@@ -519,7 +558,7 @@ func TestInvitationService_Create_InvalidRequest(t *testing.T) {
 	mockInvDAO := new(MockInvitationDAO)
 	mockUserDAO := new(MockUserDAO)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 
 	t.Run("NilRequest", func(t *testing.T) {
 		invitation, err := service.Create(ctx, nil)
@@ -598,7 +637,7 @@ func TestInvitationService_GetByToken_Success(t *testing.T) {
 
 	mockInvDAO.On("GetByToken", ctx, token).Return(expectedInvitation, nil)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 	invitation, err := service.GetByToken(ctx, token)
 
 	require.NoError(t, err)
@@ -618,7 +657,7 @@ func TestInvitationService_GetByToken_NotFound(t *testing.T) {
 	token := "nonexistent-token"
 	mockInvDAO.On("GetByToken", ctx, token).Return(nil, datastore.ErrRecordNotFound)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 	invitation, err := service.GetByToken(ctx, token)
 
 	require.Error(t, err)
@@ -649,7 +688,7 @@ func TestInvitationService_GetByToken_Expired(t *testing.T) {
 
 	mockInvDAO.On("GetByToken", ctx, token).Return(expiredInvitation, nil)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 	invitation, err := service.GetByToken(ctx, token)
 
 	require.Error(t, err)
@@ -666,7 +705,7 @@ func TestInvitationService_GetByToken_EmptyToken(t *testing.T) {
 	mockInvDAO := new(MockInvitationDAO)
 	mockUserDAO := new(MockUserDAO)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 	invitation, err := service.GetByToken(ctx, "")
 
 	require.Error(t, err)
@@ -694,7 +733,7 @@ func TestInvitationService_GetByID_Success(t *testing.T) {
 
 	mockInvDAO.On("Get", ctx, invitationID).Return(expectedInvitation, nil)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 	invitation, err := service.GetByID(ctx, invitationID)
 
 	require.NoError(t, err)
@@ -713,7 +752,7 @@ func TestInvitationService_GetByID_NotFound(t *testing.T) {
 	invitationID := uint64(999)
 	mockInvDAO.On("Get", ctx, invitationID).Return(nil, datastore.ErrRecordNotFound)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 	invitation, err := service.GetByID(ctx, invitationID)
 
 	require.Error(t, err)
@@ -731,7 +770,7 @@ func TestInvitationService_GetByID_ZeroID(t *testing.T) {
 	mockInvDAO := new(MockInvitationDAO)
 	mockUserDAO := new(MockUserDAO)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 	invitation, err := service.GetByID(ctx, 0)
 
 	require.Error(t, err)
@@ -761,8 +800,9 @@ func TestInvitationService_Accept_Success(t *testing.T) {
 
 	mockInvDAO.On("GetByToken", ctx, token).Return(pendingInvitation, nil)
 	mockInvDAO.On("Save", ctx, mock.AnythingOfType("*entities.Invitation")).Return(nil)
+	registerUser(mockUserDAO, ctx, userID, pendingInvitation)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 	err := service.Accept(ctx, token, userID)
 
 	require.NoError(t, err)
@@ -782,7 +822,7 @@ func TestInvitationService_Accept_NotFound(t *testing.T) {
 	userID := uint64(42)
 	mockInvDAO.On("GetByToken", ctx, token).Return(nil, datastore.ErrRecordNotFound)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 	err := service.Accept(ctx, token, userID)
 
 	require.Error(t, err)
@@ -811,7 +851,7 @@ func TestInvitationService_Accept_AlreadyAccepted(t *testing.T) {
 
 	mockInvDAO.On("GetByToken", ctx, token).Return(acceptedInvitation, nil)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 	err := service.Accept(ctx, token, userID)
 
 	require.Error(t, err)
@@ -841,7 +881,7 @@ func TestInvitationService_Accept_AlreadyRevoked(t *testing.T) {
 
 	mockInvDAO.On("GetByToken", ctx, token).Return(revokedInvitation, nil)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 	err := service.Accept(ctx, token, userID)
 
 	require.Error(t, err)
@@ -872,7 +912,7 @@ func TestInvitationService_Accept_Expired(t *testing.T) {
 
 		mockInvDAO.On("GetByToken", ctx, token).Return(expiredInvitation, nil)
 
-		service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+		service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 		err := service.Accept(ctx, token, userID)
 
 		require.Error(t, err)
@@ -899,7 +939,7 @@ func TestInvitationService_Accept_Expired(t *testing.T) {
 		// Service will try to update status to expired
 		mockInvDAO2.On("Save", ctx, mock.AnythingOfType("*entities.Invitation")).Return(nil)
 
-		service := NewInvitationService(logger, mockInvDAO2, mockUserDAO)
+		service := mustInvitationService(t, logger, mockInvDAO2, mockUserDAO)
 		err := service.Accept(ctx, token, userID)
 
 		require.Error(t, err)
@@ -916,7 +956,7 @@ func TestInvitationService_Accept_InvalidInput(t *testing.T) {
 	mockInvDAO := new(MockInvitationDAO)
 	mockUserDAO := new(MockUserDAO)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 
 	t.Run("EmptyToken", func(t *testing.T) {
 		err := service.Accept(ctx, "", 42)
@@ -955,8 +995,9 @@ func TestInvitationService_Accept_SaveFails(t *testing.T) {
 	expectedErr := errors.New("database error")
 	mockInvDAO.On("GetByToken", ctx, token).Return(pendingInvitation, nil)
 	mockInvDAO.On("Save", ctx, mock.AnythingOfType("*entities.Invitation")).Return(expectedErr)
+	registerUser(mockUserDAO, ctx, userID, pendingInvitation)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 	err := service.Accept(ctx, token, userID)
 
 	require.Error(t, err)
@@ -986,7 +1027,7 @@ func TestInvitationService_Revoke_Success(t *testing.T) {
 	mockInvDAO.On("Get", ctx, invitationID).Return(pendingInvitation, nil)
 	mockInvDAO.On("Save", ctx, mock.AnythingOfType("*entities.Invitation")).Return(nil)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 	err := service.Revoke(ctx, invitationID, revokerID)
 
 	require.NoError(t, err)
@@ -1005,7 +1046,7 @@ func TestInvitationService_Revoke_NotFound(t *testing.T) {
 	revokerID := uint64(10)
 	mockInvDAO.On("Get", ctx, invitationID).Return(nil, datastore.ErrRecordNotFound)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 	err := service.Revoke(ctx, invitationID, revokerID)
 
 	require.Error(t, err)
@@ -1035,7 +1076,7 @@ func TestInvitationService_Revoke_AlreadyRevoked(t *testing.T) {
 
 	mockInvDAO.On("Get", ctx, invitationID).Return(revokedInvitation, nil)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 	err := service.Revoke(ctx, invitationID, revokerID)
 
 	require.Error(t, err)
@@ -1074,7 +1115,7 @@ func TestInvitationService_Revoke_NotPending(t *testing.T) {
 
 			mockInvDAO.On("Get", ctx, invitationID).Return(invitation, nil)
 
-			service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+			service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 			err := service.Revoke(ctx, invitationID, revokerID)
 
 			require.Error(t, err)
@@ -1092,7 +1133,7 @@ func TestInvitationService_Revoke_InvalidInput(t *testing.T) {
 	mockInvDAO := new(MockInvitationDAO)
 	mockUserDAO := new(MockUserDAO)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 
 	t.Run("ZeroInvitationID", func(t *testing.T) {
 		err := service.Revoke(ctx, 0, 10)
@@ -1131,7 +1172,7 @@ func TestInvitationService_Revoke_SaveFails(t *testing.T) {
 	mockInvDAO.On("Get", ctx, invitationID).Return(pendingInvitation, nil)
 	mockInvDAO.On("Save", ctx, mock.AnythingOfType("*entities.Invitation")).Return(expectedErr)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 	err := service.Revoke(ctx, invitationID, revokerID)
 
 	require.Error(t, err)
@@ -1156,7 +1197,7 @@ func TestInvitationService_ListByTenant_Success(t *testing.T) {
 
 	mockInvDAO.On("GetByTenant", ctx, tenantID).Return(expectedInvitations, nil)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 	invitations, err := service.ListByTenant(ctx, tenantID)
 
 	require.NoError(t, err)
@@ -1172,7 +1213,7 @@ func TestInvitationService_ListByTenant_EmptyTenantID(t *testing.T) {
 	mockInvDAO := new(MockInvitationDAO)
 	mockUserDAO := new(MockUserDAO)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 	invitations, err := service.ListByTenant(ctx, "")
 
 	require.Error(t, err)
@@ -1196,7 +1237,7 @@ func TestInvitationService_ListPendingByTenant_Success(t *testing.T) {
 
 	mockInvDAO.On("GetPendingByTenant", ctx, tenantID).Return(expectedInvitations, nil)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 	invitations, err := service.ListPendingByTenant(ctx, tenantID)
 
 	require.NoError(t, err)
@@ -1215,7 +1256,7 @@ func TestInvitationService_ListPendingByTenant_EmptyTenantID(t *testing.T) {
 	mockInvDAO := new(MockInvitationDAO)
 	mockUserDAO := new(MockUserDAO)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 	invitations, err := service.ListPendingByTenant(ctx, "")
 
 	require.Error(t, err)
@@ -1274,7 +1315,7 @@ func TestInvitationService_CleanupExpired_Success(t *testing.T) {
 	// Only the expired pending invitation should be saved
 	mockInvDAO.On("Save", ctx, expiredInvitation).Return(nil)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 	count, err := service.CleanupExpired(ctx)
 
 	require.NoError(t, err)
@@ -1315,7 +1356,7 @@ func TestInvitationService_CleanupExpired_NoExpiredInvitations(t *testing.T) {
 			_ = fn(result)
 		}).Return(nil)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 	count, err := service.CleanupExpired(ctx)
 
 	require.NoError(t, err)
@@ -1335,7 +1376,7 @@ func TestInvitationService_CleanupExpired_DAOError(t *testing.T) {
 	mockInvDAO.On("ForEachPage", ctx, mock.Anything, mock.Anything).
 		Return(expectedErr)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 	count, err := service.CleanupExpired(ctx)
 
 	require.Error(t, err)
@@ -1365,7 +1406,7 @@ func TestInvitationService_Delete_Success(t *testing.T) {
 	mockInvDAO.On("Get", ctx, invitationID).Return(invitation, nil)
 	mockInvDAO.On("Delete", ctx, invitation).Return(nil)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 	err := service.Delete(ctx, invitationID)
 
 	require.NoError(t, err)
@@ -1382,7 +1423,7 @@ func TestInvitationService_Delete_NotFound(t *testing.T) {
 	invitationID := uint64(999)
 	mockInvDAO.On("Get", ctx, invitationID).Return(nil, datastore.ErrRecordNotFound)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 	err := service.Delete(ctx, invitationID)
 
 	require.Error(t, err)
@@ -1399,7 +1440,7 @@ func TestInvitationService_Delete_ZeroID(t *testing.T) {
 	mockInvDAO := new(MockInvitationDAO)
 	mockUserDAO := new(MockUserDAO)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 	err := service.Delete(ctx, 0)
 
 	require.Error(t, err)
@@ -1428,7 +1469,7 @@ func TestInvitationService_Delete_RefusesAnAcceptedInvitation(t *testing.T) {
 	mockInvDAO.On("Get", ctx, invitationID).Return(invitation, nil)
 	mockInvDAO.On("Delete", ctx, invitation).Return(nil).Maybe()
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 	err := service.Delete(ctx, invitationID)
 
 	require.ErrorAs(t, err, new(ErrInvalidInvitation))
@@ -1451,7 +1492,7 @@ func TestInvitationService_Delete_RefusesAnAcceptedInvitation(t *testing.T) {
 			invDAO.On("Get", ctx, invitationID).Return(inv, nil)
 			invDAO.On("Delete", ctx, inv).Return(nil)
 
-			svc := NewInvitationService(logger, invDAO, new(MockUserDAO))
+			svc := mustInvitationService(t, logger, invDAO, new(MockUserDAO))
 			require.NoError(t, svc.Delete(ctx, invitationID))
 			invDAO.AssertExpectations(t)
 		})
@@ -1549,7 +1590,7 @@ func TestInvitationService_ListByTenant_DAOError(t *testing.T) {
 	expectedErr := errors.New("database error")
 	mockInvDAO.On("GetByTenant", ctx, tenantID).Return(nil, expectedErr)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 	invitations, err := service.ListByTenant(ctx, tenantID)
 
 	require.Error(t, err)
@@ -1571,7 +1612,7 @@ func TestInvitationService_ListPendingByTenant_DAOError(t *testing.T) {
 	expectedErr := errors.New("database error")
 	mockInvDAO.On("GetPendingByTenant", ctx, tenantID).Return(nil, expectedErr)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 	invitations, err := service.ListPendingByTenant(ctx, tenantID)
 
 	require.Error(t, err)
@@ -1602,7 +1643,7 @@ func TestInvitationService_Delete_DAODeleteError(t *testing.T) {
 	mockInvDAO.On("Get", ctx, invitationID).Return(invitation, nil)
 	mockInvDAO.On("Delete", ctx, invitation).Return(expectedErr)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 	err := service.Delete(ctx, invitationID)
 
 	require.Error(t, err)
@@ -1627,7 +1668,7 @@ func TestInvitationService_Create_UserCheckError(t *testing.T) {
 	expectedErr := errors.New("database error during user check")
 	mockUserDAO.On("ForEachPage", ctx, mock.Anything, mock.Anything).Return(expectedErr)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 	service.SetRoleLister(listedRoles("admin", "member", "viewer"))
 	invitation, err := service.Create(ctx, &CreateInvitationRequest{
 		TenantID:    tenantID,
@@ -1676,11 +1717,48 @@ func TestInvitationService_CleanupExpired_SaveError(t *testing.T) {
 	saveErr := errors.New("save failed")
 	mockInvDAO.On("Save", ctx, expiredInvitation).Return(saveErr)
 
-	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
 	count, err := service.CleanupExpired(ctx)
 
 	// Should still succeed but count should be 0 since save failed
 	require.NoError(t, err)
 	assert.Equal(t, 0, count)
 	mockInvDAO.AssertExpectations(t)
+}
+
+// TestInvitationService_Accept_RefusedSwapWithAFailedReadIsNotNotFound: a
+// conditional write that was refused is explained by re-reading the
+// record; a read that fails for another reason than a miss is a storage
+// failure, never "invitation not found" (#3359).
+func TestInvitationService_Accept_RefusedSwapWithAFailedReadIsNotNotFound(t *testing.T) {
+	ctx := context.Background()
+	logger := logging.NewLogger(slog.LevelWarn, os.Stderr)
+	mockInvDAO := new(MockInvitationDAO)
+	mockUserDAO := new(MockUserDAO)
+
+	token := "valid-token-123"
+	pendingInvitation := &entities.Invitation{
+		ID:        1,
+		Token:     token,
+		TenantID:  "tenant-123",
+		Email:     "user@example.com",
+		Role:      "member",
+		Status:    entities.InvitationStatusPending,
+		ExpiresAt: time.Now().UTC().Add(24 * time.Hour),
+	}
+	mockInvDAO.On("GetByToken", ctx, token).Return(pendingInvitation, nil)
+	mockInvDAO.On("SaveIf", ctx, mock.AnythingOfType("*entities.Invitation"), mock.Anything).
+		Return(invitationtx.ErrConditionFailed)
+	mockInvDAO.On("Get", ctx, uint64(1)).Return(nil, io.ErrUnexpectedEOF)
+	registerUser(mockUserDAO, ctx, 42, pendingInvitation)
+
+	service := mustInvitationService(t, logger, mockInvDAO, mockUserDAO)
+	err := service.Accept(ctx, token, 42)
+
+	require.Error(t, err)
+	var notFound ErrInvitationNotFound
+	assert.False(t, errors.As(err, &notFound), "a failed read is not a miss: %v", err)
+	var saveFailed ErrInvitationSaveFailed
+	require.ErrorAs(t, err, &saveFailed)
+	assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
 }

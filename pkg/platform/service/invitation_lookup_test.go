@@ -57,11 +57,12 @@ var invitationLookups = map[string]func(context.Context, *InvitationService) err
 
 // lookupServiceFailing returns a service whose store answers every invitation
 // lookup with err.
-func lookupServiceFailing(ctx context.Context, err error) *InvitationService {
+func lookupServiceFailing(ctx context.Context, t *testing.T, err error) *InvitationService {
+	t.Helper()
 	dao := new(MockInvitationDAO)
 	dao.On("GetByToken", ctx, lookupToken).Return(nil, err)
 	dao.On("Get", ctx, lookupID).Return(nil, err)
-	return NewInvitationService(logging.NewLogger(slog.LevelError, os.Stderr), dao, new(MockUserDAO))
+	return mustInvitationService(t, logging.NewLogger(slog.LevelError, os.Stderr), dao, new(MockUserDAO))
 }
 
 // TestInvitationLookup_StoreFailureIsNotNotFound: a store that cannot answer
@@ -72,7 +73,7 @@ func TestInvitationLookup_StoreFailureIsNotNotFound(t *testing.T) {
 
 	for name, lookup := range invitationLookups {
 		t.Run(name, func(t *testing.T) {
-			err := lookup(ctx, lookupServiceFailing(ctx, storeDown))
+			err := lookup(ctx, lookupServiceFailing(ctx, t, storeDown))
 
 			require.ErrorIs(t, err, storeDown)
 			var notFound ErrInvitationNotFound
@@ -95,7 +96,7 @@ func TestInvitationLookup_AbsentIsNotFound(t *testing.T) {
 	} {
 		for name, lookup := range invitationLookups {
 			t.Run(form+"/"+name, func(t *testing.T) {
-				err := lookup(ctx, lookupServiceFailing(ctx, absent))
+				err := lookup(ctx, lookupServiceFailing(ctx, t, absent))
 
 				var notFound ErrInvitationNotFound
 				assert.True(t, errors.As(err, &notFound), "got %v", err)

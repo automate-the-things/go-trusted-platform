@@ -178,7 +178,8 @@ func runTenantInviteOwner(flags *cli.CommonFlags, opts *inviteOwnerOptions) erro
 	return nil
 }
 
-// resolveTenantID returns the id of the tenant named name. It asks the
+// resolveTenantID returns the id of the tenant named name, or of the tenant
+// whose id is name when no tenant has that name. It asks the
 // by-name lookup first; on NotFound it pages the tenant list for an exact
 // name, because the daemon's REST listener does not serve the by-name route
 // the SDK's REST transport calls and answers it NotFound for every tenant.
@@ -195,6 +196,9 @@ func resolveTenantID(ctx context.Context, client *sdktenant.Client, name string)
 	if status.Code(err) != codes.NotFound {
 		return "", lookupError("invite-owner", name, err)
 	}
+	// Name first: a tenant whose name matches wins over one whose id does,
+	// so the id match is returned only once the whole list has no name match.
+	byID := ""
 	for offset := int32(0); ; {
 		page, total, listErr := client.ListDomain(ctx, tenantListPage, offset)
 		if listErr != nil {
@@ -203,12 +207,21 @@ func resolveTenantID(ctx context.Context, client *sdktenant.Client, name string)
 			return "", ErrOperationFailed{Operation: "invite-owner", TenantID: name, Err: listErr}
 		}
 		for _, cand := range page {
-			if cand != nil && cand.Name == name && cand.ID != "" {
+			if cand == nil || cand.ID == "" {
+				continue
+			}
+			if cand.Name == name {
 				return cand.ID, nil
+			}
+			if cand.ID == name && byID == "" {
+				byID = cand.ID
 			}
 		}
 		offset += int32(len(page))
 		if len(page) < int(tenantListPage) || (total > 0 && offset >= total) {
+			if byID != "" {
+				return byID, nil
+			}
 			return "", ErrTenantNotFound{Name: name}
 		}
 	}

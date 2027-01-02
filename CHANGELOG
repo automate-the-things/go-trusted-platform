@@ -1,3 +1,6 @@
+- BREAKING (tenant): invitations and half-finished invitation registrations
+  written by an earlier alpha build are not carried over; there are no
+  migrations between alpha builds, so re-issue any pending invitation.
 - Factory image: document the `pkg/iso/customize.go` console routing change for Raspberry Pi/QEMU images and harden the signed HTTP boot EEPROM runbook.
 - Create docker pxe-server
 - Iterate on docker platform builder and runtime containers

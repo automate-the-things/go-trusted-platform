@@ -40,12 +40,21 @@ type IAMRoleProvisioner interface {
 }
 
 // IAMUserReconcilerConfig holds the dependencies of an IAMUserReconciler.
+// IAMInvitationLookup finds an invitation by its ID; InvitationServicer is one.
+type IAMInvitationLookup interface {
+	GetByID(ctx context.Context, id uint64) (*entities.Invitation, error)
+}
+
 type IAMUserReconcilerConfig struct {
 	Logger    *logging.Logger
 	Users     datastore.Pager[*entities.User]
 	Mirror    IAMUserMirror
 	Directory IAMUserDirectory
 	Roles     IAMRoleProvisioner
+	// Invitations finds an invited user's originating invitation, so only a
+	// completed redemption is mirrored with the owner role (#3359). Without
+	// it every invited user is mirrored with no role.
+	Invitations IAMInvitationLookup
 }
 
 // IAMUserReconcileReport counts what one reconcile run did.
@@ -66,11 +75,12 @@ type IAMUserReconcileReport struct {
 // tenant. It repairs users registered before the mirror was reliable (#641)
 // and is safe to run on every start: users already present are left alone.
 type IAMUserReconciler struct {
-	logger    *logging.Logger
-	users     datastore.Pager[*entities.User]
-	mirror    IAMUserMirror
-	directory IAMUserDirectory
-	roles     IAMRoleProvisioner
+	logger      *logging.Logger
+	users       datastore.Pager[*entities.User]
+	mirror      IAMUserMirror
+	directory   IAMUserDirectory
+	roles       IAMRoleProvisioner
+	invitations IAMInvitationLookup
 }
 
 // NewIAMUserReconciler returns a reconciler, or ErrIAMReconcilerConfig when a
@@ -100,6 +110,8 @@ func NewIAMUserReconciler(config *IAMUserReconcilerConfig) (*IAMUserReconciler, 
 		mirror:    config.Mirror,
 		directory: config.Directory,
 		roles:     config.Roles,
+		// invitations is optional: without it invited users get no role.
+		invitations: config.Invitations,
 	}, nil
 }
 
@@ -171,7 +183,7 @@ func (r *IAMUserReconciler) reconcileTenant(ctx context.Context, tenantID string
 	}
 
 	for _, user := range missing {
-		if err := r.mirror.MirrorUser(ctx, tenantID, user.Email, user.DisplayName, iamMirrorRoles(user)); err != nil {
+		if err := r.mirror.MirrorUser(ctx, tenantID, user.Email, user.DisplayName, r.mirrorRoles(ctx, user)); err != nil {
 			r.logger.Warn("IAM reconcile failed to mirror user",
 				"user_id", user.ID, "tenant_id", tenantID, "error", err)
 			report.Failed++
@@ -179,4 +191,23 @@ func (r *IAMUserReconciler) reconcileTenant(ctx context.Context, tenantID string
 		}
 		report.Mirrored++
 	}
+}
+
+// mirrorRoles is the IAM role set the reconciler mirrors user with: the
+// owner's role only for an owner whose redemption is complete. An invited
+// user whose originating invitation is not accepted by its registration of
+// the current issuance (completedBy), or cannot be read, is mirrored with no
+// role: ownership exists only after the redemption completes (#3359).
+func (r *IAMUserReconciler) mirrorRoles(ctx context.Context, user *entities.User) []string {
+	if user.InvitationID == 0 {
+		return iamMirrorRoles(user)
+	}
+	if r.invitations == nil {
+		return nil
+	}
+	inv, err := r.invitations.GetByID(ctx, user.InvitationID)
+	if err != nil || !completedBy(inv, user) {
+		return nil
+	}
+	return iamMirrorRoles(user)
 }
