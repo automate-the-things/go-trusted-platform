@@ -19,3 +19,7 @@ import "os"
 // the file system took but could not store, so callers check it before they
 // publish the file. A var so tests can make it fail.
 var closeOutput = (*os.File).Close
+
+// syncOutput puts a file the build has written, or the folder it took its name
+// in, on the disk. A var so tests can see the order and make it fail.
+var syncOutput = (*os.File).Sync

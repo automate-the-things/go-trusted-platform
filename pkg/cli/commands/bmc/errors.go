@@ -292,6 +292,16 @@ func (e ErrBMCConsoleNotSupported) Error() string {
 	return "bmc: protocol " + e.Protocol + " does not support SOL console (use --bmc-protocol ipmi)"
 }
 
+// ErrBMCConsoleTransport is returned when the transport to platformd carries
+// no serial console.
+type ErrBMCConsoleTransport struct {
+	Transport string
+}
+
+func (e ErrBMCConsoleTransport) Error() string {
+	return "bmc: the " + e.Transport + " transport carries no serial console (use --transport grpc, unix or embedded)"
+}
+
 // ErrBMCConsoleActivate wraps a SOL activation failure.
 type ErrBMCConsoleActivate struct {
 	Cause error

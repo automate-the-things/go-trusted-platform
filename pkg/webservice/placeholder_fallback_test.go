@@ -17,7 +17,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"testing/fstest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -82,24 +81,6 @@ func TestFindPlaceholderFallbackFS_KeepsTrailingSegments(t *testing.T) {
 	assert.Equal(t, profileIndex, findPlaceholderFallbackFS(root, "devices/bmc/abc", "index.html"))
 	// A sub-route with no export of its own still walks up to the profile page.
 	assert.Equal(t, profileIndex, findPlaceholderFallbackFS(root, "devices/bmc/abc/other", "index.html"))
-}
-
-// TestFindPlaceholderFallbackIn_KeepsTrailingSegments is the same case
-// for the embedded-FS resolver.
-func TestFindPlaceholderFallbackIn_KeepsTrailingSegments(t *testing.T) {
-	fsys := fstest.MapFS{
-		"devices/bmc/__placeholder__/users/index.html": {Data: []byte("users")},
-		"devices/bmc/__placeholder__/index.html":       {Data: []byte("profile")},
-		"devices/__placeholder__/index.html":           {Data: []byte("device")},
-	}
-
-	assert.Equal(t, "devices/bmc/__placeholder__/users/index.html",
-		findPlaceholderFallbackIn(fsys, "devices/bmc/abc/users", "index.html"))
-	assert.Equal(t, "devices/bmc/__placeholder__/index.html",
-		findPlaceholderFallbackIn(fsys, "/devices/bmc/abc/", "index.html"))
-	assert.Equal(t, "devices/__placeholder__/index.html",
-		findPlaceholderFallbackIn(fsys, "devices/123/sub", "index.html"))
-	assert.Equal(t, "", findPlaceholderFallbackIn(fsys, "settings/x", "index.html"))
 }
 
 // TestFindPlaceholderFallbackFS_EmptyPath defends against the

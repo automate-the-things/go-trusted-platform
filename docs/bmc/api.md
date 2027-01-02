@@ -183,6 +183,7 @@ lazily-created Redfish sub-client on port 443.
 | Get sensors | `Service.GetSensors` | `GetSensors` | `GetSensors` | `GET /api/v1/bmc/{profileID}/sensors` | `GetSensors` | `0x9F` / `BMCSubGetSensors` `0x0D` | `platform_bmc_get_sensors` |
 | Get system info | `Service.GetSystemInfo` | `GetSystemInfo` | `GetSystemInfo` | `GET .../system-info` | `GetSystemInfo` | `0x9F` / `BMCSubGetSystemInfo` `0x0E` | `platform_bmc_get_system_info` |
 | **Hardware identity (quirk-matching)** | `bmc.Client.HardwareIdentity` | in-process only | in-process only | in-process only | in-process only | in-process only | in-process only |
+| **Firmware revisions** | `bmc.FirmwareReader.FirmwareInventory`, `devicefirmware.Collect` | in-process only | in-process only | in-process only | in-process only | in-process only | in-process only |
 | Provision | — (`baremetal` service) | `Provision` | `Provision` | `POST .../provision` | `Provision` | `0x9F` / `BMCSubProvision` `0x0F` | `platform_bmc_provision` |
 | Provision status | — (`baremetal` service) | `ProvisionStatus` | `ProvisionStatus` | `GET .../provision` | `ProvisionStatus` | `0x9F` / `BMCSubProvisionStatus` `0x10` | `platform_bmc_provision_status` |
 | Discover host MACs | `Service.DiscoverMACs` | `DiscoverMACs` | `DiscoverMACs` | `GET .../macs` | `DiscoverMACs` | `0x9F` / `BMCSubDiscoverMACs` `0x1A` | `platform_bmc_discover_macs` |
@@ -203,6 +204,25 @@ different fields, so an identity rebuilt from `SystemInfo` selects a
 different registry entry (see
 [`architecture.md`](architecture.md) and
 [`../architecture/vendor-quirks.md`](../architecture/vendor-quirks.md)).
+
+`FirmwareInventory` reads the firmware revision of the controller
+(`Manager.FirmwareVersion`) and of everything the firmware inventory of its
+`UpdateService` lists. It is Redfish only. Each revision stands under the device
+that its entry names in `RelatedItem`, or under the entry itself when it names
+none. `devicefirmware.Collect` makes one list of it, each device once with every
+firmware it runs, and `Inventory.Changes` compares two lists:
+
+- A revision that cannot be read stays in the list with a reason: `not-served`,
+  `refused`, `no-revision` or `unreadable`. A controller that cannot be read, or
+  is reached over IPMI, is listed in the same way.
+- A controller without a firmware inventory is listed alone, and that is no
+  error.
+- A list is partial when a read failed that could have named more devices. A
+  device or a firmware that is missing from a partial list does not count as
+  removed.
+
+Nothing in the daemon calls it yet, and the revisions are not in the manifest of
+a node.
 
 **Provision and ProvisionStatus are registered and non-functional on a stock
 daemon.** `pkg/api/daemon/daemon.go` passes `nil` for the baremetal

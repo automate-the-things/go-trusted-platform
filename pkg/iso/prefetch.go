@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -505,7 +506,7 @@ func (b *PreFetchBuilder) BuildLocalRepository(ctx context.Context) error {
 	// configuration uses the embedded apks-prefetch repo instead of the
 	// upstream mirror.
 	markerPath := filepath.Join(b.config.ISODir, ".pre-fetch")
-	if err := writeWholeFile(markerPath, 0o644, func(out *os.File) error {
+	if err := writeWholeFile(ctx, markerPath, 0o644, func(out *os.File) error {
 		_, err := out.WriteString("v1\n")
 		return err
 	}); err != nil {
@@ -707,7 +708,7 @@ func (b *PreFetchBuilder) GenerateAPKINDEX(ctx context.Context, packagesDir stri
 
 	// Create APKINDEX.tar.gz
 	apkIndexPath := filepath.Join(packagesDir, "APKINDEX.tar.gz")
-	if err := writeWholeFile(apkIndexPath, 0o644, func(out *os.File) error {
+	if err := writeWholeFile(ctx, apkIndexPath, 0o644, func(out *os.File) error {
 		return writePackageIndex(out, []byte(indexContent.String()))
 	}); err != nil {
 		return &ErrAPKINDEXFailed{
@@ -1104,19 +1105,24 @@ func (b *PreFetchBuilder) downloadPackage(ctx context.Context, pkg *apkPackageEn
 	// A platform-built apk comes from the builder output, not a mirror. It is
 	// copied every time, never taken from a reused directory: a rebuild keeps
 	// its version and pkgrel, so a file of that name may be an earlier build.
-	// The copy is then checked against the builder's index entry.
+	// The copy is checked against the builder's index entry first.
 	if pkg.LocalPath != "" {
-		if err := copyLocalPackage(pkg.LocalPath, destPath); err != nil {
-			return err
-		}
-		return verifyPlatformAPK(destPath, pkg)
+		return copyPlatformAPK(ctx, pkg, destPath)
 	}
 
-	// Check if already downloaded
-	if _, err := os.Stat(destPath); err == nil {
+	// Check if already downloaded. Only a regular file is a package: anything
+	// else would be left out of the index, and the repository would lack it.
+	info, err := os.Lstat(destPath)
+	if err == nil {
+		if !info.Mode().IsRegular() {
+			return &MessageError{Msg: destPath + " exists and is not a regular file"}
+		}
 		b.logger.Debug("[PREFETCH] Package already exists, skipping",
 			"package", pkg.Name)
 		return nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return err
 	}
 
 	// Try main repository first, then community
@@ -1162,7 +1168,7 @@ func (b *PreFetchBuilder) downloadFile(ctx context.Context, url, destPath string
 	}
 
 	var n int64
-	if err := writeWholeFile(destPath, 0o644, func(out *os.File) (err error) {
+	if err := writeWholeFile(ctx, destPath, 0o644, func(out *os.File) (err error) {
 		n, err = io.Copy(out, resp.Body)
 		return err
 	}); err != nil {

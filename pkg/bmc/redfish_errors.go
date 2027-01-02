@@ -116,6 +116,26 @@ func (e ErrRedfishPaging) Error() string {
 	return fmt.Sprintf("bmc: redfish collection did not end after %d pages (next %s)", e.Pages, e.Link)
 }
 
+// ErrRedfishFirmwareBound indicates a controller that lists more firmware than
+// one read keeps.
+type ErrRedfishFirmwareBound struct {
+	Limit int
+}
+
+func (e ErrRedfishFirmwareBound) Error() string {
+	return fmt.Sprintf("bmc: redfish firmware inventory has more than %d entries", e.Limit)
+}
+
+// ErrFirmwareRevisionMissing indicates a firmware that the controller lists
+// without a revision.
+type ErrFirmwareRevisionMissing struct {
+	Component string
+}
+
+func (e ErrFirmwareRevisionMissing) Error() string {
+	return fmt.Sprintf("bmc: controller reports no firmware revision for %s", e.Component)
+}
+
 // ErrRedfishTransportInit indicates the shared Redfish HTTP transport
 // could not be constructed. The Cause carries the underlying error from
 // newRedfishTransport (typically a TLS or config validation failure).

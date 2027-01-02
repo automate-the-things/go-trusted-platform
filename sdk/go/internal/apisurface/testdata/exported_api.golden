@@ -7815,6 +7815,7 @@ sdk/go/wire/quicwire.GatewayUpdateIPAMPoolRequest.PoolID field string
 sdk/go/wire/quicwire.GatewayUpdateIPAMPoolRequest.RangeEnd field string
 sdk/go/wire/quicwire.GatewayUpdateIPAMPoolRequest.RangeStart field string
 sdk/go/wire/quicwire.GatewayUpdateIPAMPoolRequest.Reserved field []string
+sdk/go/wire/quicwire.GatewayUpdateIPAMPoolRequest.UpdateLeaseDuration field bool
 sdk/go/wire/quicwire.GatewayUpdateIPAMPoolRequest.UpdateWindow field bool
 sdk/go/wire/quicwire.GatewayUpdateIPAMPoolRequest.Zone field string
 sdk/go/wire/quicwire.GatewayUpdateIPAMPoolResponse type struct

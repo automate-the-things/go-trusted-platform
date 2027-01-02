@@ -1281,14 +1281,31 @@ SHARDS ?= 1
 SHARD ?= 0
 SHARD_PICK = awk -v n=$(SHARDS) -v s=$(SHARD) '(NR - 1) % n == s'
 
+# GO_TEST_PKGS: the packages `make test` is limited to (CI's pull request job
+# passes the touched ones). Empty, the default, is the whole unit suite. A
+# package outside the unit suite is left out, and a failing go list fails the
+# target. The other build-tag passes run with the whole suite only.
+GO_TEST_PKGS ?=
+
 .PHONY: test
 test: check-insecure-tls check-go-build-tags
+ifneq ($(strip $(GO_TEST_PKGS)),)
+	@echo "Running the unit tests of the selected packages..."
+	@set -e; \
+	sel=$$(go list -tags "$(BUILD_TAGS)" $(GO_TEST_PKGS)); \
+	$(RACE_PKGS_DISCOVER); \
+	suite=$$(go list -tags "$(BUILD_TAGS)" $$pkgs); \
+	pkgs=$$(printf '%s\n' "$$sel" | grep -Fx -e "$$suite" || [ $$? -eq 1 ]); \
+	if [ -z "$$pkgs" ]; then echo "none of the selected packages is in the unit suite"; exit 0; fi; \
+	go test -tags "$(BUILD_TAGS)" -v -skip "$(TEST_SKIP)" $$pkgs
+else
 	@echo "Running all unit tests..."
 	@set -e; \
 	$(RACE_PKGS_DISCOVER); \
 	go test -tags "$(BUILD_TAGS)" -v -skip "$(TEST_SKIP)" -timeout 20m $$pkgs
 	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory SHARDS=1 test-noopa test-nokubernetes test-kube-reader test-kube-csi)
 	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory SHARDS=1 test-nonbd)
+endif
 
 .PHONY: test-fips
 ## test-fips: FIPS 140-3 suite: build ./... and run `make test`, both with the fips tag under GODEBUG=fips140=only
@@ -3131,14 +3148,14 @@ test-race:
 	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-compute-providers)
 
 .PHONY: test-compute-providers
-## test-compute-providers: Unit tests of the AWS and GCP compute providers under the race detector, against fakes (SPEC row release-readiness)
+## test-compute-providers: Unit tests of the AWS, GCP and Azure compute providers under the race detector, against fakes (SPEC row release-readiness)
 #
-# The default BUILD_TAGS carry neither awscompute nor gcpcompute, so test-race's
-# package list compiles neither provider. test-race runs this once, on shard 0.
-# No test here reaches a cloud or reads credentials; test-cloud-compute-aws and
-# test-cloud-compute-gcp are the live suites.
+# The default BUILD_TAGS carry none of awscompute, gcpcompute and azurecompute,
+# so test-race's package list compiles no provider. test-race runs this once, on
+# shard 0. No test here reaches a cloud or reads credentials; test-cloud-compute-aws,
+# test-cloud-compute-gcp and test-cloud-compute-azure are the live suites.
 test-compute-providers:
-	go test -race -count=1 -tags "$(BUILD_TAGS) awscompute gcpcompute" -skip "$(TEST_SKIP)" ./pkg/compute/aws/ ./pkg/compute/gcp/
+	go test -race -count=1 -tags "$(BUILD_TAGS) awscompute gcpcompute azurecompute" -skip "$(TEST_SKIP)" ./pkg/compute/aws/ ./pkg/compute/gcp/ ./pkg/compute/azure/
 
 ## print-race-pkgs: Print test-race's package set on one line (batch.yml race-full and bench read it)
 #

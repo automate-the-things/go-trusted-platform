@@ -1,6 +1,6 @@
 # Web Server — API
 
-> **Status: NORMATIVE** · Scope: routes owned by `pkg/webservice` itself, on every transport · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: routes owned by `pkg/webservice` itself, on every transport · Last verified: 2026-12-28
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 >
@@ -45,28 +45,40 @@ deliberate:
 
 ## 3. Asset delivery
 
-Served by the catch-all handler; there is no method restriction beyond what
-`http.ServeFile` / `http.ServeFileFS` / `http.ServeContent` impose.
+Served by the handler for paths no route claims (`serveUnclaimedPath`) and by
+the virtual hosts. The documentation answers `GET` and `HEAD`; for the others
+there is no method restriction beyond what `http.ServeFileFS` and
+`http.ServeContent` impose.
+
+The console rows hold for a `platformd` built with the `webui` tag. A build
+without it answers those paths like any path nobody defined: 404.
 
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded |
 |---|---|---|---|---|---|
-| Serve the console shell | `GET /` → `index` | n/a — HTTP-only by design | n/a | n/a | n/a |
-| Serve a static asset | `GET /<path>` | n/a — HTTP-only by design | n/a | n/a | n/a |
-| Serve a directory index | `GET /<dir>/` → `<dir>/<index>` | n/a — HTTP-only by design | n/a | n/a | n/a |
-| SPA fallback | any unmatched non-excluded path → `index` | n/a — HTTP-only by design | n/a | n/a | n/a |
-| Next dynamic-route fallback | unmatched path → nearest `…/__placeholder__/<index>` | n/a — HTTP-only by design | n/a | n/a | n/a |
+| Serve the console shell (`webui`) | `GET /` → `index.html` | n/a — HTTP-only by design | n/a | n/a | n/a |
+| Serve a console asset (`webui`) | `GET /<path>` | n/a — HTTP-only by design | n/a | n/a | n/a |
+| Serve a console directory (`webui`) | `GET /<dir>/` → `<dir>/index.html` | n/a — HTTP-only by design | n/a | n/a | n/a |
+| SPA fallback (`webui`) | any unmatched non-excluded path → `index.html` | n/a — HTTP-only by design | n/a | n/a | n/a |
+| Next dynamic-route fallback (`webui`) | unmatched path → nearest `…/__placeholder__/index.html` | n/a — HTTP-only by design | n/a | n/a | n/a |
+| API documentation | `GET`, `HEAD /swagger/<path>` → `<home>/swagger/<path>` | n/a — HTTP-only by design | n/a | n/a | n/a |
 | Path rewrite | first matching `rewrite[]` rule rewrites the path | n/a — HTTP-only by design | n/a | n/a | n/a |
-| Virtual-host static serving | `GET /<path>` with a matching `Host` | n/a — HTTP-only by design | n/a | n/a | n/a |
+| Virtual-host static serving | `GET /<path>` with a matching `Host` → the host's own directory | n/a — HTTP-only by design | n/a | n/a | n/a |
 | Virtual-host reverse proxy | any method, matching `Host` with `proxy.backends` | n/a — HTTP-only by design | n/a | n/a | n/a |
 
-**Ordering matters and is not configurable**: rewrite → exact file → directory
-index → non-SPA exclusion → `__placeholder__` walk → SPA index → 404.
+**Ordering matters and is not configurable.** On the listener's own hosts:
+rewrite → documentation → console. In the console and on a virtual host: exact
+file → directory index → non-SPA exclusion → `__placeholder__` walk → SPA
+index → 404. A virtual host has the same fallbacks over its own directory and
+its own `index`; a path that leaves that directory, by `..` in a rewrite target
+or by a link, is a 404 with no fallback.
 
 **The non-SPA exclusion list is `/api/`, `/v1/`, `/v2/`, `/.well-known/`,
 `/_next/`, `/static/`.** A miss under the first four (`apiPathPrefixes`)
-returns a JSON 404; a miss under `/_next/` or `/static/` returns plain-text 404. Everything
+returns a JSON 404; a miss under `/_next/` or `/static/` returns plain-text 404.
+In the console and on a virtual host everything
 else falls back to the SPA shell with **status 200** — a client that treats
-"200 with HTML" as success will not notice a bad URL.
+"200 with HTML" as success will not notice a bad URL. A miss under `/swagger/`
+is a 404 on the listener's own hosts.
 
 **The virtual-host reverse proxy is unauthenticated.** No auth chain, no zone
 check, no attestation, no identity headers. The authenticating proxy is a
@@ -225,7 +237,7 @@ listener. The route's contract is in
 | `/api/v1/...` — every platform service | `pkg/webservice/v1/router.go` and `rest/<service>/` | that service's feature folder |
 | `/v2/...` — OCI distribution | mounted on the **root** router by `Router.RegisterRootRoutes`, only when `OCIDistBackend()` is non-nil, behind the caller gate and admin chain | [`docs/registry/`](../registry/) |
 | `/health`, `/health/live`, `/health/ready` | mounted on the **root** router by `Router.RegisterRootRoutes` (`pkg/api/healthprobe`), on the `full` surface | [`docs/health/`](../health/) |
-| `/swagger/...` | static files, present only when the served assets (built in trusted-platform-console) include them | [engineering.md](engineering.md) §8 |
+| `/swagger/...` | the API documentation from `<home>/swagger`, in both builds; `make swagger` and `make swagger-ui` write it. 404 when it is not there | [engineering.md](engineering.md) §8.3 |
 
 `/v2` is at the host root because the distribution specification requires it —
 under `/api/v1` a `docker pull` against the platform registry fails.
@@ -238,8 +250,9 @@ Errors this server produces itself (as opposed to the services it hosts):
 |---|---|---|
 | Miss under `/api/`, `/v1/`, `/v2/` or `/.well-known/` | 404 | `{"error":"not found","path":"…","message":"the requested API endpoint does not exist"}` |
 | Miss under `/_next/` or `/static/` | 404 | plain text |
-| Miss elsewhere with no SPA index available | 404 | plain text |
-| SPA fallback served | **200** | the shell `index` |
+| Miss elsewhere, on a build without `webui` or a virtual host with no index file | 404 | plain text |
+| Miss under `/swagger/` | 404 | plain text |
+| SPA fallback served | **200** | the shell |
 | Embedded file stat failure | 500 | `Internal Server Error` |
 | Virtual-host proxy: no backends configured | 500 | `No backend servers configured` |
 | Virtual-host proxy: backend URL unparseable | 500 | `Invalid backend URL` |

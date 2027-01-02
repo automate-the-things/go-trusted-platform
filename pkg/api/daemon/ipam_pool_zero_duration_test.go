@@ -97,7 +97,9 @@ func TestIPAMPoolUpdate_RESTDurations(t *testing.T) {
 // TestIPAMPoolUpdate_QUICDurations sends encoded requests to the QUIC handler.
 // The encoding of the request type carries every field, so a client that only
 // changes the description sends a 0 for both durations: a 0 keeps the pool's
-// value, as a negative number does.
+// value, as a negative number does. A request that says its lease time is set
+// stores a 0, and a request without that field, as an older client encodes it,
+// keeps the pool's value.
 func TestIPAMPoolUpdate_QUICDurations(t *testing.T) {
 	encoded, err := quicwire.EncodePayload(&quicwire.GatewayUpdateIPAMPoolRequest{PoolID: "prov", Description: "edge"})
 	require.NoError(t, err)
@@ -116,6 +118,13 @@ func TestIPAMPoolUpdate_QUICDurations(t *testing.T) {
 		{"positive", quicwire.GatewayUpdateIPAMPoolRequest{
 			LeaseDuration: int64(time.Minute), InactivityTimeout: int64(time.Second),
 		}, time.Minute, time.Second},
+		{"set zero lease", quicwire.GatewayUpdateIPAMPoolRequest{UpdateLeaseDuration: true}, 0, heldInactivity},
+		{"set negative lease", quicwire.GatewayUpdateIPAMPoolRequest{
+			UpdateLeaseDuration: true, LeaseDuration: -1,
+		}, heldLease, heldInactivity},
+		{"set positive lease", quicwire.GatewayUpdateIPAMPoolRequest{
+			UpdateLeaseDuration: true, LeaseDuration: int64(time.Minute),
+		}, time.Minute, heldInactivity},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			alloc := newDurationPool(t)
@@ -131,4 +140,22 @@ func TestIPAMPoolUpdate_QUICDurations(t *testing.T) {
 			requireDurations(t, alloc, tc.lease, tc.inactivity)
 		})
 	}
+
+	t.Run("older client", func(t *testing.T) {
+		require.Contains(t, fields, "UpdateLeaseDuration")
+		delete(fields, "UpdateLeaseDuration")
+		payload, err := quicwire.EncodePayload(fields)
+		require.NoError(t, err)
+		alloc := newDurationPool(t)
+		handler := quic.NewGatewayHandler(logging.DefaultLogger(), newFullGatewayQUICAdapter(alloc, nil, nil, nil, nil, nil))
+
+		resp := handler.HandleRequest(context.Background(),
+			&quicwire.Request{Opcode: quicwire.OpGatewayUpdateIPAMPool, Payload: payload})
+
+		require.Equal(t, quicwire.StatusOK, resp.Status, string(resp.Payload))
+		pool, err := alloc.GetPool(context.Background(), "prov")
+		require.NoError(t, err)
+		assert.Equal(t, "edge", pool.Description)
+		requireDurations(t, alloc, heldLease, heldInactivity)
+	})
 }

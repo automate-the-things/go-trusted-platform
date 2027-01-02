@@ -61,6 +61,18 @@ func (o *logsOptions) checkPage(changed func(flag string) bool) error {
 	return nil
 }
 
+// chooseStreams makes a stream flag given alone select its stream and no
+// other: --stderr is the same as --stdout=false. changed reports whether a flag
+// was given.
+func (o *logsOptions) chooseStreams(changed func(flag string) bool) {
+	switch {
+	case changed("stdout") && !changed("stderr"):
+		o.stderr = !o.stdout
+	case changed("stderr") && !changed("stdout"):
+		o.stdout = !o.stderr
+	}
+}
+
 // ErrFollowNeedsStream is returned when --follow is used over a transport
 // that cannot stream a log.
 type ErrFollowNeedsStream struct {
@@ -161,11 +173,14 @@ func newLogsCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 
 By default, this command fetches all logs from the container.
 Use --tail to limit the output to the last N lines, and --since to start at
-a time. The logs are read in pages, which works over every transport.
+a time: an output written to since then is shown in full, as its lines have no
+times. The logs are read in pages, which works over every transport.
 The daemon refuses --until: it does not know the times of a container's lines.
 Use --follow to stream logs in real-time. It needs the gRPC or the Unix
 socket transport. A followed log is one JSON object per line of the log with
 --output json, and one YAML document with --output yaml.
+Both streams of the container are shown. --stdout or --stderr given alone
+shows that stream only.
 
 Examples:
   # Get all logs
@@ -184,7 +199,7 @@ Examples:
   platformctl container logs myapp --follow --timestamps
 
   # Get only stderr
-  platformctl container logs myapp --stdout=false
+  platformctl container logs myapp --stderr
 
   # Get logs with JSON output
   platformctl container logs myapp --output json
@@ -197,6 +212,7 @@ Examples:
 			if err := opts.checkPage(cmd.Flags().Changed); err != nil {
 				return err
 			}
+			opts.chooseStreams(cmd.Flags().Changed)
 			flags := getFlags()
 			return runLogs(flags, args[0], opts)
 		},
@@ -209,8 +225,8 @@ Examples:
 	cmd.Flags().Uint32Var(&opts.lines, "lines", 0, "read one page of at most this many lines, 1 to 5000 (not with --tail or --follow)")
 	cmd.Flags().StringVar(&opts.cursor, "cursor", "", "read one page from this next_cursor of the page before (not with --tail or --follow)")
 	cmd.Flags().BoolVarP(&opts.timestamps, "timestamps", "t", false, "show timestamps")
-	cmd.Flags().BoolVar(&opts.stdout, "stdout", true, "show stdout logs")
-	cmd.Flags().BoolVar(&opts.stderr, "stderr", true, "show stderr logs")
+	cmd.Flags().BoolVar(&opts.stdout, "stdout", true, "show the stdout logs; given alone, only them")
+	cmd.Flags().BoolVar(&opts.stderr, "stderr", true, "show the stderr logs; given alone, only them")
 
 	return cmd
 }

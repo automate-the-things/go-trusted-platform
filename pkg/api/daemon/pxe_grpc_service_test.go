@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/netip"
 	"os"
@@ -2664,5 +2665,27 @@ func TestDaemon_ForceStopReleasesAStuckGracefulPXEClose(t *testing.T) {
 	case <-locked:
 	case <-time.After(2 * time.Second):
 		t.Fatal("the daemon lock is still held after the forced stop")
+	}
+}
+
+// A VLAN filter that names no VLAN is refused: cut to 16 bits, 65536 would be
+// no filter and 65636 would be VLAN 100.
+func TestPXEGRPCService_ListDevicesRefusesVLANOutOfRange(t *testing.T) {
+	svc := NewPXEGRPCService(logging.DefaultLogger(), newMockPXEService())
+	ctx := operatorContext()
+	_, err := svc.RegisterDevice(ctx, &platformv1.RegisterPXEDeviceRequest{MacAddress: "00:11:22:33:44:55", PortId: "port-1"})
+	require.NoError(t, err)
+	list := func(vlan uint32) (*platformv1.ListPXEDevicesResponse, error) {
+		return svc.ListDevices(ctx, &platformv1.ListPXEDevicesRequest{Filter: &platformv1.PXEDeviceFilter{Vlan: vlan}})
+	}
+
+	for _, vlan := range []uint32{4095, 65535, 65536, 65636, math.MaxUint32} {
+		resp, err := list(vlan)
+		assert.Equal(t, codes.InvalidArgument, status.Code(err), "VLAN %d", vlan)
+		assert.Nil(t, resp, "VLAN %d", vlan)
+	}
+	for _, vlan := range []uint32{0, 1, 4094} {
+		_, err := list(vlan)
+		assert.NoError(t, err, "VLAN %d", vlan)
 	}
 }

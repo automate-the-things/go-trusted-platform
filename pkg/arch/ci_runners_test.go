@@ -422,6 +422,7 @@ func eventArms(run string) []string {
 var selectionRunsOn = map[string]string{
 	"preflight": lightPreflightRunsOn, // v1.95.0: hosted but for a pull request's first attempt
 	"lint":      selectionDocker,
+	"unit":      selectionDocker,
 	"vet":       selectionDocker,
 	// v1.80: gosec left ci.yml for nightly.yml's scans (gosecRunsNightly).
 	"image":             selectionDocker,
