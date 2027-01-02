@@ -20,7 +20,9 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/arm"
@@ -29,6 +31,8 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/to"
 	armcompute "github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/compute/armcompute/v6"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/compute/armcompute/v6/fake"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
 )
 
 const restoredDisk = "node-01-backup-1-restore"
@@ -41,15 +45,23 @@ func (f *fakeARM) GetDisk(context.Context, string) (*armcompute.Disk, error) {
 // DeleteDisk removes the disk.
 func (f *fakeARM) DeleteDisk(context.Context, string) error { return nil }
 
-// restoreARM is a fake client that holds the power state of one machine and
-// its restored disk, and notes each call that changes one of them.
+const originalDisk = "/subscriptions/sub-1/resourceGroups/rg-1/providers/Microsoft.Compute/disks/node-01-osdisk"
+
+// restoreARM is a fake client that holds the power state and the OS disk of one
+// machine and the restored disks, and notes each call that changes one of them.
 type restoreARM struct {
 	*fakeARM
 
 	power  string
-	disks  []string
+	osDisk string
+	disks  map[string]*armcompute.Disk
 	calls  []string
 	cancel context.CancelFunc // called by the step that fails
+
+	// pending is how many looks at the machine an accepted deallocation still
+	// needs. A change of the machine before that is a race.
+	pending int
+	races   []string
 
 	deallocateErr, createErr, attachErr  error
 	diskLookupErr, deleteErr, restartErr error
@@ -57,33 +69,54 @@ type restoreARM struct {
 }
 
 func newRestoreARM(power string) *restoreARM {
-	c := &restoreARM{power: power, cancel: func() {}}
+	c := &restoreARM{power: power, osDisk: originalDisk, disks: map[string]*armcompute.Disk{}, cancel: func() {}}
 	c.fakeARM = &fakeARM{
 		listSnapshots: func(context.Context) ([]*armcompute.Snapshot, error) {
 			return []*armcompute.Snapshot{snapshotWithTags("node-01-backup-1", "node-01", "backup-1", 20)}, nil
 		},
-		getVM: func(context.Context, string) (*armcompute.VirtualMachine, error) { return managedVM("node-01"), nil },
+		getVM: func(context.Context, string) (*armcompute.VirtualMachine, error) {
+			vm := managedVM("node-01")
+			vm.Properties.StorageProfile.OSDisk.ManagedDisk.ID = to.Ptr(c.osDisk)
+			return vm, nil
+		},
 		instanceView: func(context.Context, string) (*armcompute.VirtualMachineInstanceView, error) {
+			if c.pending > 0 {
+				if c.pending--; c.pending == 0 {
+					c.power = powerStateDeallocated
+				}
+			}
 			return powerView(c.power), nil
 		},
 		deallocateVM: func(context.Context, string) error {
-			c.calls = append(c.calls, "deallocate")
-			c.power = powerStateDeallocated
+			c.note("deallocate")
+			if c.pending == 0 {
+				c.power = powerStateDeallocated
+			}
 			return c.fail(c.deallocateErr)
 		},
-		createDisk: func(_ context.Context, name string, _ armcompute.Disk) (*armcompute.Disk, error) {
-			c.calls = append(c.calls, "create")
-			if !slices.Contains(c.disks, name) {
-				c.disks = append(c.disks, name)
-			}
-			return &armcompute.Disk{Name: to.Ptr(name), ID: to.Ptr("/disks/" + name)}, c.fail(c.createErr)
+		createDisk: func(_ context.Context, name string, params armcompute.Disk) (*armcompute.Disk, error) {
+			c.note("create")
+			c.disks[name] = &armcompute.Disk{Name: to.Ptr(name), ID: to.Ptr("/disks/" + name), Tags: params.Tags}
+			return c.disks[name], c.fail(c.createErr)
 		},
-		updateVM: func(context.Context, string, armcompute.VirtualMachineUpdate) (*armcompute.VirtualMachine, error) {
-			c.calls = append(c.calls, "attach")
+		updateVM: func(_ context.Context, _ string, update armcompute.VirtualMachineUpdate) (*armcompute.VirtualMachine, error) {
+			if c.power != powerStateDeallocated {
+				return nil, errRunning
+			}
+			id := derefStr(update.Properties.StorageProfile.OSDisk.ManagedDisk.ID)
+			if id == originalDisk {
+				c.note("put back")
+				c.osDisk = id
+				return managedVM("node-01"), nil
+			}
+			c.note("attach")
+			if c.attachErr == nil {
+				c.osDisk = id
+			}
 			return managedVM("node-01"), c.fail(c.attachErr)
 		},
 		startVM: func(ctx context.Context, _ string) error {
-			c.calls = append(c.calls, "start")
+			c.note("start")
 			c.checkContext(ctx, "start")
 			if c.restartErr != nil {
 				return c.restartErr
@@ -93,6 +126,13 @@ func newRestoreARM(power string) *restoreARM {
 		},
 	}
 	return c
+}
+
+func (c *restoreARM) note(call string) {
+	if c.pending > 0 && call != "deallocate" {
+		c.races = append(c.races, call)
+	}
+	c.calls = append(c.calls, call)
 }
 
 func (c *restoreARM) fail(err error) error {
@@ -112,23 +152,26 @@ func (c *restoreARM) GetDisk(ctx context.Context, name string) (*armcompute.Disk
 	if c.diskLookupErr != nil {
 		return nil, c.diskLookupErr
 	}
-	if !slices.Contains(c.disks, name) {
-		return c.fakeARM.GetDisk(ctx, name)
+	if disk, ok := c.disks[name]; ok {
+		return disk, nil
 	}
-	return &armcompute.Disk{Name: to.Ptr(name)}, nil
+	return c.fakeARM.GetDisk(ctx, name)
 }
 
 func (c *restoreARM) DeleteDisk(ctx context.Context, name string) error {
-	c.calls = append(c.calls, "delete")
+	c.note("delete")
 	c.checkContext(ctx, "delete")
 	if c.deleteErr != nil {
 		return c.deleteErr
 	}
-	i := slices.Index(c.disks, name)
-	if i < 0 {
+	disk, ok := c.disks[name]
+	if !ok {
 		return &azcore.ResponseError{StatusCode: http.StatusNotFound}
 	}
-	c.disks = slices.Delete(c.disks, i, i+1)
+	if derefStr(disk.ID) == c.osDisk {
+		return errInUse
+	}
+	delete(c.disks, name)
 	return nil
 }
 
@@ -142,6 +185,8 @@ const (
 	errDelete  restoreStepError = "the disk is not deleted"
 	errRestart restoreStepError = "the machine does not start"
 	errLookup  restoreStepError = "the disk cannot be looked up"
+	errInUse   restoreStepError = "the disk is attached"
+	errRunning restoreStepError = "the machine runs"
 )
 
 // TestRestoreSnapshot_FailurePutsTheMachineBack: a restore that fails leaves no
@@ -215,22 +260,197 @@ func TestRestoreSnapshot_ReportsAFailedCleanUp(t *testing.T) {
 	}
 }
 
-// TestRestoreSnapshot_KeepsADiskOfAnEarlierRestore: a disk that had the name
-// before the restore can hold the data of the machine and is not deleted.
-func TestRestoreSnapshot_KeepsADiskOfAnEarlierRestore(t *testing.T) {
+// TestRestoreSnapshot_OverlappingRestoresKeepTheirDisks: a restore that fails
+// deletes its own disk only, also when another restore of the same snapshot
+// made one in the meantime and the machine has that one.
+func TestRestoreSnapshot_OverlappingRestoresKeepTheirDisks(t *testing.T) {
 	client := newRestoreARM(powerStateRunning)
-	client.disks = []string{restoredDisk}
-	client.attachErr = errStep
+	o := newTestOrchestrator(t, client)
+	create := client.createDisk
+	first := true
+	client.createDisk = func(ctx context.Context, name string, params armcompute.Disk) (*armcompute.Disk, error) {
+		disk, err := create(ctx, name, params)
+		if !first {
+			return disk, err
+		}
+		first = false
+		if err := o.RestoreSnapshot(ctx, "node-01", "backup-1"); err != nil {
+			t.Errorf("the second restore: %v", err)
+		}
+		return disk, errStep
+	}
 
-	err := newTestOrchestrator(t, client).RestoreSnapshot(context.Background(), "node-01", "backup-1")
-	if !errors.Is(err, errStep) {
+	if err := o.RestoreSnapshot(context.Background(), "node-01", "backup-1"); !errors.Is(err, errStep) {
 		t.Errorf("error = %v, want the failure of the step", err)
 	}
-	if !slices.Equal(client.disks, []string{restoredDisk}) || slices.Contains(client.calls, "delete") {
-		t.Errorf("disks = %v after %v, want the earlier disk kept", client.disks, client.calls)
+	if len(client.disks) != 1 {
+		t.Fatalf("disks = %v, want the disk of the second restore only", client.disks)
+	}
+	for _, disk := range client.disks {
+		if derefStr(disk.ID) != client.osDisk {
+			t.Errorf("the machine has disk %s, and %s is left", client.osDisk, derefStr(disk.ID))
+		}
 	}
 	if client.power != powerStateRunning {
-		t.Errorf("power state = %q, want the machine started again", client.power)
+		t.Errorf("power state = %q, want running", client.power)
+	}
+}
+
+// TestRestoreSnapshot_KeepsADiskItDidNotMake: a disk with the name but without
+// the tag of this restore is not deleted.
+func TestRestoreSnapshot_KeepsADiskItDidNotMake(t *testing.T) {
+	client := newRestoreARM(powerStateRunning)
+	client.createDisk = func(_ context.Context, name string, _ armcompute.Disk) (*armcompute.Disk, error) {
+		client.disks[name] = &armcompute.Disk{Name: to.Ptr(name), Tags: map[string]*string{restoreTagKey: to.Ptr("another")}}
+		return nil, errStep
+	}
+
+	err := newTestOrchestrator(t, client).RestoreSnapshot(context.Background(), "node-01", "backup-1")
+	var kept *compute.MessageError
+	if !errors.Is(err, errStep) || !errors.As(err, &kept) {
+		t.Errorf("error = %v, want the failure of the step and the disk that is kept", err)
+	}
+	if len(client.disks) != 1 || slices.Contains(client.calls, "delete") {
+		t.Errorf("disks = %v after %v, want the disk kept", client.disks, client.calls)
+	}
+}
+
+// TestRestoreSnapshot_FailedStartPutsTheDiskBack: when the last start fails or
+// its caller is gone, the machine gets its original disk back and runs again.
+func TestRestoreSnapshot_FailedStartPutsTheDiskBack(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cancelled bool // the caller is gone right after the swap
+		started   bool // Azure starts the machine in spite of the error
+		want      []string
+	}{
+		"start fails":              {false, false, []string{"deallocate", "create", "attach", "start", "deallocate", "put back", "delete", "start"}},
+		"start fails but runs":     {false, true, []string{"deallocate", "create", "attach", "start", "deallocate", "put back", "delete", "start"}},
+		"cancelled after the swap": {true, false, []string{"deallocate", "create", "attach", "deallocate", "put back", "delete", "start"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := newRestoreARM(powerStateRunning)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			wantErr := error(errStep)
+			if tc.cancelled {
+				wantErr = context.Canceled
+				swap := client.updateVM
+				client.updateVM = func(ctx context.Context, id string, update armcompute.VirtualMachineUpdate) (*armcompute.VirtualMachine, error) {
+					vm, err := swap(ctx, id, update)
+					cancel()
+					return vm, err
+				}
+			}
+			start, first := client.startVM, true
+			client.startVM = func(ctx context.Context, id string) error {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if first && !tc.cancelled {
+					first = false
+					client.note("start")
+					if tc.started {
+						client.power = powerStateRunning
+					}
+					return errStep
+				}
+				return start(ctx, id)
+			}
+
+			err := newTestOrchestrator(t, client).RestoreSnapshot(ctx, "node-01", "backup-1")
+			if !errors.Is(err, wantErr) {
+				t.Errorf("error = %v, want %v", err, wantErr)
+			}
+			if !slices.Equal(client.calls, tc.want) {
+				t.Errorf("calls = %v, want %v", client.calls, tc.want)
+			}
+			if client.osDisk != originalDisk || len(client.disks) != 0 || client.power != powerStateRunning {
+				t.Errorf("disk %s, restored disks %v, power state %q, want the machine as it was", client.osDisk, client.disks, client.power)
+			}
+			if len(client.badContexts) != 0 {
+				t.Errorf("clean-up steps with an ended context or no deadline: %v", client.badContexts)
+			}
+		})
+	}
+}
+
+// TestRestoreSnapshot_WaitsForAPendingDeallocation: a caller that leaves while
+// Azure still deallocates gets its machine started only after that has ended.
+func TestRestoreSnapshot_WaitsForAPendingDeallocation(t *testing.T) {
+	newPending := func(t *testing.T, looks int) (*restoreARM, context.Context) {
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		client := newRestoreARM(powerStateRunning)
+		client.deallocateVM = func(ctx context.Context, _ string) error {
+			client.power, client.pending = powerStateDeallocating, looks
+			client.note("deallocate")
+			cancel()
+			return ctx.Err()
+		}
+		return client, ctx
+	}
+
+	t.Run("it ends", func(t *testing.T) {
+		client, ctx := newPending(t, 5)
+		err := newTestOrchestrator(t, client).RestoreSnapshot(ctx, "node-01", "backup-1")
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("error = %v, want the cancellation", err)
+		}
+		if want := []string{"deallocate", "start"}; !slices.Equal(client.calls, want) || len(client.races) != 0 {
+			t.Errorf("calls = %v, want %v; during the deallocation: %v", client.calls, want, client.races)
+		}
+		if client.power != powerStateRunning {
+			t.Errorf("power state = %q, want running", client.power)
+		}
+	})
+	t.Run("it does not end", func(t *testing.T) {
+		client, ctx := newPending(t, 1<<30)
+		o := newTestOrchestrator(t, client)
+		o.pollTimeout = 20 * time.Millisecond
+		err := o.RestoreSnapshot(ctx, "node-01", "backup-1")
+		if !errors.Is(err, context.Canceled) || !errors.Is(err, ErrWaitTimeout) {
+			t.Errorf("error = %v, want the cancellation and the wait that ended", err)
+		}
+		if want := []string{"deallocate"}; !slices.Equal(client.calls, want) {
+			t.Errorf("calls = %v, want %v", client.calls, want)
+		}
+	})
+}
+
+// TestVMIsSettled: a machine is settled in a lasting power state with no
+// operation in progress.
+func TestVMIsSettled(t *testing.T) {
+	updating := powerView(powerStateRunning)
+	updating.Statuses[0].Code = to.Ptr("ProvisioningState/updating")
+	for name, tc := range map[string]struct {
+		view *armcompute.VirtualMachineInstanceView
+		want bool
+	}{
+		"running":      {powerView(powerStateRunning), true},
+		"stopped":      {powerView(powerStateStopped), true},
+		"deallocated":  {powerView(powerStateDeallocated), true},
+		"deallocating": {powerView(powerStateDeallocating), false},
+		"starting":     {powerView(powerStateStarting), false},
+		"updating":     {updating, false},
+		"no power":     {&armcompute.VirtualMachineInstanceView{}, false},
+		"no view":      {nil, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := vmIsSettled(tc.view); got != tc.want {
+				t.Errorf("vmIsSettled = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestRestoreDiskName: the name fits Azure's limit and keeps the attempt.
+func TestRestoreDiskName(t *testing.T) {
+	if got := restoreDiskName("node-01-backup-1", "a1"); got != "node-01-backup-1-restore-a1" {
+		t.Errorf("name = %q", got)
+	}
+	got := restoreDiskName(strings.Repeat("n", 80), "a1")
+	if len(got) != 80 || !strings.HasSuffix(got, "-restore-a1") {
+		t.Errorf("name = %q with %d characters, want 80 and the attempt at the end", got, len(got))
 	}
 }
 
@@ -257,9 +477,22 @@ func TestDiskIsMissing(t *testing.T) {
 // TestRestoreSnapshot_LooksBeforeItStopsTheMachine: a restore that cannot find
 // out what it would have to put back does not touch the machine.
 func TestRestoreSnapshot_LooksBeforeItStopsTheMachine(t *testing.T) {
-	t.Run("the disk cannot be looked up", func(t *testing.T) {
+	for name, view := range map[string]*armcompute.VirtualMachineInstanceView{
+		"no power state": {Statuses: []*armcompute.InstanceViewStatus{{Code: to.Ptr("ProvisioningState/succeeded")}}},
+		"unknown":        powerView("unknown"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := newRestoreARM(powerStateRunning)
+			client.instanceView = func(context.Context, string) (*armcompute.VirtualMachineInstanceView, error) { return view, nil }
+			err := newTestOrchestrator(t, client).RestoreSnapshot(context.Background(), "node-01", "backup-1")
+			if !errors.Is(err, compute.ErrInvalidState) || len(client.calls) != 0 {
+				t.Errorf("error = %v after %v, want ErrInvalidState and no call", err, client.calls)
+			}
+		})
+	}
+	t.Run("the original disk cannot be read", func(t *testing.T) {
 		client := newRestoreARM(powerStateRunning)
-		client.diskLookupErr = errLookup
+		client.getVM = func(context.Context, string) (*armcompute.VirtualMachine, error) { return nil, errLookup }
 		err := newTestOrchestrator(t, client).RestoreSnapshot(context.Background(), "node-01", "backup-1")
 		if !errors.Is(err, errLookup) || len(client.calls) != 0 {
 			t.Errorf("error = %v after %v, want the look-up failure and no call", err, client.calls)
