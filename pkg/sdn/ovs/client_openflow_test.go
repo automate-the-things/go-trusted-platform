@@ -399,6 +399,7 @@ func TestDisconnect_ClosesEveryOpenFlowClient(t *testing.T) {
 
 	require.NoError(t, client.Disconnect())
 
+	assert.Empty(t, client.ofClients)
 	for i, name := range bridges {
 		assert.Nil(t, cachedOpenFlowClient(client, name))
 		require.False(t, ofClients[i].IsConnected())
