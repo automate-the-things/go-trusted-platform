@@ -62,7 +62,7 @@ type Factory struct {
 	// Lazy-initialized DAOs
 	userDAO          datastore.UserDAO
 	registrationDAO  datastore.RegistrationDAO
-	invitationDAO    *InvitationDAO
+	invitationDAO    datastore.InvitationDAO
 	webAuthnDAO      datastore.WebAuthnDAO
 	deviceDAO        devicedao.DeviceDAO
 	deviceProfileDAO devicedao.DeviceProfileDAO
@@ -258,13 +258,45 @@ func (f *Factory) startParts(ctx context.Context) (clientUp, serverUp bool, err 
 	}
 	f.storage = sdkStorage
 
-	// Adopt the qrdb data store: the user, registration and WebAuthn types
-	// are served from it. Fail closed on error.
+	// Adopt the qrdb data store: the user, registration, WebAuthn and
+	// invitation types are served from it. Fail closed on error.
 	store, err := openDataStore(f.sdkClient.Client())
 	if err == nil {
 		err = f.adoptQRDBStore(ctx, store)
 	}
-	return clientUp, serverUp, err
+	if err != nil {
+		return clientUp, serverUp, err
+	}
+	f.warnLegacyKVRecords(ctx, sdkStorage)
+	return clientUp, serverUp, nil
+}
+
+// warnLegacyKVRecords logs a warning for each facade entity type that still
+// holds records in the KV service. Those records were written before the
+// factory served the type from the qrdb data store, and are no longer read
+// (owner ruling 1872: a development deployment is wiped and redeployed). It
+// returns the types found; a probe that fails is logged and skipped.
+func (f *Factory) warnLegacyKVRecords(ctx context.Context, legacy Storage) []string {
+	var found []string
+	for _, typ := range facadeEntityTypes {
+		entities, _, err := legacy.List(ctx, typ, 1, "", 0)
+		if err != nil {
+			if f.logger != nil {
+				f.logger.Debug("quicbaas factory: legacy KV probe failed", "entity_type", typ, "error", err)
+			}
+			continue
+		}
+		if len(entities) == 0 {
+			continue
+		}
+		found = append(found, typ)
+		if f.logger != nil {
+			f.logger.Warn("quicbaas factory: records stored through the KV service are no longer read; "+
+				"this type is served from the qrdb data store, so wipe and redeploy",
+				"entity_type", typ)
+		}
+	}
+	return found
 }
 
 // openDataStore obtains the qrdb data store from the SDK client. Tests
@@ -274,7 +306,7 @@ var openDataStore = func(client quicbaas.Client) (quicbaas.QRDBKVStore, error) {
 }
 
 // adoptQRDBStore makes the qrdb data store the factory's store for the user,
-// registration and WebAuthn DAOs and points the client's facade at it, so
+// registration, WebAuthn and invitation DAOs and points the client's facade at it, so
 // those types are read and written only at their slash-separated qrdb keys.
 // The store stays sealed until the barrier gate unseals it after Start.
 func (f *Factory) adoptQRDBStore(_ context.Context, store quicbaas.QRDBKVStore) error {
@@ -423,8 +455,16 @@ func (f *Factory) InvitationDAO() (datastore.InvitationDAO, error) {
 		return nil, ErrStorageNotStarted{}
 	}
 
+	if f.kvStore == nil {
+		return nil, ErrStorageNotStarted{}
+	}
+
 	if f.invitationDAO == nil {
-		f.invitationDAO = NewInvitationDAO(f.storage, f.logger)
+		dao, err := NewQRDBInvitationDAO(f.kvStore)
+		if err != nil {
+			return nil, err
+		}
+		f.invitationDAO = dao
 	}
 	return f.invitationDAO, nil
 }

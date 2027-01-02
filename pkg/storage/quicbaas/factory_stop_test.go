@@ -56,7 +56,8 @@ func TestFactory_StopReturnsAndRetriesFailedStorageShutdown(t *testing.T) {
 func TestFactory_DAOGettersRefuseOnceStopping(t *testing.T) {
 	storage := NewMockStorage()
 	require.NoError(t, storage.Start(context.Background()))
-	f := &Factory{config: TestConfig(t), logger: logging.DefaultLogger(), storage: storage}
+	// The invitation DAO is served from the qrdb data store.
+	f := &Factory{config: TestConfig(t), logger: logging.DefaultLogger(), storage: storage, kvStore: newIndexServingStore()}
 
 	getters := map[string]func() error{
 		"UserDAO":          func() error { _, err := f.UserDAO(); return err },
