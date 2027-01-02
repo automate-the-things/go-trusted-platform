@@ -52,9 +52,9 @@ func (d *deleteRaceZoneDAO) Save(ctx context.Context, zone *entities.Zone) error
 
 func (d *deleteRaceZoneDAO) Delete(ctx context.Context, zone *entities.Zone) error {
 	defer close(d.deleted)
-	unlocked := d.svc.recordMu.TryLock()
+	unlocked := zoneChangeMu.TryLock()
 	if unlocked {
-		d.svc.recordMu.Unlock()
+		zoneChangeMu.Unlock()
 	}
 	d.once = sync.Once{}
 	d.read = make(chan struct{})
