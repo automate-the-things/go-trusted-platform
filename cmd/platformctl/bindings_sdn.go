@@ -15,10 +15,16 @@ package main
 
 import (
 	"log/slog"
+	"strconv"
 
 	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	sdnsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/sdn"
 )
+
+// noFlowTable is the table argument that names no table: the whole bridge in
+// a flush, every table in a list.
+const noFlowTable int32 = -1
 
 // SDNBinding exposes SDN service methods to the Wails frontend.
 type SDNBinding struct {
@@ -168,8 +174,34 @@ func (b *SDNBinding) ListPorts(bridgeID string) (map[string]interface{}, error) 
 	return protoToMap(resp)
 }
 
-// AddFlow adds a flow rule to a bridge.
+// namedFlowTable converts a switch table number, 0 to 3 or 255 for the drop
+// table, to the FlowTable that names it. Any other number is refused.
+func namedFlowTable(table int32) (platformv1.FlowTable, error) {
+	known := sdnsvc.ParseFlowTable(int(table))
+	if known == sdnsvc.FlowTableUnspecified {
+		return platformv1.FlowTable_FLOW_TABLE_UNSPECIFIED,
+			&sdnsvc.ErrUnknownWireValue{Kind: "flow table", Value: strconv.Itoa(int(table))}
+	}
+	return sdnsvc.FlowTableToProto(known), nil
+}
+
+// optionalFlowTable is namedFlowTable for a call that may name no table:
+// noFlowTable is the unset table.
+func optionalFlowTable(table int32) (platformv1.FlowTable, error) {
+	if table == noFlowTable {
+		return platformv1.FlowTable_FLOW_TABLE_UNSPECIFIED, nil
+	}
+	return namedFlowTable(table)
+}
+
+// AddFlow adds a flow rule to a bridge. The table is the switch's table
+// number, 0 to 3; 255 is the drop table, which the daemon lets no flow into.
+// Any other number, -1 included, is refused and nothing is sent.
 func (b *SDNBinding) AddFlow(bridgeID string, table int32, priority uint32) (map[string]interface{}, error) {
+	flowTable, err := namedFlowTable(table)
+	if err != nil {
+		return nil, err
+	}
 	cl, err := b.getClient()
 	if err != nil {
 		return nil, err
@@ -177,7 +209,7 @@ func (b *SDNBinding) AddFlow(bridgeID string, table int32, priority uint32) (map
 	resp, err := cl.SDN().AddFlow(b.conn.ctx, &platformv1.AddFlowRequest{
 		Config: &platformv1.FlowConfig{
 			BridgeId: bridgeID,
-			Table:    platformv1.FlowTable(table),
+			Table:    flowTable,
 			Priority: priority,
 		},
 	})
@@ -203,15 +235,21 @@ func (b *SDNBinding) DeleteFlow(bridgeID, flowID string) (map[string]interface{}
 	return protoToMap(resp)
 }
 
-// ListFlows returns all flows on a bridge, optionally filtered by table.
+// ListFlows asks for the flows of one table of a bridge. The table is the
+// switch's table number, 0 to 3, 255 for the drop table, or -1 for every
+// table. Any other number is refused and nothing is sent.
 func (b *SDNBinding) ListFlows(bridgeID string, table int32) (map[string]interface{}, error) {
+	flowTable, err := optionalFlowTable(table)
+	if err != nil {
+		return nil, err
+	}
 	cl, err := b.getClient()
 	if err != nil {
 		return nil, err
 	}
 	resp, err := cl.SDN().ListFlows(b.conn.ctx, &platformv1.ListFlowsRequest{
 		BridgeId: bridgeID,
-		Table:    platformv1.FlowTable(table),
+		Table:    flowTable,
 	})
 	if err != nil {
 		return nil, err
@@ -219,15 +257,22 @@ func (b *SDNBinding) ListFlows(bridgeID string, table int32) (map[string]interfa
 	return protoToMap(resp)
 }
 
-// FlushFlows removes all flows from a bridge table.
+// FlushFlows removes the flows of one table of a bridge, or of the whole
+// bridge. The table is the switch's table number, 0 to 3, 255 for the drop
+// table, or -1 for the whole bridge. Any other number is refused and nothing
+// is sent.
 func (b *SDNBinding) FlushFlows(bridgeID string, table int32) (map[string]interface{}, error) {
+	flowTable, err := optionalFlowTable(table)
+	if err != nil {
+		return nil, err
+	}
 	cl, err := b.getClient()
 	if err != nil {
 		return nil, err
 	}
 	resp, err := cl.SDN().FlushFlows(b.conn.ctx, &platformv1.FlushFlowsRequest{
 		BridgeId: bridgeID,
-		Table:    platformv1.FlowTable(table),
+		Table:    flowTable,
 	})
 	if err != nil {
 		return nil, err
