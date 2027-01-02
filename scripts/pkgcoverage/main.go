@@ -87,7 +87,7 @@ func run(args []string, out io.Writer) error {
 		return err
 	}
 	floors, err := readFile(*floorsFile, readFloors)
-	if err != nil && !(*raise && errors.Is(err, os.ErrNotExist)) {
+	if err != nil && (!*raise || !errors.Is(err, os.ErrNotExist)) {
 		return err
 	}
 	if *raise {
