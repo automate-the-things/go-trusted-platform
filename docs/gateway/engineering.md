@@ -2414,7 +2414,7 @@ A router that cannot forward a packet answers its sender with an ICMP error,
 and path MTU discovery ([RFC 1191](../reference/icmp/rfc1191.txt)) depends on
 it. The header of an error names no port; the packet it quotes names the
 connection. A NAT must therefore translate both
-([RFC 5508](../reference/icmp/rfc5508.txt)). Conntrack does it: it looks the
+([RFC 5508](../reference/nat/rfc5508.txt)). Conntrack does it: it looks the
 quoted packet up in the zone it is given and translates the header and the
 quoted packet together. The flows are in `icmp.go`, for IPv4 and the types 3
 (destination unreachable), 11 (time exceeded) and 12 (parameter problem).
