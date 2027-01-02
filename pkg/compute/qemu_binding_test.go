@@ -275,7 +275,7 @@ func TestStart_ReservesTheBundleUntilTheStateIsWrittenBack(t *testing.T) {
 	ctx := context.Background()
 	for name, cleanUp := range map[string]func(*boundMachines, string) error{
 		"delete": func(m *boundMachines, id string) error { return m.Delete(ctx, id) },
-		"close":  func(m *boundMachines, _ string) error { return m.QEMUOrchestrator.Close() },
+		"close":  func(m *boundMachines, _ string) error { return m.Close() },
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := newBoundMachines(t)
