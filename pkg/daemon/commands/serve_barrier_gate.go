@@ -33,6 +33,7 @@ import (
 	"time"
 
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/secure"
 
 	apidaemon "github.com/jeremyhahn/go-trusted-platform/pkg/api/daemon"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
@@ -83,6 +84,73 @@ func (e ErrBarrierInitFailed) Error() string {
 // Unwrap returns the underlying barrier error.
 func (e ErrBarrierInitFailed) Unwrap() error {
 	return e.Cause
+}
+
+// =============================================================================
+// One question per run
+// =============================================================================
+
+// nodeGateOnce asks the operator once while the app is initialized twice. An
+// app that opened its built-in node and then has the platform provisioned may
+// shut that node down and build it again; the secret that opened it opens it
+// again, and the waiting /init is not sent away. forget destroys the copy.
+//
+// The app calls Secret and Started one after the other.
+type nodeGateOnce struct {
+	app.NodeGate
+
+	// kept is a copy of the last secret the gate handed out; it answers the
+	// next question only once it has opened the node.
+	kept   *secure.Secret
+	opened bool
+}
+
+// Secret implements app.NodeGate.
+func (g *nodeGateOnce) Secret(setUp bool) (*secure.Secret, error) {
+	if g.opened {
+		return copySecret(g.kept)
+	}
+	g.forget()
+	secret, err := g.NodeGate.Secret(setUp)
+	if err != nil {
+		return nil, err
+	}
+	if g.kept, err = copySecret(secret); err != nil {
+		secret.Destroy()
+		return nil, err
+	}
+	return secret, nil
+}
+
+// Started implements app.NodeGate. The gate has answered for a node that was
+// opened before, so it does not hear of the second start. A secret the node
+// refuses the second time is dropped, and the operator is asked.
+func (g *nodeGateOnce) Started(err error) {
+	if g.opened {
+		if err != nil {
+			g.forget()
+		}
+		return
+	}
+	g.opened = err == nil
+	g.NodeGate.Started(err)
+}
+
+// forget destroys the kept secret.
+func (g *nodeGateOnce) forget() {
+	if g.kept != nil {
+		g.kept.Destroy()
+	}
+	g.kept, g.opened = nil, false
+}
+
+// copySecret returns a second container with the value of secret.
+func copySecret(secret *secure.Secret) (*secure.Secret, error) {
+	opened, err := secret.Open()
+	if err != nil {
+		return nil, err
+	}
+	return secure.NewSecretFromBuffer(opened)
 }
 
 // =============================================================================

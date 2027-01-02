@@ -771,7 +771,11 @@ Example:
 		// both run modes, which finish it in invokeBarrierGate.
 		nodeGate := newNodeGate(ctx, logger, serveGateConfig())
 		defer nodeGate.close()
-		App.NodeGate = nodeGate
+		// Auto-provisioning below initializes the app a second time and may
+		// build the node again: the operator is asked once for both.
+		askedOnce := &nodeGateOnce{NodeGate: nodeGate}
+		defer askedOnce.forget()
+		App.NodeGate = askedOnce
 
 		// Initialize the app. Errors here are FATAL — the daemon will not
 		// run in a "limited functionality" mode where critical services
@@ -793,6 +797,8 @@ Example:
 				return ErrServeStartup{Phase: "app initialization", Cause: appErr}
 			}
 		}
+		askedOnce.forget()
+		App.NodeGate = nodeGate
 
 		if App != nil && App.Logger != nil {
 			logger = App.Logger

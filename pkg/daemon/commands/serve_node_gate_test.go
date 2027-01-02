@@ -260,6 +260,96 @@ func TestGate_SecretReachesTheNodeOnce(t *testing.T) {
 	assert.NotContains(t, h.log.String(), pin)
 }
 
+// A start that provisions the platform builds the node twice. The operator
+// answers once: the same /init stays open over the second build and gets its
+// bundle, and after a restart one /unseal opens both builds.
+func TestGate_AsksOnceWhenTheNodeIsBuiltTwice(t *testing.T) {
+	cfg := gateConfig(t)
+	pin := rand.Text()
+	complete := func() error { return quicbaas.CompleteSealRecord(cfg.DataDir) }
+
+	for _, route := range []string{"/init", "/unseal"} {
+		h := newGateHarness(t, cfg)
+		asked := &secretRecorder{nodeGate: h.gate}
+		once := &nodeGateOnce{NodeGate: asked}
+		h.app.NodeGate = once
+
+		started := h.start()
+		h.waitServing()
+		var body any = &rest.BarrierInitRequest{SOPIN: "so", UserPIN: pin}
+		if route == "/unseal" {
+			body = &rest.BarrierUnsealRequest{Secret: pin}
+		}
+		reply := h.post(t.Context(), route, body)
+		require.NoError(t, receive(t, started), route)
+		require.NoError(t, h.app.Close(context.Background()))
+
+		again := app.NewApp()
+		again.Logger, again.QuicBaaSConfig, again.NodeGate = h.app.Logger, cfg, once
+		h.app = again
+		require.NoError(t, receive(t, h.start()), route)
+		assert.Len(t, asked.secrets, 1, "the operator was asked again for %s", route)
+
+		kept := once.kept
+		once.forget()
+		_, err := kept.Open()
+		require.Error(t, err, "the kept secret outlives the start")
+		if route == "/init" {
+			issuer, _ := issuingInitService()
+			require.NoError(t, h.gate.finish(t.Context(), issuer, complete))
+		}
+		answer := receive(t, reply)
+		require.NoError(t, answer.err)
+		assert.Equal(t, http.StatusOK, answer.code, route)
+		require.NoError(t, again.Close(context.Background()))
+	}
+}
+
+// The kept secret answers only after it opened the node, and a node that
+// refuses it the second time has the operator asked.
+func TestNodeGateOnce_AsksAgainAfterARefusal(t *testing.T) {
+	gate := &scriptedGate{}
+	once := &nodeGateOnce{NodeGate: gate}
+	refused := &quicbaas.ErrSealSecretRequired{}
+	for step, outcome := range []struct {
+		err   error
+		asked int
+	}{
+		{err: refused, asked: 1},
+		{err: nil, asked: 2},
+		{err: refused, asked: 2},
+		{err: nil, asked: 3},
+		{err: nil, asked: 3},
+	} {
+		secret, err := once.Secret(false)
+		require.NoError(t, err)
+		secret.Destroy()
+		once.Started(outcome.err)
+		assert.Equal(t, outcome.asked, gate.asked, "step %d", step)
+	}
+	once.forget()
+
+	gate.err = errors.New("the gate is closed")
+	_, err := once.Secret(false)
+	require.ErrorIs(t, err, gate.err)
+}
+
+// scriptedGate counts the questions and hands out a new secret for each.
+type scriptedGate struct {
+	asked int
+	err   error
+}
+
+func (g *scriptedGate) Secret(bool) (*secure.Secret, error) {
+	if g.err != nil {
+		return nil, g.err
+	}
+	g.asked++
+	return secure.NewSecret([]byte(rand.Text()))
+}
+
+func (g *scriptedGate) Started(error) {}
+
 // A split barrier on the built-in node ends the start with an error that names
 // it. Nobody is asked for a secret and no node is built with another strategy.
 func TestServe_SplitBarrierRefusedByName(t *testing.T) {
