@@ -485,11 +485,28 @@ func TestVTPMVerbs_EveryMethodIsTested(t *testing.T) {
 	service := reflect.TypeFor[vtpm.VTPMService]()
 	for transport, calls := range newVTPMTenantFixture(t).transports(t) {
 		for i := range service.NumMethod() {
-			if name := service.Method(i).Name; name != "Close" {
-				assert.Contains(t, calls, name, transport)
+			name := service.Method(i).Name
+			if name == "Close" || name == "HoldBundle" { // TestTenantVTPMService_HoldBundle
+				continue
 			}
+			assert.Contains(t, calls, name, transport)
 		}
 	}
+}
+
+func TestTenantVTPMService_HoldBundle(t *testing.T) {
+	f := newVTPMTenantFixture(t)
+	runtime, release, err := f.service.HoldBundle(callerOf(vtpmTenantA)["gRPC"], "vm-a")
+	require.NoError(t, err)
+	defer release()
+	assert.Equal(t, "vm-a", runtime.Binding.BundleID)
+	assert.Equal(t, vtpmTenantA, runtime.Binding.TenantID)
+	for who, ctx := range map[string]context.Context{"tenant": callerOf(vtpmTenantB)["gRPC"], "operator": operatorContext()} {
+		_, _, err := f.service.HoldBundle(ctx, "vm-a")
+		assert.ErrorIs(t, err, vtpm.ErrBundleNotFound{ID: "vm-a"}, who)
+	}
+	_, _, err = f.service.HoldBundle(context.Background(), "vm-a")
+	assert.Equal(t, codes.PermissionDenied, status.Code(err))
 }
 
 func TestVTPMVerbs_EveryVerbIsHeldToTheTenant(t *testing.T) {
@@ -730,6 +747,7 @@ func TestNewTenantVTPMService_NoService(t *testing.T) {
 // bundle under the context the call arrived with.
 type boundGenerator struct {
 	svc    vtpm.VTPMService
+	held   []vtpm.BundleBinding
 	closed bool
 }
 
@@ -764,6 +782,14 @@ func (g *boundGenerator) Start(ctx context.Context, _ string) error { return g.r
 
 func (g *boundGenerator) Stop(ctx context.Context, _ string) error { return g.read(ctx) }
 
+func (g *boundGenerator) CallerTenant(ctx context.Context) (string, error) { return "", g.read(ctx) }
+
+// HoldBinding records the binding: the call carries no caller to read for.
+func (g *boundGenerator) HoldBinding(_ context.Context, binding vtpm.BundleBinding) (func(), error) {
+	g.held = append(g.held, binding)
+	return func() {}, nil
+}
+
 func (g *boundGenerator) IsRunning(id string) bool { return id == "vm-a" }
 
 func (g *boundGenerator) ExportEKCertificate(ctx context.Context, _ string) (*x509.Certificate, error) {
@@ -796,6 +822,7 @@ func TestTenantVTPMGenerator_BindsTheCallersTenant(t *testing.T) {
 		"Stop":                func(ctx context.Context) error { return gen.Stop(ctx, "vm-a") },
 		"ExportEKCertificate": func(ctx context.Context) error { _, err := gen.ExportEKCertificate(ctx, "vm-a"); return err },
 		"GetEKFingerprint":    func(ctx context.Context) error { _, err := gen.GetEKFingerprint(ctx, "vm-a"); return err },
+		"CallerTenant":        func(ctx context.Context) error { _, err := gen.CallerTenant(ctx); return err },
 	}
 	for name, call := range calls {
 		t.Run(name, func(t *testing.T) {
@@ -805,6 +832,11 @@ func TestTenantVTPMGenerator_BindsTheCallersTenant(t *testing.T) {
 			assert.Equal(t, codes.PermissionDenied, status.Code(call(context.Background())))
 		})
 	}
+	binding := vtpm.BundleBinding{BundleID: "vm-a", TenantID: vtpmTenantA, Generation: "first"}
+	release, err := gen.HoldBinding(context.Background(), binding)
+	require.NoError(t, err)
+	release()
+	assert.Equal(t, []vtpm.BundleBinding{binding}, inner.held)
 	assert.True(t, gen.IsRunning("vm-a"))
 	assert.False(t, gen.IsRunning("vm-x"))
 	require.NoError(t, gen.Close())

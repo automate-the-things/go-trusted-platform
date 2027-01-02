@@ -112,6 +112,15 @@ var (
 	// ErrVTPMNotAvailable is returned when an instance has no vTPM to attest
 	ErrVTPMNotAvailable = errors.New("vTPM not available for instance")
 
+	// ErrVTPMBundleUnreadable is returned when the vTPM bundle of a machine is
+	// there and cannot be read, so nobody knows whether it is still the one the
+	// machine was created with
+	ErrVTPMBundleUnreadable = errors.New("the vTPM bundle of the instance cannot be read")
+
+	// ErrVTPMBundleChanged is returned when a machine is started and the vTPM
+	// bundle it was created with is gone, or a later bundle has its ID
+	ErrVTPMBundleChanged = errors.New("the vTPM bundle of the instance is not the one it was created with")
+
 	// ErrInvalidAttestationEvidence is returned when attestation evidence
 	// submitted for verification is missing required fields
 	ErrInvalidAttestationEvidence = errors.New("invalid attestation evidence")

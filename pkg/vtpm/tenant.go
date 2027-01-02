@@ -78,6 +78,15 @@ func (s *Service) requireOwnBundle(ctx context.Context, id string) error {
 	return s.requireOwnBundleLocked(ctx, id)
 }
 
+// binding returns the binding that names exactly this bundle.
+func (b *Bundle) binding() BundleBinding {
+	binding := BundleBinding{BundleID: b.ID, TenantID: b.TenantID}
+	if b.Manifest != nil {
+		binding.Generation = b.Manifest.Generation
+	}
+	return binding
+}
+
 // bundleHolds are the bundles that calls of the service use at the moment. A
 // bundle is used by several calls at once, and a call that removes or publishes
 // it has it alone. The zero value holds nothing.

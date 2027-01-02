@@ -16,6 +16,7 @@ package compute
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"strings"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/vm"
@@ -52,78 +53,134 @@ func (o *QEMUOrchestrator) defaultVTPMDevice(socketPath string) (vm.VTPMDevice, 
 	return device, nil
 }
 
-// callerOwnsBundle reports whether the vTPM bundle recorded with the instance
-// belongs to the tenant ctx is bound to. Without a recorded bundle there is no
-// owner to ask for. An owner that cannot be read is not the caller.
-func (o *QEMUOrchestrator) callerOwnsBundle(ctx context.Context, instance *Instance) bool {
-	bundleID := instance.Metadata["vtpm_bundle_id"]
-	if bundleID == "" {
-		return true
-	}
-	if o.vtpmGenerator == nil {
-		o.logger.Warnf("Attestation of VM instance %s refused: no vTPM generator to read the owner of its bundle from", instance.ID)
-		return false
-	}
-	if _, err := o.vtpmGenerator.Get(ctx, bundleID); err != nil {
-		o.logger.Warnf("Attestation of VM instance %s refused: %v", instance.ID, err)
-		return false
-	}
-	return true
+// attestSession is one attestation request: what was read of the machine, the
+// device bound to its emulator, and the hold on its bundle.
+type attestSession struct {
+	name       string
+	socketPath string
+	device     vm.VTPMDevice
+	release    func()
 }
 
-// attestSession validates the instance and returns it together with a vTPM
-// attestor device bound to its swtpm socket. The caller owns closing the
-// returned device. An instance whose bundle is not the caller's is answered
-// like one that does not exist, before its state or its socket is looked at.
-func (o *QEMUOrchestrator) attestSession(ctx context.Context, instanceID string) (*qemuInstance, vm.VTPMDevice, error) {
+// callerOwnsMachine reports whether the tenant ctx is bound to created the
+// machine. A machine without a recorded tenant has no owner to prove. Without
+// a generator nobody can name the caller, so only a machine that records
+// neither a tenant nor a bundle is open.
+func (o *QEMUOrchestrator) callerOwnsMachine(ctx context.Context, qemuInst *qemuInstance) bool {
+	binding := qemuInst.binding
+	if o.vtpmGenerator == nil {
+		return binding == vtpm.BundleBinding{}
+	}
+	if binding.TenantID == "" {
+		return false
+	}
+	caller, err := o.vtpmGenerator.CallerTenant(ctx)
+	return err == nil && caller == binding.TenantID
+}
+
+// holdBundle keeps the bundle the machine was created with in place until the
+// returned function is called. It returns ErrVTPMBundleChanged when that
+// bundle is gone or replaced, and ErrVTPMBundleUnreadable when it cannot be
+// read.
+func (o *QEMUOrchestrator) holdBundle(ctx context.Context, binding vtpm.BundleBinding) (func(), error) {
+	if o.vtpmGenerator == nil {
+		return nil, &SentinelCauseError{
+			Sentinel: ErrVTPMBundleUnreadable,
+			Cause:    &MessageError{Msg: "no vTPM generator is configured"},
+		}
+	}
+	release, err := o.vtpmGenerator.HoldBinding(ctx, binding)
+	if err == nil {
+		return release, nil
+	}
+	var notFound vtpm.ErrVTPMNotFound
+	var replaced vtpm.ErrBundleReplaced
+	switch {
+	case errors.As(err, &notFound), errors.As(err, &replaced):
+		return nil, &SentinelCauseError{Sentinel: ErrVTPMBundleChanged, Cause: err}
+	case ctx.Err() != nil:
+		return nil, err
+	}
+	return nil, &SentinelCauseError{Sentinel: ErrVTPMBundleUnreadable, Cause: err}
+}
+
+// openAttestSession validates the instance and opens a vTPM attestor device on
+// its emulator. The caller closes the device and then calls release. The
+// machine is read once, under its lock, and its bundle is held until release.
+// Another tenant's machine, and a machine whose bundle is gone or replaced,
+// are answered like one that does not exist: the tenant, which never changes, is
+// compared before the lock is taken and before the TPM or the state is looked at.
+func (o *QEMUOrchestrator) openAttestSession(ctx context.Context, instanceID string) (*attestSession, error) {
 	if instanceID == "" {
-		return nil, nil, ErrInvalidInstanceID
+		return nil, ErrInvalidInstanceID
 	}
 
 	o.mu.RLock()
 	qemuInst, exists := o.instances[instanceID]
 	o.mu.RUnlock()
 
-	if !exists || !o.callerOwnsBundle(ctx, qemuInst.instance) {
-		return nil, nil, ErrInstanceNotFound
+	if !exists || !o.callerOwnsMachine(ctx, qemuInst) {
+		return nil, ErrInstanceNotFound
 	}
 
-	socketPath := qemuInst.instance.Metadata["tpm_socket"]
-	if socketPath == "" {
-		return nil, nil, &SentinelCauseError{
+	qemuInst.mu.Lock()
+	session := &attestSession{
+		name:       qemuInst.instance.Name,
+		socketPath: qemuInst.instance.Metadata["tpm_socket"],
+		release:    func() {},
+	}
+	binding := qemuInst.binding
+	state, err := o.lifecycle.GetState(instanceID)
+	qemuInst.mu.Unlock()
+
+	if session.socketPath == "" {
+		return nil, &SentinelCauseError{
 			Sentinel: ErrVTPMNotAvailable,
 			Cause:    &MessageError{Msg: "instance has no vTPM socket (TPM disabled at creation)"},
 		}
 	}
+	if err != nil {
+		return nil, err
+	}
+
+	if binding.BundleID != "" {
+		session.release, err = o.holdBundle(ctx, binding)
+		if errors.Is(err, ErrVTPMBundleChanged) {
+			o.logger.Warnf("Attestation of VM instance %s refused: %v", instanceID, err)
+			return nil, ErrInstanceNotFound
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
 
 	// The per-instance swtpm daemon only runs while the VM runs.
-	state, err := o.lifecycle.GetState(instanceID)
-	if err != nil {
-		return nil, nil, err
-	}
 	if state != StateRunning {
-		return nil, nil, &SentinelCauseError{
+		session.release()
+		return nil, &SentinelCauseError{
 			Sentinel: ErrInstanceNotRunning,
 			Cause:    &MessageError{Msg: "vTPM attestation requires a running VM (swtpm runs with the VM)"},
 		}
 	}
 
-	device, err := o.vtpmDeviceFor(socketPath)
+	session.device, err = o.vtpmDeviceFor(session.socketPath)
 	if err != nil {
-		return nil, nil, err
+		session.release()
+		return nil, err
 	}
-
-	return qemuInst, device, nil
+	return session, nil
 }
 
 // AttestVM generates a TPM quote from the instance's vTPM. A nil nonce is
 // replaced with a platform-generated random nonce and an empty PCR selection
 // defaults to PCRs 0-7 (SHA-256 bank).
 func (o *QEMUOrchestrator) AttestVM(ctx context.Context, instanceID string, nonce []byte, pcrIndices []int) (*VMAttestationReport, error) {
-	qemuInst, device, err := o.attestSession(ctx, instanceID)
+	session, err := o.openAttestSession(ctx, instanceID)
 	if err != nil {
 		return nil, err
 	}
+	defer session.release() // after the attestor has closed the device
+	device := session.device
 
 	if len(nonce) == 0 {
 		nonce = make([]byte, attestNonceSize)
@@ -150,9 +207,8 @@ func (o *QEMUOrchestrator) AttestVM(ctx context.Context, instanceID string, nonc
 		}
 	}()
 
-	socketPath := qemuInst.instance.Metadata["tpm_socket"]
 	if err := attestor.Initialize(ctx, &vm.AttestorConfig{
-		VTPMDevicePath:       socketPath,
+		VTPMDevicePath:       session.socketPath,
 		DefaultHashAlgorithm: vm.HashAlgorithmSHA256,
 		DefaultPCRIndices:    defaultAttestPCRs,
 	}); err != nil {
@@ -175,7 +231,7 @@ func (o *QEMUOrchestrator) AttestVM(ctx context.Context, instanceID string, nonc
 
 	report := &VMAttestationReport{
 		VMID:               instanceID,
-		VMName:             qemuInst.instance.Name,
+		VMName:             session.name,
 		Timestamp:          quote.Timestamp,
 		Verified:           false,
 		Nonce:              nonce,
@@ -221,10 +277,12 @@ func (o *QEMUOrchestrator) VerifyVMAttestation(ctx context.Context, instanceID s
 		}
 	}
 
-	_, device, err := o.attestSession(ctx, instanceID)
+	session, err := o.openAttestSession(ctx, instanceID)
 	if err != nil {
 		return nil, err
 	}
+	defer session.release() // after the device is closed
+	device := session.device
 	defer func() {
 		if err := device.Close(); err != nil {
 			o.logger.Warnf("Failed to close vTPM device: %v", err)

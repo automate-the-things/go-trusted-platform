@@ -403,6 +403,7 @@ func (g *GeneratorService) bundleToInstance(bundle *Bundle) *VTPMInstance {
 		NVRAMPath:   g.vtpmService.GetNVRAMPath(bundle.ID),
 		CreatedAt:   bundle.CreatedAt,
 		Running:     g.vtpmService.IsRunning(bundle.ID),
+		Binding:     bundle.binding(),
 	}
 
 	// Extract EK fingerprint from manifest
@@ -588,6 +589,29 @@ func (g *GeneratorService) GetEKFingerprint(ctx context.Context, id string) (str
 	}
 
 	return certFingerprint(cert), nil
+}
+
+// CallerTenant returns the tenant ctx is bound to.
+func (g *GeneratorService) CallerTenant(ctx context.Context) (string, error) {
+	return creationTenant(ctx)
+}
+
+// HoldBinding keeps the bundle binding names in place until the returned
+// function is called.
+func (g *GeneratorService) HoldBinding(ctx context.Context, binding BundleBinding) (func(), error) {
+	held, release, err := g.vtpmService.HoldBundle(ContextWithTenant(ctx, binding.TenantID), binding.BundleID)
+	if err != nil {
+		var notFound ErrBundleNotFound
+		if errors.As(err, &notFound) {
+			return nil, ErrVTPMNotFound{ID: binding.BundleID}
+		}
+		return nil, err
+	}
+	if held.Binding != binding {
+		release()
+		return nil, ErrBundleReplaced{ID: binding.BundleID}
+	}
+	return release, nil
 }
 
 // Close releases resources held by the generator.

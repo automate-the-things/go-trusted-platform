@@ -218,6 +218,10 @@ func (m *bridgesMockVTPMService) GetNVRAMPath(id string) string {
 	return "/var/lib/vtpm/bundles/" + id + "/OVMF_VARS.fd"
 }
 
+func (m *bridgesMockVTPMService) HoldBundle(ctx context.Context, bundleID string) (*vtpm.BundleRuntime, func(), error) {
+	return holdMockBundle(ctx, m, bundleID)
+}
+
 func (m *bridgesMockVTPMService) Start(ctx context.Context, bundleID string) error {
 	return nil
 }

@@ -92,6 +92,16 @@ func (e ErrBundleNotFound) Error() string {
 	return fmt.Sprintf("vtpm: bundle not found: %s", e.ID)
 }
 
+// ErrBundleReplaced is returned when the bundle with the ID is not the one the
+// caller names: that one was deleted, and a later bundle has its ID.
+type ErrBundleReplaced struct {
+	ID string
+}
+
+func (e ErrBundleReplaced) Error() string {
+	return fmt.Sprintf("vtpm: another bundle has taken the place of bundle %s", e.ID)
+}
+
 // ErrBundleAlreadyExists indicates a bundle with the ID already exists.
 type ErrBundleAlreadyExists struct {
 	ID string

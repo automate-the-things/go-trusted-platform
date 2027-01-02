@@ -315,12 +315,21 @@ func (g *profileGenerator) GetByProfile(ctx context.Context, profileID uint64) (
 	return &vtpm.VTPMInstance{ID: id, StoragePath: bundleDir, SocketPath: filepath.Join(stateDir, "swtpm.sock")}, nil
 }
 
+// fakeHostTenant is the tenant of every call profileGenerator serves.
+const fakeHostTenant = "fake-host-tenant"
+
+func (g *profileGenerator) CallerTenant(context.Context) (string, error) {
+	return fakeHostTenant, nil
+}
+
 func (g *profileGenerator) Delete(_ context.Context, id string) error {
 	return os.RemoveAll(filepath.Join(g.baseDir, id))
 }
 
 // A machine keeps the bundle recorded when it was created: start, reboot, stop
-// and delete carry no caller and ask the vTPM generator for nothing.
+// and delete never ask the vTPM generator for another one. This machine
+// records no bundle to compare with, so its start asks the generator nothing;
+// TestStart_RefusesAnotherBundle has one that does.
 func TestMachine_KeepsTheBundleOfItsCreate(t *testing.T) {
 	ctx := context.Background()
 	orch, _, id, _ := newStartableMachine(t, VMSpec{})

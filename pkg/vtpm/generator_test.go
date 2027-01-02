@@ -192,6 +192,17 @@ func (m *mockVTPMService) GetNVRAMPath(id string) string {
 	return filepath.Join(m.storagePath, id, "ovmf", "OVMF_VARS.fd")
 }
 
+func (m *mockVTPMService) HoldBundle(ctx context.Context, bundleID string) (*BundleRuntime, func(), error) {
+	bundle, err := m.GetBundle(ctx, bundleID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &BundleRuntime{
+		Binding: bundle.binding(), Running: m.IsRunning(bundleID),
+		BundlePath: m.GetBundlePath(bundleID), SocketPath: m.GetTPMSocketPath(bundleID), NVRAMPath: m.GetNVRAMPath(bundleID),
+	}, func() {}, nil
+}
+
 func (m *mockVTPMService) Start(ctx context.Context, bundleID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

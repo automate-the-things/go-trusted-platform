@@ -16,6 +16,7 @@ package vtpm
 import (
 	"context"
 	"crypto"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
@@ -660,6 +661,7 @@ func (s *Service) generateManifest(bundleID, bundlePath string, opts *CreateBund
 	manifest := &Manifest{
 		Version:           ManifestVersion,
 		ID:                bundleID,
+		Generation:        rand.Text(),
 		Mode:              opts.Mode,
 		Hostname:          opts.Hostname,
 		CreatedAt:         now,
@@ -1046,6 +1048,7 @@ func (s *Service) CloneTemplate(ctx context.Context, opts *CloneOptions) (*Bundl
 		Version:           ManifestVersion,
 		ID:                bundleID,
 		TenantID:          tenantID,
+		Generation:        rand.Text(),
 		Mode:              BundleModePreAssigned,
 		Hostname:          opts.Hostname,
 		CreatedAt:         time.Now(),
@@ -1313,11 +1316,16 @@ func (s *Service) GetBundlePath(id string) string {
 
 // GetTPMSocketPath returns the TPM socket path for a bundle.
 func (s *Service) GetTPMSocketPath(id string) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.socketPathLocked(id)
+}
+
+// socketPathLocked is GetTPMSocketPath for a caller that holds s.mu.
+func (s *Service) socketPathLocked(id string) string {
 	// A running swtpm may listen in a short temp directory (Unix socket
 	// path limit), so the running instance's path is the authoritative one.
-	s.mu.RLock()
 	instance, running := s.instances[id]
-	s.mu.RUnlock()
 	if running && instance.socketPath != "" {
 		return instance.socketPath
 	}
@@ -1461,6 +1469,40 @@ func (s *Service) IsRunning(bundleID string) bool {
 		return false
 	}
 	return instance.swtpm.IsRunning()
+}
+
+// HoldBundle returns the runtime of a bundle and keeps the bundle in place
+// until the returned function is called. The caller calls it exactly once.
+func (s *Service) HoldBundle(ctx context.Context, bundleID string) (*BundleRuntime, func(), error) {
+	release, err := s.holdOwnBundle(ctx, bundleID, 1)
+	if err != nil {
+		return nil, nil, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	runtime, err := s.runtimeLocked(bundleID)
+	if err != nil {
+		release()
+		return nil, nil, err
+	}
+	return runtime, release, nil
+}
+
+// runtimeLocked reads the runtime of a bundle for a caller that holds the
+// bundle and s.mu.
+func (s *Service) runtimeLocked(bundleID string) (*BundleRuntime, error) {
+	bundle, err := s.getBundleLocked(bundleID)
+	if err != nil {
+		return nil, err
+	}
+	instance := s.instances[bundleID]
+	return &BundleRuntime{
+		Binding:    bundle.binding(),
+		Running:    instance != nil && instance.swtpm.IsRunning(),
+		BundlePath: s.config.BundlePath(bundleID),
+		SocketPath: s.socketPathLocked(bundleID),
+		NVRAMPath:  s.GetNVRAMPath(bundleID),
+	}, nil
 }
 
 // Quote generates a TPM quote over the specified PCRs using go-xkms.

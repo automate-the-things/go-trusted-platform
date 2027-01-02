@@ -17,6 +17,7 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -436,6 +437,16 @@ func (a *Archiver) ImportFromFile(ctx context.Context, archivePath string) (*Bun
 	// A refused checksum publishes nothing: the deferred clean-up removes the stage.
 	if err := verifyStagedChecksums(stagePath, manifest.Checksums); err != nil {
 		return nil, err
+	}
+	// The package may hold the generation of the bundle it was exported from,
+	// and the import is a bundle of its own.
+	manifest.Generation = rand.Text()
+	stamped, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		return refuse(err)
+	}
+	if err := os.WriteFile(filepath.Join(stagePath, "manifest.json"), stamped, 0600); err != nil {
+		return refuse(err)
 	}
 	if a.holdForPublication != nil {
 		release, err := a.holdForPublication(ctx, id)
