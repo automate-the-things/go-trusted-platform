@@ -56,7 +56,7 @@ type nodeServices struct {
 	templates device.DeviceTemplateService
 }
 
-func newNodeServices(t *testing.T, storage *quicbaas.MockStorage, tenantID string, beforeSave func()) nodeServices {
+func newNodeServices(t *testing.T, storage quicbaas.Storage, tenantID string, beforeSave func()) nodeServices {
 	t.Helper()
 	ds := device.NewDatastore(storage, logging.DefaultLogger())
 	profiles, err := device.NewProfileService(ds)

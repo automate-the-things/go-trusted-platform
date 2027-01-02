@@ -87,3 +87,46 @@ func TestTenantTemplates_APickInUseLeavesNoGapInTheIDs(t *testing.T) {
 		assert.Equal(t, before+1, device.NewID()&counter, name)
 	}
 }
+
+// laggingStorage answers an ordinary read with the records it was given, as a
+// node below linearizable consistency does. The strict lookup of the embedded
+// store still reads what is stored.
+type laggingStorage struct {
+	*quicbaas.MockStorage
+	old map[uint64][]byte
+}
+
+func (s laggingStorage) Get(ctx context.Context, entityType string, id, shardID uint64) ([]byte, bool, error) {
+	if data, found := s.old[id]; found && entityType == entityDeviceTemplate {
+		return data, true, nil
+	}
+	return s.MockStorage.Get(ctx, entityType, id, shardID)
+}
+
+// TestTenantTemplates_AProfileIsBuiltFromTheAuthorizedRecord reuses the ID of
+// another tenant's deleted template on a node whose ordinary reads still
+// answer the deleted one. The profile holds the configuration of the template
+// the caller owns.
+func TestTenantTemplates_AProfileIsBuiltFromTheAuthorizedRecord(t *testing.T) {
+	ctx := context.Background()
+	storage, _, b := newAliasNodes(t)
+	earlier := &entities.DeviceTemplate{ID: 7, Name: "of b", Role: entities.DeviceRoleEdge, Config: []byte("domain: b.example")}
+	require.NoError(t, b.templates.Save(ctx, earlier))
+	a := newNodeServices(t, laggingStorage{MockStorage: storage, old: storage.GetAllData(entityDeviceTemplate)}, "tenant-a", func() {})
+	require.NoError(t, b.templates.Delete(ctx, earlier))
+	require.NoError(t, a.templates.Save(ctx, &entities.DeviceTemplate{
+		ID: 7, Name: "of a", Role: entities.DeviceRoleGateway, Config: []byte("domain: a.example"),
+	}))
+
+	plain, err := a.templates.ToProfile(ctx, 7, nil)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]interface{}{"domain": "a.example"}, plain.Config)
+	assert.Equal(t, entities.DeviceRoleGateway, plain.Role)
+	assert.Equal(t, "tenant-a", plain.TenantID)
+
+	merged, err := a.templates.ToProfileWithConfigOverrides(ctx, 7, nil, map[string]interface{}{"hostname": "node-1"})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]interface{}{"domain": "a.example", "hostname": "node-1"}, merged.Config)
+	assert.Equal(t, entities.DeviceRoleGateway, merged.Role)
+	assert.Equal(t, "tenant-a", merged.TenantID)
+}

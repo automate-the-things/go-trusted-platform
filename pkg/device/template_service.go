@@ -207,6 +207,20 @@ func (s *TemplateService) ToProfileWithConfigOverrides(
 	if err != nil {
 		return nil, &WrappedError{Msg: "failed to get template for profile conversion", Err: err}
 	}
+	return ProfileFromTemplate(template, overrides, configOverrides)
+}
+
+// ProfileFromTemplate is ToProfileWithConfigOverrides on a template the caller
+// has read: it reads nothing from the store, so the profile holds what that
+// record holds. The template is left as it is.
+func ProfileFromTemplate(
+	template *entities.DeviceTemplate,
+	overrides *entities.DeviceProfile,
+	configOverrides map[string]interface{},
+) (*entities.DeviceProfile, error) {
+	if template == nil {
+		return nil, ErrNilTemplate{}
+	}
 
 	profile := &entities.DeviceProfile{
 		TenantID: template.TenantID,

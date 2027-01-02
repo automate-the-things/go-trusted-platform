@@ -458,30 +458,18 @@ func (s *tenantTemplateService) SaveProfile(ctx context.Context, profiles device
 
 // ToProfile builds a profile of the caller's tenant from its template.
 func (s *tenantTemplateService) ToProfile(ctx context.Context, templateID uint64, overrides *entities.DeviceProfile) (*entities.DeviceProfile, error) {
-	return s.toProfile(ctx, templateID, overrides, func(ctx context.Context, storedID uint64) (*entities.DeviceProfile, error) {
-		return s.DeviceTemplateService.ToProfile(ctx, storedID, overrides)
-	})
+	return s.ToProfileWithConfigOverrides(ctx, templateID, overrides, nil)
 }
 
-// ToProfileWithConfigOverrides is ToProfile with configuration overrides.
+// ToProfileWithConfigOverrides is ToProfile with configuration overrides. The
+// profile is built from the record the ownership check read. A second read by
+// ID could answer another record: the store may serve it below linearizable
+// consistency, and a deleted template's ID can be used again.
 func (s *tenantTemplateService) ToProfileWithConfigOverrides(
 	ctx context.Context,
 	templateID uint64,
 	overrides *entities.DeviceProfile,
 	configOverrides map[string]interface{},
-) (*entities.DeviceProfile, error) {
-	return s.toProfile(ctx, templateID, overrides, func(ctx context.Context, storedID uint64) (*entities.DeviceProfile, error) {
-		return s.DeviceTemplateService.ToProfileWithConfigOverrides(ctx, storedID, overrides, configOverrides)
-	})
-}
-
-// toProfile runs build on the storage key of the caller's template, and gives
-// the profile the caller's tenant.
-func (s *tenantTemplateService) toProfile(
-	ctx context.Context,
-	templateID uint64,
-	overrides *entities.DeviceProfile,
-	build func(ctx context.Context, storedID uint64) (*entities.DeviceProfile, error),
 ) (*entities.DeviceProfile, error) {
 	requested := ""
 	if overrides != nil {
@@ -494,15 +482,11 @@ func (s *tenantTemplateService) toProfile(
 	if templateID == 0 {
 		return nil, device.ErrInvalidTemplateID{}
 	}
-	var profile *entities.DeviceProfile
-	err = s.records.Exclusive(ctx, func(ctx context.Context) error {
-		stored, err := s.lookup(ctx, caller, templateID, "failed to get template for profile conversion")
-		if err != nil {
-			return err
-		}
-		profile, err = build(ctx, stored.ID)
-		return err
-	})
+	stored, err := s.lookup(ctx, caller, templateID, "failed to get template for profile conversion")
+	if err != nil {
+		return nil, err
+	}
+	profile, err := device.ProfileFromTemplate(stored, overrides, configOverrides)
 	if err != nil {
 		return nil, err
 	}
