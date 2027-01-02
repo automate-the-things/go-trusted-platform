@@ -1956,7 +1956,7 @@ func TestExecuteContainerStart_ServiceError(t *testing.T) {
 func TestExecuteContainerStop_ServiceError(t *testing.T) {
 	ctx := context.Background()
 	svc := newMockServiceProvider()
-	svc.containerStopFunc = func(ctx context.Context, id string, timeout int) error {
+	svc.containerStopFunc = func(ctx context.Context, id string, timeout uint32) error {
 		return ErrMockServiceError
 	}
 	registry := NewToolRegistry(svc, newTestLogger())

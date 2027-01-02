@@ -16,6 +16,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -2102,7 +2103,11 @@ func optionalUint64Arg(args map[string]interface{}, key string) (uint64, error) 
 	case uint64:
 		return v, nil
 	case json.Number:
-		return parseUint64Arg(v.String(), invalid)
+		whole, ok := wholeNumberText(v.String())
+		if !ok {
+			return 0, invalid
+		}
+		return parseUint64Arg(whole, invalid)
 	case string:
 		return parseUint64Arg(strings.TrimSpace(v), invalid)
 	default:
@@ -2113,10 +2118,67 @@ func optionalUint64Arg(args map[string]interface{}, key string) (uint64, error) 
 func parseUint64Arg(s string, invalid ErrInvalidArgument) (uint64, error) {
 	n, err := strconv.ParseUint(s, 10, 64)
 	if err != nil {
+		// ParseUint reports the range before it has read the text to its end.
+		if !isDigits(s) {
+			err = strconv.ErrSyntax
+		}
 		invalid.Cause = err
 		return 0, invalid
 	}
 	return n, nil
+}
+
+// wholeNumberText writes the JSON number token, such as 7.0 or 70e-1, as an
+// integer without fraction or exponent. ok is false when the value is no whole
+// number; no digit of the token is rounded away. A value of more than
+// maxWholeDigits digits is written with that many, which no integer type
+// holds either.
+func wholeNumberText(token string) (text string, ok bool) {
+	const maxWholeDigits = 64
+	unsigned, negative := strings.CutPrefix(token, "-")
+	mantissa, exponentText := unsigned, ""
+	if i := strings.IndexAny(unsigned, "eE"); i >= 0 {
+		mantissa, exponentText = unsigned[:i], unsigned[i+1:]
+	}
+	integer, fraction, _ := strings.Cut(mantissa, ".")
+	if !isDigits(integer + fraction) {
+		return "", false
+	}
+	exponent := 0
+	if exponentText != "" {
+		var err error
+		exponent, err = strconv.Atoi(exponentText)
+		if err != nil && !errors.Is(err, strconv.ErrRange) {
+			return "", false
+		}
+		// Far beyond the digits a request can carry, and safe to add.
+		exponent = max(math.MinInt32/2, min(exponent, math.MaxInt32/2))
+	}
+
+	digits := strings.TrimLeft(integer+fraction, "0")
+	if digits == "" {
+		return "0", true
+	}
+	// The value is significant * 10^zeros.
+	significant := strings.TrimRight(digits, "0")
+	zeros := exponent - len(fraction) + len(digits) - len(significant)
+	if zeros < 0 {
+		return "", false
+	}
+	if len(significant)+zeros > maxWholeDigits {
+		text = strings.Repeat("9", maxWholeDigits)
+	} else {
+		text = significant + strings.Repeat("0", zeros)
+	}
+	if negative {
+		text = "-" + text
+	}
+	return text, true
+}
+
+// isDigits reports whether s is one or more decimal digits.
+func isDigits(s string) bool {
+	return s != "" && strings.Trim(s, "0123456789") == ""
 }
 
 func getIntSlice(args map[string]interface{}, key string) []int {

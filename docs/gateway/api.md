@@ -539,7 +539,8 @@ advertises is a write (#65).
 The VIP `port`, a backend's `port` and `weight`, and the `count` and `zone` of
 the `gateway_perf_*` tools are whole numbers. A negative number, a fraction,
 text or a number above the field's range is refused with `InvalidArgument` by
-an error that names the argument, before the gateway is called.
+an error that names the argument, before the gateway is called. So is a
+backend without a `port`, or with `port` 0.
 
 `TestGRPCMethodCatalog_CoversEveryRegisteredMethod` enumerates `GatewayService`
 from its registered descriptor, so an RPC added to `gateway.proto` without a

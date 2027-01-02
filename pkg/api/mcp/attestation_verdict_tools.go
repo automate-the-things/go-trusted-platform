@@ -15,7 +15,9 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"math"
+	"strconv"
 
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
 )
@@ -86,6 +88,9 @@ func waitMillis(args map[string]interface{}) (uint32, error) {
 		return math.MaxUint32, nil
 	}
 	wait, err := optionalUint64Arg(args, "wait_ms")
+	if errors.Is(err, strconv.ErrRange) {
+		return math.MaxUint32, nil
+	}
 	if err != nil {
 		return 0, err
 	}

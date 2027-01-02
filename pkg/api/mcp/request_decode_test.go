@@ -45,6 +45,9 @@ func TestKeyslotNumberReachesToolUnrounded(t *testing.T) {
 	}
 	for name, send := range transports {
 		for tool := range exactNumberArgs {
+			if !strings.HasPrefix(tool, "platform_luks_") {
+				continue
+			}
 			t.Run(name+"/"+tool, func(t *testing.T) {
 				server, stub := luksServer(luksToolScopes[tool])
 				reply := send(server, fmt.Sprintf(
@@ -62,6 +65,61 @@ func TestKeyslotNumberReachesToolUnrounded(t *testing.T) {
 					t.Errorf("slot = %v (%T), want the number %s as sent", stub.luksSlot, stub.luksSlot, slot)
 				}
 			})
+		}
+	}
+}
+
+// TestExactNumberArgsKeepTheirTokens checks that each exact argument, also one
+// inside a list or an object, is decoded as the number the caller wrote, and
+// that the tools which name one are registered.
+func TestExactNumberArgsKeepTheirTokens(t *testing.T) {
+	const token = "6.99999999999999999999"
+	registry := NewToolRegistry(newMockServiceProvider(), newTestLogger())
+	registered := map[string]bool{}
+	for _, tool := range registry.ListTools() {
+		registered[tool.Name] = true
+	}
+	for tool, names := range exactNumberArgs {
+		if !registered[tool] && !strings.HasPrefix(tool, "platform_") {
+			t.Errorf("%s is no registered tool", tool)
+		}
+		for _, name := range names {
+			for shape, want := range map[string]interface{}{
+				token:                      json.Number(token),
+				"[" + token + "]":          []interface{}{json.Number(token)},
+				`[{"port":` + token + `}]`: []interface{}{map[string]interface{}{"port": json.Number(token)}},
+			} {
+				req, err := decodeRequestLine([]byte(fmt.Sprintf(
+					`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":%q,"arguments":{%q:%s}}}`, tool, name, shape)))
+				if err != nil {
+					t.Fatalf("%s %s: %v", tool, name, err)
+				}
+				got := req.Params.(map[string]interface{})["arguments"].(map[string]interface{})[name]
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("%s %s = %#v, want %#v", tool, name, got, want)
+				}
+			}
+		}
+	}
+}
+
+// TestWholeNumberText checks the value of a number token, whatever its
+// spelling, and that a huge exponent costs no more than a small one.
+func TestWholeNumberText(t *testing.T) {
+	huge := strings.Repeat("9", 64)
+	for token, want := range map[string]string{
+		"0": "0", "-0": "0", "0.0": "0", "0e999999999999999999999": "0",
+		"7": "7", "-7": "-7", "7.0": "7", "7e0": "7", "70E-1": "7", "0.7e+1": "7", "1.5e1": "15", "120": "120",
+		"18446744073709551616": "18446744073709551616",
+		"1e300":                huge, "-1e300": "-" + huge, "1e999999999999999999999": huge,
+	} {
+		if got, ok := wholeNumberText(token); !ok || got != want {
+			t.Errorf("wholeNumberText(%s) = %q, %v, want %q", token, got, ok, want)
+		}
+	}
+	for _, token := range []string{"", "-", "x", "1.5", "-1.5", "15e-1", "6.99999999999999999999", "1e-999999999999999999999", "1ex"} {
+		if got, ok := wholeNumberText(token); ok {
+			t.Errorf("wholeNumberText(%s) = %q, want it refused", token, got)
 		}
 	}
 }
