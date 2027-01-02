@@ -714,7 +714,8 @@ func (s *Service) register(
 //
 // The sub-zone <networkZone>.<domain> must have been pre-created by
 // InitNetworkZoneSubdomains before this method is called; if the sub-zone does
-// not exist, the registration is skipped and nil is returned (best-effort).
+// not exist, the registration is skipped and nil is returned (best-effort). A
+// failed read of the sub-zone is returned.
 func (s *Service) RegisterWithNetworkZone(
 	ctx context.Context,
 	host, networkZone, ip string,
@@ -740,7 +741,7 @@ func (s *Service) RegisterWithNetworkZone(
 	defer zoneChangeMu.Unlock()
 
 	subZone, err := s.readStored(ctx, id)
-	if isNotFoundError(err) {
+	if isConfirmedMiss(err) {
 		// Sub-zone not pre-created: skip best-effort.
 		return nil
 	}
